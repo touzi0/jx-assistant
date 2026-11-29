@@ -95,7 +95,7 @@ type App struct {
 	queuePaused         map[string]bool          // 会话队列是否暂停（暂停后本轮结束不自动续发；恢复时空闲即接着发）
 	pendVer             map[string]int64         // 会话待生效队列的变更版本号（锁内递增，随快照下发）：前端据此丢弃晚到的旧快照，防「插话已排水、旧快照回放又画出虚线框」
 	errMu               sync.Mutex
-	runErrors           map[string]string // 会话最近一次失败原因（前端输入框上方报错条 + 重试）
+	runErrors           map[string]runErr // 会话最近一次失败原因（前端输入框上方报错条 + 重试）；内存缓存，落库在 meta 表 sessdata:runerror:<id>
 	stopWatchdog        time.Duration     // 停止看门狗：协作取消后等多久仍未收口就强制终结（runtime.go watchStop）
 	streamKillMu        sync.Mutex
 	streamKills         map[string]func() // 会话 → 在跑模型流的强制断开器（llm.go 注册，停止看门狗硬终结时调用）
@@ -342,7 +342,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	a.apiRoute(mux, "POST /api/sessions/{id}/chat", a.handleChat, apiMeta{Summary: "向会话发一条消息（异步执行）", Params: "content=正文", Perm: permWorkspace})
 	mux.HandleFunc("GET /api/sessions/{id}/stream", a.handleSessionStream)
 	a.apiRoute(mux, "POST /api/sessions/{id}/stop", a.handleStop, apiMeta{Summary: "停止会话当前执行（先协作取消，3 秒未收口自动强制终结）", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/sessions/{id}/retry", a.handleRetry, apiMeta{Summary: "失败后带着上下文重试一轮", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/sessions/{id}/retry", a.handleRetry, apiMeta{Summary: "失败后重试：不重复落库用户消息，带着当前上下文再跑一轮（报错条「重试 / 重试连接」）", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/sessions/{id}/retract", a.handleRetract, apiMeta{Summary: "整条撤回一条用户消息及其之后的记录（执行中撤回插话＝模型从插话前接着做）", Params: "seq、force", Perm: permWorkspace})
 	a.apiRoute(mux, "POST /api/sessions/{id}/interject", a.handleInterject, apiMeta{Summary: "执行中发消息（插话/排队）", Params: "content、mode=steer|queue", Perm: permWorkspace})
 	a.apiRoute(mux, "POST /api/sessions/{id}/pending", a.handlePending, apiMeta{Summary: "排队坞操作", Params: "action=remove|steer|move|pause|resume", Perm: permWorkspace})
 	a.apiRoute(mux, "POST /api/sessions/{id}/compact", a.handleCompact, apiMeta{Summary: "手动压缩会话历史为摘要（模型摘要后台执行，立即返回）", Params: "upTo=压缩到哪条", Perm: permWorkspace})
@@ -2294,13 +2295,14 @@ func (a *App) handleGetSession(w http.ResponseWriter, r *http.Request) {
 // sessionRunState 会话运行态（以内存运行时为准）：是否在执行、库里的状态列、待生效
 // 队列（插话/排队/暂停）、最近一次失败原因。会话详情与 /run 轻接口共用这一份——
 // 「打开会话」连消息一起拿，「后端还在跑吗」的探测只要这一份，两处口径不可能分叉。
-// 响应键：running / status / pending / error
+// 响应键：running / status / pending / error / errorKind
 func (a *App) sessionRunState(m *SessionMeta) map[string]any {
 	return map[string]any{
-		"running": a.IsRunning(m.ID),
-		"status":  m.Status,
-		"pending": a.pendingOf(m.ID),
-		"error":   a.runError(m.ID), // 最近一次失败原因（输入框上方报错条 + 重试）
+		"running":   a.IsRunning(m.ID),
+		"status":    m.Status,
+		"pending":   a.pendingOf(m.ID),
+		"error":     a.runError(m.ID),   // 最近一次失败原因（输入框上方报错条 + 重试）；服务重启后从 meta 回读
+		"errorKind": a.runErrKind(m.ID), // conn=连接类（按钮叫「重试连接」）/ other
 	}
 }
 
@@ -4410,6 +4412,112 @@ func (a *App) handleRetry(w http.ResponseWriter, r *http.Request) {
 	a.revokeManagerTurn(m.ID) // 用户点重试＝接管：经理代批资格撤销（轮次级授权）
 	a.clearRunError(m.ID)
 	a.serveRun(w, r, m, run, []Event{{Type: "retry"}})
+}
+
+// retractWait 是 handleRetract 等执行体消费撤回的时限：模型调用中被掐断、工具
+// 执行中被取消，正常在亚秒级到达步边界；等这么久还没收口说明执行体还在消费
+// 路上（工具不响应取消等），不等了——执行体到自己处理，前端等 retracted 事件。
+const retractWait = 3 * time.Second
+
+// handleRetract 整条撤回一条用户消息（收回自己刚发的插话，让这次打扰没发生）：
+// 删除 seq 起（含）的全部记录——消息本身、它之后模型的话与工具过程、随它落库
+// 的 env/prompt/审计行；时间提示词不是存储行，自然随之消失。只收真实用户消息
+// （role=user & kind=chat）：AI 发的（aiuser）与系统注入（report）不是用户能撤的。
+//
+// 会话空闲：直接删（前端确认过"之后的记录一并移除"），不续跑。
+// 会话执行中：只许撤最新一条用户消息（更早的先停止）。在执行体上登记撤回，
+// 掐当前模型流 / 取消当前工具步，执行体在步边界删库并续跑（被撤的是插话）
+// 或结束本轮（被撤的是本轮开头那条）；执行体若在消费前就收口了（竞态窗口极
+// 小），这里兜底按空闲口径删掉（续跑交给用户点重试）。
+// 撤回点之后已有文件快照且未带 force：先回 409 带清单——文件改动不回退、快照
+// 将随行删除，让用户确认过再动（与编辑重发的 blocked 口径一致）。
+func (a *App) handleRetract(w http.ResponseWriter, r *http.Request) {
+	m := a.sessionFromPath(w, r)
+	if m == nil {
+		return
+	}
+	var body struct {
+		Seq   int64 `json:"seq"`
+		Force bool  `json:"force"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Seq <= 0 {
+		writeErr(w, 400, "需要 seq")
+		return
+	}
+	row, err := a.Store.MessageAt(m.ID, body.Seq)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if row == nil || row.Role != "user" || row.Kind != kindChat {
+		writeErr(w, 400, "只有真实的用户消息可以撤回")
+		return
+	}
+	if !body.Force {
+		if cps, _ := a.Store.CheckpointsAfter(m.ID, body.Seq-1); len(cps) > 0 {
+			seen := map[string]bool{}
+			files := []string{}
+			for _, cp := range cps {
+				if !seen[cp.Path] {
+					seen[cp.Path] = true
+					files = append(files, cp.Path)
+				}
+			}
+			writeJSON(w, 409, map[string]any{
+				"error":   "模型据这条消息之后改过文件：撤回只重置对话，文件改动不回退，其快照随对话记录一并清除",
+				"blocked": true, "files": files,
+			})
+			return
+		}
+	}
+	lock := a.sessLock(m.ID)
+	lock.Lock()
+	run := a.runOf(m.ID)
+	if run == nil {
+		from, removed := a.retractFrom(m, nil, body.Seq)
+		lock.Unlock()
+		a.broadcastRetracted(m.ID, from)
+		writeJSON(w, 200, map[string]any{"ok": true, "from": from, "removed": removed, "resumed": false})
+		return
+	}
+	// 执行中：只许撤最新一条用户消息——更早的消息之后还有本轮正在依据的上下文，
+	// 想撤它先停止
+	if last, _ := a.Store.LastUserChat(m.ID); last == nil || last.Seq != body.Seq {
+		lock.Unlock()
+		writeErr(w, 409, "本轮执行中只能撤回最新一条消息；要撤更早的请先停止")
+		return
+	}
+	consumed := run.setRetract(body.Seq, row.Origin == "interject")
+	lock.Unlock()
+	a.revokeManagerTurn(m.ID) // 撤回＝用户接管：经理代批资格撤销（轮次级授权）
+	a.kickModelStream(m.ID)   // 模型调用中：掐断当前流，主循环到步边界处理
+	a.cancelToolStep(m.ID)    // 工具执行中：取消当前工具步，段尾处理
+	// 等执行体消费（它处理完会叫醒这里，续跑的话执行体不收口、不用干等）；它若在
+	// 消费前收口（run.done 关了但标志还在），这里兜底删掉（续跑交给用户：那一轮
+	// 已经收口了）；等太久说明执行体还在消费路上（工具不响应取消等），不等了
+	select {
+	case <-consumed:
+		writeJSON(w, 200, map[string]any{"ok": true, "resumed": run.retractResumedFlag()})
+		return
+	case <-run.done:
+	case <-time.After(retractWait):
+		writeJSON(w, 200, map[string]any{"ok": true, "deferred": true})
+		return
+	}
+	if seq, _ := run.takeRetract(); seq > 0 {
+		from, removed := a.retractFrom(m, run, seq)
+		a.broadcastRetracted(m.ID, from)
+		writeJSON(w, 200, map[string]any{"ok": true, "from": from, "removed": removed, "resumed": false})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "resumed": run.retractResumedFlag()})
+}
+
+// broadcastRetracted 没有执行体代发时（空闲撤回 / 执行体已收口的兜底），撤回结果
+// 直接走全局总线：正看着这个会话的前端本地同步截断，列表刷新。
+func (a *App) broadcastRetracted(sessionID string, from int64) {
+	a.broadcast(Event{Type: "retracted", SessionID: sessionID, Seq: from})
+	a.broadcast(Event{Type: "session_updated", SessionID: sessionID})
 }
 
 // sseHeaders 切换响应为 SSE。

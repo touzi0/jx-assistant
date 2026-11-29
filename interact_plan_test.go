@@ -40,7 +40,7 @@ func newPlanTestApp(t *testing.T, st *Store) *App {
 	a.pendingSteer = map[string][]*PendingMsg{}
 	a.pendingQueue = map[string][]*PendingMsg{}
 	a.queuePaused = map[string]bool{}
-	a.runErrors = map[string]string{}
+	a.runErrors = map[string]runErr{}
 	return a
 }
 

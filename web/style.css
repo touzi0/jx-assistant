@@ -929,6 +929,11 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   display: flex; gap: 4px; margin: 0 0 2px; opacity: 1; transition: opacity .15s;
 }
 .msg.assistant .msg-actions { margin: 2px 0 18px; }
+/* 中断卡片下的「继续」：卡片是那一轮唯一可做的事，按钮用主题色、字重加粗，
+ * 一眼看到是入口（卡片正文给模型读，按钮给人点） */
+.msg.sysnote .msg-actions { margin: 6px 0 2px; }
+.act-resume { color: var(--accent); font-weight: 600; }
+.act-resume:hover { color: var(--accent); background: var(--chip); }
 .act-copy {
   display: flex; align-items: center; gap: 5px;
   background: none; border: none; color: var(--text-3);

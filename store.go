@@ -1394,7 +1394,7 @@ func (s *Store) EditUserMessage(sessionID string, seq int64, content string) (in
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`DELETE FROM messages WHERE session_id=? AND seq>?`, sessionID, seq); err != nil {
+	if err := deleteFrom(tx, sessionID, ">", seq); err != nil {
 		_ = tx.Rollback()
 		return 0, err
 	}
@@ -1407,21 +1407,77 @@ func (s *Store) EditUserMessage(sessionID string, seq int64, content string) (in
 		_ = tx.Rollback()
 		return 0, fmt.Errorf("会话 %s 里不存在 seq=%d 的消息", sessionID, seq)
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET updated_at=? WHERE id=?`, now(), sessionID); err != nil {
-		_ = tx.Rollback()
+	return removed, tx.Commit()
+}
+
+// TruncateFrom 整条撤回的原子落地：删除 seq **起（含）** 的全部记录。用户想收回
+// 一条已发出的消息、让这次打扰没发生过——消息本身、它之后模型的话与工具过程、
+// 随它落库的 env 快照 / prompt 快照 / 审计行一并消失；时间提示词不是存储行
+// （组装期从用户消息派生，见 context.go timeAfter），消息没了它自然没了。
+// 返回被移除的条数。
+func (s *Store) TruncateFrom(sessionID string, seq int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var removed int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE session_id=? AND seq>=?`, sessionID, seq).Scan(&removed); err != nil {
 		return 0, err
 	}
-	// 编辑点之后的文件快照与交付登记一并清除：它们锚定的消息行已不存在，
-	// 留着会让下次回退拿到错误的状态基线
-	if _, err := tx.Exec(`DELETE FROM checkpoints WHERE session_id=? AND seq>?`, sessionID, seq); err != nil {
-		_ = tx.Rollback()
+	tx, err := s.db.Begin()
+	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`DELETE FROM deliveries WHERE session_id=? AND seq>?`, sessionID, seq); err != nil {
+	if err := deleteFrom(tx, sessionID, ">=", seq); err != nil {
 		_ = tx.Rollback()
 		return 0, err
 	}
 	return removed, tx.Commit()
+}
+
+// deleteFrom 在调用方的事务里删除会话里 seq 落在边界之外的行，连同锚定在这些
+// 行上的文件快照与交付登记（它们引用的消息行已不存在，留着会让下次回退拿到
+// 错误的状态基线），并刷新会话更新时间。编辑重发（边界「之后」）与整条撤回
+// （边界「起含」）共用这一段。cmp 是 SQL 比较符字面量，只由本包两个调用点传入。
+func deleteFrom(tx *sql.Tx, sessionID, cmp string, seq int64) error {
+	for _, table := range []string{"messages", "checkpoints", "deliveries"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE session_id=? AND seq `+cmp+` ?`, sessionID, seq); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`UPDATE sessions SET updated_at=? WHERE id=?`, now(), sessionID)
+	return err
+}
+
+// MessageAt 取会话里指定 seq 的一行；不存在返回 nil。
+func (s *Store) MessageAt(sessionID string, seq int64) (*StoredMessage, error) {
+	sm, err := scanMessage(s.db.QueryRow(`SELECT `+messageCols+` FROM messages WHERE session_id=? AND seq=?`, sessionID, seq))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return sm, err
+}
+
+// FirstUserSeqAfter 取 seq 之后第一条用户侧行（chat/aiuser/report 的 user 行）的
+// seq；没有返回 false。整条撤回用它判断「被撤的插话是不是紧跟在那次被打断的
+// 半截输出之后」——是就连半截一起删，模型才不会看到自己「被打断过」却没插话。
+func (s *Store) FirstUserSeqAfter(sessionID string, seq int64) (int64, bool) {
+	var v sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MIN(seq) FROM messages WHERE session_id=? AND seq>? AND role='user'`, sessionID, seq).Scan(&v); err != nil || !v.Valid {
+		return 0, false
+	}
+	return v.Int64, true
+}
+
+// LastChatRoleBefore 取 seq 之前最后一条对话行（chat / aiuser / report，不看 env /
+// prompt / 审计行）的 role；没有返回空串。整条撤回用它判断删完之后要不要接着调
+// 模型：尾巴是助手行＝上一轮已经答完（插话是上一轮收口后才落地的），撤掉它只是
+// 把这一问去掉；尾巴是用户行 / 工具结果 / 系统通知＝上一轮停在半路，模型该从
+// 那里接着做。
+func (s *Store) LastChatRoleBefore(sessionID string, seq int64) string {
+	var role string
+	if err := s.db.QueryRow(`SELECT role FROM messages WHERE session_id=? AND seq<? AND kind IN ('chat','aiuser','report') ORDER BY seq DESC LIMIT 1`, sessionID, seq).Scan(&role); err != nil {
+		return ""
+	}
+	return role
 }
 
 // SupersedeAutoSummaries 把会话内所有未过期的自动摘要标记为已过期（新自动摘要合并旧摘要时用）。

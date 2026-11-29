@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -35,7 +36,17 @@ type sessionRun struct {
 	killed   bool   // 是否已被停止看门狗强制终结（执行体迟到醒来后据此跳过终态交代）
 	cleanEnd bool   // 本轮是否正常收尾（没出错、没被停止）：收口时据此决定要不要兜底续发队列
 
-	modelAbort *modelAbortEntry // 模型调用进行中的步级打断句柄（插话立即打断用）。只在主循环调模型的窗口内非 nil——工具执行段为 nil，插话此刻到达就不打断、照旧等下一步调用模型前注入
+	modelAbort *modelAbortEntry   // 模型调用进行中的步级打断句柄（插话立即打断用）。只在主循环调模型的窗口内非 nil——工具执行段为 nil，插话此刻到达就不打断、照旧等下一步调用模型前注入
+	toolCancel context.CancelFunc // 当前工具步的取消器（整条撤回用）：主循环进入工具执行段登记、段尾注销；撤回到达时取消它让正在跑的工具立刻收手
+
+	// 整条撤回（用户收回自己刚发的插话，让这次打扰没发生过）：撤回请求由
+	// handleRetract 登记在这里，执行体在步边界（循环顶 / 模型调用返回后 /
+	// 每个工具派发前 / 收尾前）消费——删库、广播 retracted、按需续跑。
+	retractSeq       int64         // 待处理的撤回起点（用户消息 seq）；0=没有
+	retractInterject bool          // 被撤的是插话（origin=interject）：删完后可能要从中断前的状态重新调模型
+	retractConsumed  chan struct{} // setRetract 时创建、applyRetract 处理完关闭：handleRetract 据此立刻返回，不用干等执行体收口
+	retractResumed   bool          // 最近一次撤回的处理结果：是否续跑了
+	cutSeq           int64         // 本轮最近一次被插话打断的半截助手行 seq（0=没有）：撤回紧跟其后的插话时连它一起删
 
 	sess *SessionMeta // 本轮真正持有的会话对象（后台审批提权要落到它身上，见 executeRun）
 }
@@ -81,7 +92,7 @@ func (a *App) initRuntime() {
 	a.pendingQueue = map[string][]*PendingMsg{}
 	a.queuePaused = map[string]bool{}
 	a.pendVer = map[string]int64{}
-	a.runErrors = map[string]string{}
+	a.runErrors = map[string]runErr{}
 	a.stopWatchdog = stopWatchdogDefault // 停止看门狗：协作取消后 3 秒仍未收口就强制终结（测试可缩短）
 	a.streamKills = map[string]func(){}  // 在跑模型流的强断句柄登记（llm.go 注册，硬终结时调用）
 	// 受保护路径：助手配置文件本身与数据目录（含 API Key 与会话记录），
@@ -336,6 +347,10 @@ func (a *App) forceStopRun(id string, r *sessionRun) {
 	a.stopSessionJobs(id)
 	killSessionChildren(id)
 	a.finishRun(id) // 此刻注册表里还是这一轮，等价于按身份收口
+	// 中断卡片（进上下文、带「继续」）：硬终结路径执行体不会再交代终态，由这里落
+	if m, err := a.Store.Get(id); err == nil {
+		a.landUserSide(m, stopCardText(a.stopRecordOf(id), now()), kindReport, "interrupt", nil)
+	}
 	// 执行体不会再来交代终态（wasKilled 拦住），由这里代发：前端立即见到
 	// 停止完成、会话回到可交互的空闲态
 	a.broadcast(Event{Type: "stopped", SessionID: id})
@@ -426,6 +441,155 @@ func (a *App) killSessionStreams(id string) {
 	}
 }
 
+// ---------- 整条撤回（用户收回自己刚发的消息，让这次打扰没发生过） ----------
+//
+// 设计意图：用户本不想打断模型，却不小心发了一条插话——要能把它收回来，让模型
+// 顺着之前的路继续调用，等于这次打扰没发生。撤回不是「停止 + 删除 + 重新开始」
+// 的拼接：执行体不收口、不落停止记录、不向派发方回报，只是在步边界把 seq 起的
+// 行删掉，再按删完的历史重新组装上下文调模型。模型看到的就是插话前那一刻的
+// 历史，被打断的那一步重新来过。
+//
+// 分工：handleRetract 负责校验、登记（setRetract）、掐当前模型流 / 取消当前工具步，
+// 然后等执行体消费；执行体在步边界调 applyRetract。执行体若在消费前就收口了
+// （竞态窗口极小），handler 自己兜底删库（空闲口径：删了就完，不续跑）。
+
+// errRetracted 是「本轮开头那条用户消息被整条撤回」的收尾哨兵：没有"之前的路"
+// 可续，本轮就此结束——不是报错（不进报错条）、不是停止（不留停止记录与标记）。
+var errRetracted = errors.New("本轮消息已被撤回")
+
+// setRetract 登记一条待处理的撤回（幂等覆盖：同一时刻只会有一条），返回「已被
+// 执行体处理」的信号通道（handler 等它，不用干等执行体收口）。interject=被撤的是
+// 插话；要不要续跑在 applyRetract 里按删完后的历史尾巴再判一次。
+func (r *sessionRun) setRetract(seq int64, interject bool) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.retractSeq, r.retractInterject = seq, interject
+	r.retractConsumed = make(chan struct{})
+	return r.retractConsumed
+}
+
+// takeRetract 取走待处理的撤回（没有返回 0）。
+func (r *sessionRun) takeRetract() (int64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seq, interject := r.retractSeq, r.retractInterject
+	r.retractSeq, r.retractInterject = 0, false
+	return seq, interject
+}
+
+// finishRetract 执行体处理完撤回后叫醒等待的 handler，并留下续跑与否的结果。
+func (r *sessionRun) finishRetract(resumed bool) {
+	r.mu.Lock()
+	r.retractResumed = resumed
+	ch := r.retractConsumed
+	r.retractConsumed = nil
+	r.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (r *sessionRun) retractResumedFlag() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.retractResumed
+}
+
+func (r *sessionRun) hasRetract() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.retractSeq > 0
+}
+
+// setCutSeq 记下本轮最近一次被插话打断的半截助手行（打断分支落库后调用）。
+func (r *sessionRun) setCutSeq(seq int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.cutSeq = seq
+	r.mu.Unlock()
+}
+
+// setToolCancel 登记当前工具步的取消器（工具执行段入口调用；nil=注销）。
+func (r *sessionRun) setToolCancel(fn context.CancelFunc) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.toolCancel = fn
+	r.mu.Unlock()
+}
+
+// cancelToolStep 取消该会话正在执行的工具步（整条撤回用）：工具收到 ctx 取消
+// 尽力收手（与停止同一套取消语义），主循环在工具段退出后处理撤回。不在工具
+// 段就是空操作（模型调用中由 kickModelStream 负责）。
+func (a *App) cancelToolStep(id string) {
+	r := a.runOf(id)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	fn := r.toolCancel
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// retractFrom 算出撤回的实际删除起点并删库：被撤的插话若紧跟在本轮某次被打断
+// 的半截助手行之后，连半截一起删——留着它，模型会看到「自己被打断过」却没插话，
+// 打扰就没消失干净。多条插话同批落地时只有第一条紧跟着半截，撤后面的保留半截
+// （那是前一条插话引起的打断，该留）。返回删除起点与条数。
+func (a *App) retractFrom(sess *SessionMeta, run *sessionRun, seq int64) (int64, int) {
+	from := seq
+	if run != nil {
+		run.mu.Lock()
+		cut := run.cutSeq
+		run.mu.Unlock()
+		if cut > 0 && cut < seq {
+			if first, ok := a.Store.FirstUserSeqAfter(sess.ID, cut); ok && first == seq {
+				from = cut
+			}
+		}
+	}
+	removed, err := a.Store.TruncateFrom(sess.ID, from)
+	if err != nil {
+		log.Printf("[撤回] 会话 %s 删除 seq>=%d 失败: %v", sess.ID, from, err)
+		return from, 0
+	}
+	// 那一轮已经不存在了：报错条与侧栏「⚠ 已中断」随之收掉
+	a.clearRunError(sess.ID)
+	_ = a.Store.SetLastStop(sess.ID, "")
+	a.auditWrite(sess, map[string]any{"type": "retract", "seq": seq, "from": from, "removed": removed})
+	return from, removed
+}
+
+// applyRetract 执行体在步边界消费待处理的撤回：删库、把 retracted 推给前端
+// （本地同步截断、清半截流式）。返回 true=已处理且应续跑；false=没有待处理的撤回，
+// 或不该续跑（调用方据此结束本轮）。
+//
+// 续跑的判定：被撤的是插话，且删完之后历史的尾巴不是助手行。尾巴是助手行＝上一轮
+// 已经答完（这条插话是上一轮收口后才落地、作为独立一轮发出去的——排队/转排队的
+// 插话就是这种），撤掉它只是把这一问去掉，不能再调模型（否则模型会对着已答完的
+// 上下文再冒出一句）；尾巴是用户行 / 工具结果 / 系统通知＝上一轮停在半路，模型
+// 该从那里接着做。
+func (a *App) applyRetract(sess *SessionMeta, run *sessionRun, emit func(Event)) bool {
+	seq, interject := run.takeRetract()
+	if seq <= 0 {
+		return false
+	}
+	from, _ := a.retractFrom(sess, run, seq)
+	resume := interject && a.Store.LastChatRoleBefore(sess.ID, from) != "assistant"
+	log.Printf("[撤回] 会话 %s 已撤回 seq=%d（删除自 seq=%d 起），%s", sess.ID, seq, from,
+		map[bool]string{true: "从中断前重新调模型", false: "本轮结束"}[resume])
+	if emit != nil {
+		emit(Event{Type: "retracted", Seq: from})
+	}
+	run.finishRetract(resume)
+	return resume
+}
+
 // stopReportHead 组织「这一轮被停掉」的派发回报首句（见 runSubAgent 的 stopped
 // 分支）：触发者与触发方式分开写（人工点按钮 / 数字助理按用户指示代停），但
 // 「已由用户手动停止」这个说法必须原样保留——上游提示词（agent.go 的
@@ -440,6 +604,38 @@ func stopReportHead(sub *SessionMeta, rec StopRecord, at string, rounds, steps i
 	return "【派发回报】任务会话「" + sub.Title + "」（" + sub.ID + "）已由用户手动停止（" + note +
 		"，停止时间 " + at + "｜触发者：" + stopActorLabel(rec.Actor) + "｜进度：见下方摘要（共 " +
 		itoa(rounds) + " 轮 / " + itoa(steps) + " 步））。这是用户主动叫停，不是异常中断、不是故障。"
+}
+
+// ---------- 中断卡片（用户停止 / 服务重启共用） ----------
+//
+// 设计意图：中断——不管是用户点的还是服务重启——可能落在思考到一半、输出到一半、
+// 工具执行到一半，卡片要让模型知道「这是中途停止的，不是它自己答完了」。卡片进
+// 上下文（发给模型的是 user 消息），前端渲染成左侧虚线通知块；卡上的「继续」按钮
+// 只是快捷方式——替用户发一条「继续」消息，走正常发送路径，没有别的逻辑。
+
+// interruptCardTail 中断卡片正文的后半段（两种中断共用，只说事实，措辞稳定）。
+const interruptCardTail = "本轮在执行中途被打断，不是任务完成：上方最后的助手输出可能是被中止的半截，被中止或未执行的工具调用已带「会话被中断」标注。"
+
+// stopCardText 用户停止卡片全文：首句照停止记录写触发者与停止原因（人工点按钮与
+// 数字助理代停分得开，与派发回报首句同一份口径），后半段是共用的中断交代。
+func stopCardText(rec StopRecord, at string) string {
+	actor := strings.TrimSpace(rec.Actor)
+	if actor == "" {
+		actor = stopActorUser
+	}
+	note := strings.TrimSpace(rec.Note)
+	if note == "" {
+		note = stopTriggerNote(actor)
+	}
+	return "【用户中断】" + stopActorLabel(actor) + "在 " + at + " 停止了执行（" + note + "）。\n\n" + interruptCardTail
+}
+
+// stopRecordOf 读会话最近一条人为停止记录；没有就按用户点停止按钮认。
+func (a *App) stopRecordOf(id string) StopRecord {
+	if rec := a.Store.GetStopRecord(id); rec.Kind == stopByUser {
+		return rec
+	}
+	return StopRecord{Kind: stopByUser, Actor: stopActorUser}
 }
 
 // publish 把一个执行事件发给该会话的全部订阅者（订阅者跟不上就丢帧，绝不阻塞执行）。
@@ -464,7 +660,7 @@ func (r *sessionRun) observe(ev Event) {
 	case "reasoning":
 		r.partial += ""
 		r.thinking += ev.Delta
-	case "message", "done", "retry":
+	case "message", "done", "retry", "retracted":
 		r.partial, r.thinking = "", ""
 	}
 }
@@ -996,6 +1192,16 @@ func (a *App) queueAutoSendOn() bool {
 func (a *App) drainQueue(sess *SessionMeta, run *sessionRun, emit func(Event), auto bool) error {
 	err := error(nil)
 	for sent := 0; ; sent++ {
+		// 步边界：上一轮刚收口、下一轮还没开始，撤回请求落在这个窗口——先消费它
+		// （被撤的是插话就再跑一轮模型续上；是本轮开头那条则队列续发到此为止）
+		if run.hasRetract() {
+			if !a.applyRetract(sess, run, emit) {
+				return errRetracted
+			}
+			if err = a.runGoalRounds(run.ctx, sess, emit); err != nil {
+				return err
+			}
+		}
 		if run.ctx.Err() != nil || a.queuePausedOf(sess.ID) {
 			break
 		}
@@ -1148,31 +1354,41 @@ func (a *App) executeRun(m *SessionMeta, run *sessionRun, opening []Event) {
 		return
 	}
 
-	// 终态：正常完成与用户停止都不往界面塞话（对话里只有真实对话）；
-	// 只有真实的失败（模型/网络/费用等）才进前端的报错区，并带重试按钮。
-	// 三种终态都在审计日志留痕（导出日志时间线可见，不发给模型）；
-	// 失败同时给会话打上「异常中断」标记——左侧栏把时间位换成「⚠ 已中断」，
-	// 用户没看着这个会话也能一眼发现这轮没跑完（打开会话不清，重跑一轮即清）。
+	// 终态：正常完成不往界面塞话；用户停止落一张中断卡片（进上下文、带「继续」，
+	// 模型据此知道本轮是中途停止的）；撤回本轮开头那条消息则安静结束；只有真实的
+	// 失败（模型/网络/费用等）才进前端的报错区，并带重试按钮。
+	// 各终态都在审计日志留痕（导出日志时间线可见，不发给模型）；失败同时给会话
+	// 打上「异常中断」标记——左侧栏把时间位换成「⚠ 已中断」，用户没看着这个会话
+	// 也能一眼发现这轮没跑完（打开会话不清，重跑一轮即清）。
 	hookStatus, hookErr := "done", ""
 	switch {
 	case err == nil:
 		_ = a.Store.SetLastStop(m.ID, "")
 		emit(Event{Type: "done"})
+	case errors.Is(err, errRetracted):
+		// 本轮开头那条用户消息被整条撤回：那一轮已不存在，不是停止也不是报错
+		log.Printf("[对话] 会话 %s 本轮消息已撤回，执行结束", m.ID)
+		a.clearRunError(m.ID)
+		_ = a.Store.SetLastStop(m.ID, "")
+		a.auditWrite(m, map[string]any{"type": "retract_end"})
 	case a.isStopped(run) || run.ctx.Err() != nil:
 		hookStatus = "stopped"
 		log.Printf("[对话] 会话 %s 已被用户停止", m.ID)
 		a.clearRunError(m.ID)
 		_ = a.Store.SetLastStop(m.ID, "") // 用户主动停止不算异常，不留标记
 		a.auditWrite(m, map[string]any{"type": "stop"})
+		// 中断卡片是历史最后一条：模型下次被调（用户点「继续」或另发消息）它就是尾巴
+		a.landUserSide(m, stopCardText(a.stopRecordOf(m.ID), now()), kindReport, "interrupt", emit)
 		emit(Event{Type: "stopped"})
 	default:
 		hookStatus = "error"
 		hookErr = err.Error()
 		log.Printf("[对话] 会话 %s 本轮结束于错误: %v", m.ID, err)
-		a.setRunError(m.ID, err.Error())
+		kind := runErrKindOf(err)
+		a.setRunError(m.ID, err.Error(), kind)
 		_ = a.Store.SetLastStop(m.ID, stopKindOf(err))
 		a.auditWrite(m, map[string]any{"type": "error", "error": err.Error()})
-		emit(Event{Type: "error", Error: err.Error()})
+		emit(Event{Type: "error", Error: err.Error(), ErrorKind: kind})
 	}
 	// 组件钩子通知：run.end（通知型）——一轮执行结束（含排队续跑全部完成），
 	// 订阅组件的 worker 收到事件帧即止，主流程不等应答（emitComponentHooks）
@@ -1184,25 +1400,75 @@ func (a *App) executeRun(m *SessionMeta, run *sessionRun, opening []Event) {
 	emit(Event{Type: "session_updated"})
 }
 
-// setRunError 记下最近一次失败原因（前端在输入框上方显示报错条 + 重试按钮）。
-func (a *App) setRunError(id, msg string) {
-	a.errMu.Lock()
-	a.runErrors[id] = msg
-	a.errMu.Unlock()
+// 报错条的错误类型码（前端据此给按钮命名）：conn=连接类（连不上/超时/流中断/
+// 网关 5xx/限流——也就是会自动重试的那一类），按钮叫「重试连接」；other=其他
+// （步数上限、只返回思考…），按钮叫「重试」。
+const (
+	runErrConn  = "conn"
+	runErrOther = "other"
+)
+
+// runErr 是一条会话的最近失败原因：Text 进报错条，Kind 决定按钮文案。
+// 落库（sessdata:runerror:<会话id>）是为了服务重启后报错条还在、按钮还能点——
+// 自动重试耗尽往往是网络问题，用户常靠重启软件来恢复网络，回来时不能只剩
+// 侧栏一个「⚠ 已中断」而没有重试入口。
+type runErr struct {
+	Text string `json:"text"`
+	Kind string `json:"kind,omitempty"`
 }
 
-// clearRunError 清掉报错（新一轮开始/重试成功即消失）。
+const runErrKey = "runerror"
+
+// setRunError 记下最近一次失败原因（前端在输入框上方显示报错条 + 重试按钮）。
+// 内存与 meta 表各一份：内存是缓存，meta 是重启后的来源。
+func (a *App) setRunError(id, msg, kind string) {
+	e := runErr{Text: msg, Kind: kind}
+	a.errMu.Lock()
+	a.runErrors[id] = e
+	a.errMu.Unlock()
+	if b, err := json.Marshal(e); err == nil {
+		_ = a.Store.SetSessionData(id, runErrKey, string(b))
+	}
+}
+
+// clearRunError 清掉报错（新一轮开始/重试成功即消失），内存与落库同清。
 func (a *App) clearRunError(id string) {
 	a.errMu.Lock()
 	delete(a.runErrors, id)
 	a.errMu.Unlock()
+	_ = a.Store.SetSessionData(id, runErrKey, "")
 }
 
-// runError 取会话最近一次失败原因；没有则返回空串。
+// runError 取会话最近一次失败原因；没有则返回空串。内存里没有就查落库的那份
+// （服务重启后内存是空的），查到回填缓存。
 func (a *App) runError(id string) string {
+	return a.runErrOf(id).Text
+}
+
+// runErrKind 取失败原因的类型码（conn/other；没有失败记录返回空）。
+func (a *App) runErrKind(id string) string {
+	return a.runErrOf(id).Kind
+}
+
+func (a *App) runErrOf(id string) runErr {
 	a.errMu.Lock()
-	defer a.errMu.Unlock()
-	return a.runErrors[id]
+	e, ok := a.runErrors[id]
+	a.errMu.Unlock()
+	if ok {
+		return e
+	}
+	raw := a.Store.GetSessionData(id, runErrKey)
+	if raw == "" {
+		return runErr{}
+	}
+	var persisted runErr
+	if json.Unmarshal([]byte(raw), &persisted) != nil || persisted.Text == "" {
+		return runErr{}
+	}
+	a.errMu.Lock()
+	a.runErrors[id] = persisted
+	a.errMu.Unlock()
+	return persisted
 }
 
 // stopKindOf 把本轮失败归类成侧栏标记用的类型码（见 Store.SetLastStop）：
@@ -1214,6 +1480,16 @@ func stopKindOf(err error) string {
 		return stopMaxStep
 	}
 	return stopError
+}
+
+// runErrKindOf 把失败原因归类成报错条按钮的类型码：连接类（连不上/超时/流中断/
+// 网关 5xx/限流——会自动重试的那一类，再试一次往往就通）叫「重试连接」，其余
+// （步数上限、只返回思考、鉴权/余额…）叫「重试」。
+func runErrKindOf(err error) string {
+	if isRetryableModelErr(err) || isConnFailure(err) {
+		return runErrConn
+	}
+	return runErrOther
 }
 
 // isStopped 判断本次执行是否由用户显式停止。

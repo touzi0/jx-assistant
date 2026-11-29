@@ -528,8 +528,9 @@ function landSessionDetail(view, data, opts) {
     !(data.running || (st.cur && st.cur.status === 'running'));
   st.checkpoints = data.checkpoints || [];
   st.deliveries = data.deliveries || [];
-  // 报错条以服务端为准（runError 新一轮开始/重试成功即清）：有就显示、没有就收起
-  if (data.error) showRunError(view, data.error); else hideRunError(view);
+  // 报错条以服务端为准（runError 新一轮开始/重试成功即清；服务重启后仍从 meta 回读）：
+  // 有就显示、没有就收起；按钮文案按 errorKind（conn=连接类→「重试连接」）
+  if (data.error) showRunError(view, data.error, data.errorKind); else hideRunError(view);
   if (mode !== 'delta') renderLoadOlderBar(view); // 分批顶条：有余量则提示「上面还有 N 条」
   return true;
 }
@@ -1251,6 +1252,12 @@ function isDeliveryNoteRow(m) {
   return m.origin === 'delivery' || /^【交付(?:结果|完成)】/.test(String(m.content ?? ''));
 }
 
+// 中断卡片（用户停止 / 服务重启）：新行按 origin 认；旧库里的【系统中断】【执行中断】
+// 曾是 kind=chat 的 user 行（按前缀兼容，见 isSysNote），同样要能挂「继续」
+function isInterruptNote(m) {
+  return m.origin === 'interrupt' || /^【(?:系统中断|执行中断|用户中断)】/.test(String(m.content ?? ''));
+}
+
 // 行的展示类型：新行一律带显式 kind（后端保证）；旧库残留的 chat+【】前缀
 // user 行按 report 兼容（规范 §5）。此后一切分发只看 kind，不猜内容。
 function displayKindOf(m) {
@@ -1492,6 +1499,14 @@ function userBubble(m, view) {
       ed.title = '修改这条消息并重新发送；它之后的对话记录将被移除';
       ed.onclick = () => editUserMsg(m, view, wrap);
       acts.appendChild(ed);
+      // 整条撤回：这条消息及其之后的记录一并移除、不发出去。执行中撤回刚发的插话
+      // ＝模型从插话前接着做（那次打断等于没发生）；空闲撤回＝删掉就完
+      const rt = document.createElement('button');
+      rt.className = 'act-copy act-retract';
+      rt.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>撤回';
+      rt.title = '撤回这条消息（不发出去）：它及其之后的记录一并移除；执行中撤回插话，模型从插话前接着做';
+      rt.onclick = () => retractUserMsg(m, view, rt, wrap);
+      acts.appendChild(rt);
     }
     wrap.insertBefore(acts, b); // 操作行放气泡上方：紧贴自己的消息，放下方时视觉上更像上一轮的结尾
   }
@@ -1642,6 +1657,20 @@ function renderRowItem(it, opts) {
   // 历史库里的独立【文件上传】行（2026-10-19 前落库的形态）：与附件块同款可双击打开
   if (isUploadNoteRow(it.m)) bindUploadOpen(b, String(it.m.content ?? ''));
   wrap.appendChild(b);
+  // 中断卡片（用户停止 / 服务重启，origin=interrupt；旧库按【系统中断】前缀认）在
+  // 尾部时挂「继续」：就是快捷方式——替用户发一条「继续」消息，走正常发送路径。
+  // 按钮是 UI 不进上下文；卡片不在尾部（已续跑 / 用户另发了话）就不挂。
+  if (opts && opts.tail && isInterruptNote(it.m)) {
+    const row = document.createElement('div');
+    row.className = 'msg-actions';
+    const go = document.createElement('button');
+    go.className = 'act-copy act-resume';
+    go.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>继续';
+    go.title = '从中断处接着做：替你发一条「继续」';
+    go.onclick = () => send('继续', opts.view);
+    row.appendChild(go);
+    wrap.appendChild(row);
+  }
   return wrap;
 }
 
@@ -3227,7 +3256,7 @@ function appendTurn(target, turn, key, view, isLast) {
   if (turn.sysHead) target.appendChild(sysHeadRow(turn.sysHead, turn.sysHeadSeq));
   if (turn.userMsg) target.appendChild(userBubble(turn.userMsg, view));
   const streaming = isLast && view.state.streaming;
-  renderTurnProcess(target, turn, key, { streaming: streaming, isLast: !!isLast });
+  renderTurnProcess(target, turn, key, { streaming: streaming, isLast: !!isLast, view: view });
   if (streaming) return; // 执行中不画收尾件（文件改动/交付卡片），随完成态一起出现
   const seqSet = new Set();
   turn.items.forEach((it) => { if (it.seq != null) seqSet.add(it.seq); });
@@ -3388,8 +3417,9 @@ function renderMessages(msgs, view, opts) {
     b.appendChild(badge);
     appendQuotedBody(b, pm.content, pm.kind === 'aiuser'); // 附件块/引用块与正式气泡同款拆行渲染（含折叠，长注记不再是一大坨原文）；aiuser 正文同样 MD 渲染，落库前后形态一致
     wrap.appendChild(b);
-    // 悬停操作行：与正式用户气泡同一套样式，只有「编辑」（退回输入框改完重发）。
-    // 只给自己发的插话（kind 空/chat）；派发注入的其他形态不参与。
+    // 操作行：与正式用户气泡同一套样式。「编辑」退回输入框改完重发；「撤回」把它
+    // 收回来（服务端队列移除，它从未到达模型；若已掐断模型流，主循环会把半截作废、
+    // 本步从头重调——那次打扰等于没发生）。只给自己发的插话（kind 空/chat）。
     if (!pm.kind || pm.kind === 'chat') {
       const acts = document.createElement('div');
       acts.className = 'msg-actions user-acts';
@@ -3399,6 +3429,12 @@ function renderMessages(msgs, view, opts) {
       ed.title = '退回输入框编辑后重新发送';
       ed.onclick = () => editPendingMsg(view, pm);
       acts.appendChild(ed);
+      const rt = document.createElement('button');
+      rt.className = 'act-copy act-retract';
+      rt.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>撤回';
+      rt.title = '撤回这条插话（不发出去）；模型若已被它打断，会从打断前重新接着做';
+      rt.onclick = () => retractPending(view, pm, rt);
+      acts.appendChild(rt);
       wrap.insertBefore(acts, b); // 与正式用户气泡一致：操作行在气泡上方
     }
     tail.appendChild(wrap);
@@ -3454,8 +3490,12 @@ function renderTurnProcess(box, turn, key, opts = {}) {
     seg = [];
   };
   // 常显项就地渲染（必要时把折叠段切开），其余条目折进段里
+  // tail：完成态最后一个回合的最后一条通知＝中断卡片的尾部形态（下方再无消息），
+  // 只有它挂「继续」——续跑或用户另发消息后卡片留在历史里、按钮消失
+  const tailIdx = (!streaming && opts.isLast === true && items.length && items[items.length - 1].k === 'note')
+    ? items.length - 1 : -1;
   items.forEach((it, i) => {
-    if (plan.set.has(i)) { flush(); box.appendChild(renderItem(it, { final: i === plan.answerIdx, sid: sid })); }
+    if (plan.set.has(i)) { flush(); box.appendChild(renderItem(it, { final: i === plan.answerIdx, sid: sid, tail: i === tailIdx, view: opts.view })); }
     else seg.push(it);
   });
   flush();
@@ -3490,7 +3530,7 @@ function streamPinned(it) {
 // 调用，见下）、长正文（isLongText，plancard 计划卡同理）、**孤立**的系统通知
 // （前后都没有可折叠邻居的单条），以及**尾部通知**——最后一个回合里、下方再没有
 // 任何消息（正文/计划卡）的通知保持常显：系统中断这类提示往往就是会话的最后一条，
-// 重启后用户打开会话要靠它知道「发个继续」。
+// 重启后用户打开会话要靠它看到「继续」按钮（renderTurnProcess 的 tail）。
 function finishedKeep(items, isLast) {
   // 回合的收尾答案 = 最后一条正文，且它自己所在的助手行**没有伴随工具调用**
   // （「正文+工具调用」是过程交代，不是收尾）。被打断的回合（系统中断/执行中断）
@@ -3780,6 +3820,13 @@ function handleGlobalEvent(ev) {
       // 插话/排队队列变化：只更新对应的那个视图（自己窗口的操作也会推回来，天然多端一致）
       if (state.cur && ev.sessionId === state.cur.id) applyPending(mainView, ev.pending, ev.sessionId);
       if (subState.cur && ev.sessionId === subState.cur.id) applyPending(subView, ev.pending, ev.sessionId);
+      break;
+    case 'retracted':
+      // 整条撤回已落地（空闲撤回 / 执行体收口后的兜底，服务端直接走总线）：正看着
+      // 这个会话的视图本地同步截断；右栏子对话同理。执行中的撤回由本轮订阅通道发，
+      // 走 handleEvent 的同名分支
+      if (viewing) applyRetracted(mainView, ev.seq);
+      if (subViewing) applyRetracted(subView, ev.seq);
       break;
     case 'stopped':
       // 用户显式停止（runtime.go 终态广播）：不算「完成未查看」，只刷列表
@@ -5918,8 +5965,13 @@ function handleEvent(ev, view) {
       view.state.streamText = '';
       view.state.streamThinking = '';
       removeLive(view);
-      showRunError(view, ev.error);
+      showRunError(view, ev.error, ev.errorKind);
       view.state.queueHeld = (view.state.pendingQueue || []).length > 0; // 出错后队列保留
+      break;
+    case 'retracted':
+      // 整条撤回已落地（服务端删了 seq 起的全部行，含随行的时间提示词派生依据）：
+      // 本地同步截断、清掉半截流式；执行中撤回插话的话模型随即从头重调，新输出接着来
+      applyRetracted(view, ev.seq);
       break;
     case 'retry':
       // 重试即将开始（人工点重试 / 网络失败自动重试）：本步已流出的半截作废——
@@ -5948,6 +6000,24 @@ function handleEvent(ev, view) {
    两边的队列都在服务端（runtime.go 的 PendingMsg）：刷新页面/换窗口不丢，
    前端只负责呈现与增删。 ---------- */
 
+// applyRetracted 整条撤回的本地对齐（retracted 事件：本轮订阅通道与全局总线都走
+// 这里）：seq 起（含）的记录从本地移除——消息本身、它之后的模型输出与工具过程、
+// 随行落库的 env/prompt 行；半截流式与报错条一并收掉（那一轮已不存在）。执行中
+// 撤回插话：模型随即从插话前重新调，新输出接着来；空闲撤回：就此静止。
+function applyRetracted(view, seq) {
+  if (!seq) return;
+  const st = view.state;
+  st.msgs = st.msgs.filter((x) => x.seq < seq);
+  if (st.checkpoints) st.checkpoints = st.checkpoints.filter((c) => c.seq < seq);
+  if (st.deliveries) st.deliveries = st.deliveries.filter((d) => d.seq < seq);
+  st.streamText = '';
+  st.streamThinking = '';
+  removeLive(view);
+  hideRunError(view);
+  if (st.cur && view === mainView) loadSessions();
+  renderMessages(st.msgs, view);
+}
+
 function pendingHint(view, text) {
   view.hint.textContent = text;
   setTimeout(() => { if (view.hint.textContent === text) view.hint.textContent = ''; }, 6000);
@@ -5955,20 +6025,23 @@ function pendingHint(view, text) {
 
 /* ---------- 报错条：模型/网络等真实失败显示在输入框上方（不属于对话区），
    带「重试」按钮（重试不再重复落库用户消息，后台直接带着当前上下文再跑一轮）。
-   正常完成与用户手动停止都不产生任何内容。 ---------- */
+   正常完成与用户手动停止都不产生报错条。kind=conn（连接类：连不上/超时/流中断/
+   网关 5xx/限流——自动重试耗尽的那类）按钮叫「重试连接」，其余叫「重试」。
+   报错条只落在输入框上方、永不进上下文（服务端只落 audit 行，不发给模型）。 ---------- */
 
 // NO_CHANNEL_HINT 后端「还没有可用的模型通道」报错的文案特征（Go 侧常量
 // ErrNoModelChannelText，见 llm.go）：命中的报错条挂「接入公司通道」按钮，
 // 省得用户去翻设置。改文案要两边一起改。
 const NO_CHANNEL_HINT = '还没有可用的模型通道';
 
-function showRunError(view, text) {
+function showRunError(view, text, kind) {
   view = view || mainView;
   const box = viewEl(view, 'run-error');
   if (!box) return;
   if (!text) { hideRunError(view); return; }
   if (view.state.errDismissed === text) return; // 这条已被用户手动关掉
   view.state.errText = text;
+  view.state.errKind = kind || '';
   box.innerHTML = '';
   box.classList.remove('hidden');
   const icon = document.createElement('span');
@@ -5980,7 +6053,7 @@ function showRunError(view, text) {
   const retry = document.createElement('button');
   retry.className = 're-btn re-retry';
   retry.type = 'button';
-  retry.textContent = '重试';
+  retry.textContent = kind === 'conn' ? '重试连接' : '重试';
   retry.onclick = () => retryRun(view);
   // 没有模型通道（出厂不预置通道，新装没接公司通道就是这种态）：直接给入口，
   // 点一下打开接入公司浮窗，不用先去设置里找向导。
@@ -6791,6 +6864,83 @@ async function send(forceContent, view) {
     }
   }
   await endTurn(view, aborted, { sid, abort });
+}
+
+/* ---------- 整条撤回：用户收回自己刚发的消息，让这次打扰没发生 ----------
+   服务端一个入口 POST /retract（删 seq 起的全部行；时间提示词不是存储行，随消息
+   自然消失）。三种状态：
+   · 执行中最新一条（多半是刚发的插话）：不弹确认、一下就撤——服务端掐当前模型流/
+     取消当前工具步，执行体在步边界删库并从插话前重新调模型；retracted 事件到达时
+     本地截断，模型的新输出接着来（被打断的那一步重新来过）。
+   · 空闲：它之后还有记录时先确认（之后的记录一并移除、文件改动不回退）。
+   · 服务端 409 blocked：撤回点之后有文件快照——文件不回退、快照随行清除，确认后
+     带 force 重发（与编辑重发的 blocked 口径一致，不悄悄抹掉回退能力）。
+   还在「插话中」虚线框（未落库）的撤回走 pending remove（见 retractPending）。 ---------- */
+
+async function retractUserMsg(m, view, btn) {
+  view = view || mainView;
+  if (!view.state.cur || (btn && btn.disabled)) return;
+  const sid = view.state.cur.id; // 请求时定格：响应在途时界面可能已切走
+  const sameView = () => view.state.cur && view.state.cur.id === sid;
+  const running = !!view.state.streaming;
+  if (!running) {
+    const later = view.state.msgs.filter((x) => x.seq > m.seq).length;
+    if (later > 0) {
+      const ok = await confirmCenter(`撤回这条消息？它之后的 ${later} 条记录将一并移除（模型对它的回复也会消失）。\n已做的文件修改不回退。`);
+      if (!ok || !sameView()) return;
+    }
+  }
+  const post = async (force) => {
+    const res = await fetch(`/api/sessions/${sid}/retract`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seq: m.seq, force: !!force }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (d.blocked && !force) {
+        const list = (d.files || []).map((p) => '· ' + p).join('\n');
+        if (await confirmCenter(`${d.error || '模型据这条消息之后改过文件'}：\n${list}\n\n仍要撤回？`)) return post(true);
+        return null;
+      }
+      throw new Error(d.error || res.statusText);
+    }
+    return d;
+  };
+  if (btn) { btn.dataset.orig = btn.innerHTML; btn.disabled = true; btn.textContent = '撤回中…'; }
+  try {
+    const d = await post(false);
+    if (!d || !sameView()) return;
+    // 空闲：服务端已删并广播 retracted；广播与响应谁先到都对——本地截断幂等。
+    // 执行中：等 retracted 事件（执行体在步边界发；deferred＝还没到边界，也等它）
+    if (!running) applyRetracted(view, d.from || m.seq);
+  } catch (e) {
+    if (sameView()) pendingHint(view, '撤回失败：' + e.message);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = btn.dataset.orig || '撤回';
+      delete btn.dataset.orig;
+    }
+  }
+}
+
+// 撤回还没落库的插话（「插话中」虚线框）：从服务端队列移除即可——它从未到达模型。
+// 模型流若已被它掐断，主循环发现队列空了就把半截作废、本步从头重调（等于没打断
+// 过）。404＝刚落地：按正文找到落库行，转整条撤回。
+async function retractPending(view, pm, btn) {
+  const sid = view.state.cur && view.state.cur.id;
+  if (!sid) return;
+  const sameView = () => view.state.cur && view.state.cur.id === sid;
+  if (btn) { btn.disabled = true; btn.textContent = '撤回中…'; }
+  try {
+    await api('/api/sessions/' + sid + '/pending', { method: 'POST', body: JSON.stringify({ id: pm.id, action: 'remove' }) });
+    if (sameView()) pendingHint(view, '已撤回插话');
+  } catch (e) {
+    if (!sameView()) return;
+    const landed = view.state.msgs.find((x) => x.role === 'user' && (x.kind === 'chat' || !x.kind) && x.content === pm.content);
+    if (landed) retractUserMsg(landed, view, null);
+    else pendingHint(view, '撤回失败：' + e.message);
+  }
 }
 
 /* ---------- 编辑历史用户消息并重发（语义对齐 ZCode 的 editUserQuery：

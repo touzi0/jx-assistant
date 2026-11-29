@@ -104,7 +104,7 @@ func TestAssistantClearWipesMainConversation(t *testing.T) {
 	// 清空前主对话还有一堆会话级状态：待生效排队/插话、报错条、异常中断标记
 	a.pushPending(main.ID, "queue", "排队的消息", "", "")
 	a.pushPending(main.ID, "steer", "插话", "", "")
-	a.setRunError(main.ID, "上一轮失败")
+	a.setRunError(main.ID, "上一轮失败", runErrOther)
 	if err := a.Store.SetLastStop(main.ID, "error"); err != nil {
 		t.Fatal(err)
 	}

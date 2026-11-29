@@ -192,7 +192,7 @@ func (a *App) reapInterruptedSession(s *SessionMeta) {
 	if at == "" {
 		at = now()
 	}
-	reasonText := "【系统中断】服务在执行期间重启，本会话当时被中断。可发「继续」接续执行。"
+	reasonText := "【系统中断】服务在执行期间重启，本轮在执行中途被打断（中断时间 " + at + "）。"
 	reportText := "【派发回报】任务会话「" + s.Title + "」（" + s.ID + "）因服务重启被中断，未完成（中断时间 " +
 		at + "｜触发者：系统（服务重启）｜进度：已完成 " + itoa(rounds) + " 轮 / " + itoa(steps) + " 步）。"
 	if userStop {
@@ -203,16 +203,17 @@ func (a *App) reapInterruptedSession(s *SessionMeta) {
 			note = stopTriggerNote(rec.Actor)
 		}
 		log.Printf("[恢复] 会话 %s 的重启中断按「%s叫停」收口（停止时间 %s，停止原因落库）", s.ID, stopActorLabel(rec.Actor), at)
-		reasonText = "【系统中断】服务在执行期间重启，但本会话此前已由用户手动停止（" + note + "，" + at +
-			"）。按人为停止处理：未完成的部分不自动续跑，需要时发新消息继续。"
+		reasonText = "【系统中断】服务在执行期间重启，但本会话此前已由" + stopActorLabel(rec.Actor) + "停止（" + note + "，" + at + "）。"
 		reportText = "【派发回报】任务会话「" + s.Title + "」（" + s.ID + "）已由用户手动停止（" + note + "，停止时间 " +
 			at + "｜触发者：" + stopActorLabel(rec.Actor) + "｜进度：已完成 " + itoa(rounds) + " 轮 / " + itoa(steps) +
 			" 步）。这是用户主动叫停，不是异常中断：不要再自动重新派发、续跑或补做这个任务。"
 	} else {
 		log.Printf("[恢复] 会话 %s 按「系统异常中断（服务重启）」收口", s.ID)
 	}
+	// 中断卡片：首句说清发生了什么，后半段（interruptCardTail）只说事实——本轮在
+	// 执行中途被打断、不是任务完成；「继续」按钮由前端按 origin=interrupt 挂上
 	_ = a.Store.AppendRow(s.ID, &StoredMessage{
-		Message: TextMessage("user", reasonText),
+		Message: TextMessage("user", reasonText + "\n\n" + interruptCardTail),
 		Kind:    kindReport, Origin: "interrupt", CreatedAt: now(),
 	})
 	_ = a.Store.UpdateStatus(s.ID, "idle")

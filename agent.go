@@ -49,6 +49,7 @@ type Event struct {
 	Args       string   `json:"args,omitempty"`
 	Output     string   `json:"output,omitempty"`
 	Error      string   `json:"error,omitempty"`
+	ErrorKind  string   `json:"errorKind,omitempty"` // error 事件附带失败类型码（conn/other）：前端据此给报错条按钮命名（重试连接 / 重试）
 	SessionID  string   `json:"sessionId,omitempty"`
 	Title      string   `json:"title,omitempty"`
 	ApprovalID string   `json:"approvalId,omitempty"`
@@ -1259,6 +1260,9 @@ func (e errMaxSteps) Error() string {
 // 主循环只经手——补 Model/思考档位等调用参数并发送，不碰任何拼装函数。
 // 每步的上下文都从存储重建（引擎的组装管线：摘要 + 规则压缩视图 + 近期原文）。
 func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event)) error {
+	// 本轮执行体（整条撤回的登记处）；不在注册表里（直接调 RunAgent 的测试等）为 nil。
+	// 不叫 run：下方工具循环里 run 是工具函数
+	srun := a.runOf(sess.ID)
 	runs := map[string]func(*toolContext, json.RawMessage) (string, error){} // 工具执行注册表（编排用；请求侧的工具目录来自引擎 Assembly）
 	for _, tl := range a.toolsFor(sess.Mode) {
 		runs[tl.Spec.Function.Name] = tl.Run
@@ -1268,14 +1272,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 	modelFallback := false   // 专家预设模型不可用 → 切全局默认重试过一次（防循环）
 	autoSwitched := false    // 公司通道连接失败 → 自动停用并切可用提供方（每轮执行体一次）
 
-	// interjectsBefore 在下一次调用模型前落库插话，返回是否注入了消息。落库即可
-	// ——上下文每步从存储重建，自然带上。模型调用中来的插话已由 pushPending 里的
-	// kickModelStream 掐断了当前流，主循环 continue 到这里接着注入（打断见 RunAgent
-	// 的 steered 分支）。落库身份取待生效项自带的 kind/origin（用户插话=chat，
-	// 派发注入=aiuser）；ToolName 非空的是合成工具回执对——落 assistant+tool
-	// 两行（landToolPair），形态与真实工具调用一致。
-	interjectsBefore := func(emit func(Event)) bool {
-		got := a.drainSteer(sess.ID)
+	// landSteers 把取走的待生效项落库并广播队列快照：interjectsBefore 与打断分支共用。
+	// 落库身份取待生效项自带的 kind/origin（用户插话=chat，派发注入=aiuser）；
+	// ToolName 非空的是合成工具回执对——落 assistant+tool 两行（landToolPair），
+	// 形态与真实工具调用一致。
+	landSteers := func(got []*PendingMsg) {
 		for _, pm := range got {
 			if pm.ToolName != "" {
 				a.landToolPair(sess, pm, emit)
@@ -1288,6 +1289,14 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		if len(got) > 0 {
 			a.broadcastPending(sess.ID)
 		}
+	}
+	// interjectsBefore 在下一次调用模型前落库插话，返回是否注入了消息。落库即可
+	// ——上下文每步从存储重建，自然带上。模型调用中来的插话已由 pushPending 里的
+	// kickModelStream 掐断了当前流，主循环 continue 到这里接着注入（打断见 RunAgent
+	// 的 steered 分支）。
+	interjectsBefore := func(emit func(Event)) bool {
+		got := a.drainSteer(sess.ID)
+		landSteers(got)
 		return len(got) > 0
 	}
 
@@ -1314,6 +1323,14 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 	planReset := false
 
 	for step := 0; ; step++ {
+		// 步边界：消费待处理的整条撤回。删完之后上一轮还停在半路（尾巴不是助手答完
+		// 的话）→ 带着回到插话前的历史重新调模型，被打断的那一步重新来过；尾巴已是
+		// 答完的话（撤的是独立一轮）或撤的是本轮开头那条 → 没有路可续，本轮结束
+		if srun != nil && srun.hasRetract() {
+			if !a.applyRetract(sess, srun, emit) {
+				return errRetracted
+			}
+		}
 		// 步数上限每步现读（设置页中途改了立即生效）：<=0 表示不限制——
 		// 循环只由模型自己收手（不再发起工具调用）或用户停止来结束。
 		if n := a.Cfg.MaxSteps; n > 0 && step >= n {
@@ -1475,13 +1492,25 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			// 结束、前端不会 reload，不推事件半截正文就只活在 live 气泡里。
 			// 半截 tool_calls 丢弃（流未收完 OnToolCall 不会回调），不留悬空调用。
 			if steered {
+				// 先排水再决定半截去留：插话在打断与注入之间被撤回（「插话中」气泡上
+				// 点撤回）的话队列已空——半截作废（发 retry 让前端清掉），本步从头重调，
+				// 等于没打断过。有插话才把半截带标注落库，并记下它的 seq：撤回紧跟
+				// 其后的插话时要连它一起删（见 retractFrom），打扰才算真正没发生
+				got := a.drainSteer(sess.ID)
+				if len(got) == 0 {
+					emit(Event{Type: "retry"})
+					continue
+				}
 				if strings.TrimSpace(text.String()) != "" {
 					sm := a.appendMessageThinking(sess, TextMessage("assistant", text.String()+"\n\n（被插话打断，输出提前结束）"), reasoning.String())
+					srun.setCutSeq(sm.Seq)
 					emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
 				} else if strings.TrimSpace(reasoning.String()) != "" {
 					sm := a.appendMessageThinking(sess, TextMessage("assistant", ""), reasoning.String())
+					srun.setCutSeq(sm.Seq)
 					emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
 				}
+				landSteers(got)
 				continue
 			}
 			// 上下文超限兜底：强制压缩一次后重发（DSH 式），每轮最多一次
@@ -1545,6 +1574,13 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			} else {
 				return errors.New("模型本轮没有返回任何内容，可点重试")
 			}
+			// 收尾前再消费一次撤回：最终输出刚落库时撤回才到达，这一步同样回到撤回点重来
+			if srun != nil && srun.hasRetract() {
+				if !a.applyRetract(sess, srun, emit) {
+					return errRetracted
+				}
+				continue
+			}
 			// 轮末压缩检查：一轮结束（最终输出刚落库）固定再判断一次——轮中的
 			// 规则压缩带按轮冷却（压不动时不空转重试），轮末这次不受冷却限制。
 			// 与步中同一套「规则优先、最多两遍」：先折，重新估算后仍达模型阈值
@@ -1594,6 +1630,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		emit(Event{Type: "message", Message: &asm.Message, Thinking: reasoning.String(), Seq: asm.Seq, Kind: kindChat})
 
 		interrupted := false
+		// 本步工具执行的取消器（整条撤回用）：独立于 run.ctx——撤回只取消这一步正在
+		// 跑的工具（它是据被撤的消息发起的），本轮不结束；用户停止仍走 run.ctx。
+		// 登记在执行体上，handleRetract 经 cancelToolStep 触发；段尾注销。
+		toolCtx, toolCancel := context.WithCancel(ctx)
+		srun.setToolCancel(toolCancel)
 		for _, tc := range calls {
 			if ctx.Err() != nil {
 				// 会话已中断：不再启动新调用，给每个剩余调用补合成结尾
@@ -1605,6 +1646,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				emit(Event{Type: "tool_end", Name: tc.Function.Name, Output: interruptNoteNotRun})
 				interrupted = true
 				continue
+			}
+			// 撤回已取消本步工具：不再派发新的调用，去步边界处理——这些调用行连同
+			// 之后的记录都会被删，不用补结尾
+			if toolCtx.Err() != nil {
+				break
 			}
 			emit(Event{Type: "tool_start", Name: tc.Function.Name, Args: tc.Function.Arguments})
 			var out string
@@ -1618,10 +1664,14 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				// 计划模式硬拦：工具目录保持不变（请求形状/缓存稳定），调用时拒绝；
 				// exit_plan_mode 批准后 PlanMode 即刻置 false，同一回合内自动放行
 				out = "计划模式下该工具已暂停：" + tc.Function.Name + "。当前仅可只读探索；请完成调研后调用 exit_plan_mode 提交计划供用户批准。"
-			} else if run, ok := runs[tc.Function.Name]; ok {
-				tctx := &toolContext{ctx: ctx, app: a, sess: sess, emit: emit,
+			} else if fn, ok := runs[tc.Function.Name]; ok {
+				tctx := &toolContext{ctx: toolCtx, app: a, sess: sess, emit: emit,
 					seq: asm.Seq, callID: tc.ID, toolName: tc.Function.Name, planApproved: &planReset}
-				res, rerr := run(tctx, json.RawMessage(tc.Function.Arguments))
+				res, rerr := fn(tctx, json.RawMessage(tc.Function.Arguments))
+				// 撤回取消了这条工具：结果不落库（它和发起它的调用行都会在步边界被删）
+				if toolCtx.Err() != nil && ctx.Err() == nil {
+					break
+				}
 				if ctx.Err() != nil {
 					// 执行期间会话被中断：工具已被取消信号尽力中止（能停则停），
 					// 结尾统一标注中断语义——原始错误（多为 "context canceled"）
@@ -1652,6 +1702,8 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			emit(Event{Type: "message", Message: &tsm.Message, Seq: tsm.Seq, Kind: kindChat})
 			emit(Event{Type: "tool_end", Name: tc.Function.Name, Output: truncateRunes(out, 2000)})
 		}
+		toolCancel()
+		srun.setToolCancel(nil)
 		if interrupted {
 			// 用户停止：不往对话里塞交代，也不进报错区（前端只是收掉流式）
 			if err := ctx.Err(); err != nil {
