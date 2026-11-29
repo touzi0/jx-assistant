@@ -1,7 +1,7 @@
 {
   "id": "dangerous-cmd-guard",
   "name": "危险命令拦截",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "权限引擎的安全护栏：拦截不可逆的破坏性命令（格式化磁盘、递归删除根目录、整键递归删除系统注册表 HKLM/HKCR——含 reg delete 整键与 PowerShell 注册表路径 -Recurse、fork 炸弹等），任何权限模式下都直接拒绝。注册表拦截只管整键/大范围删除；单值级写删与 HKCU 放行，交给沙箱/审批层。关闭后这类命令不再被硬拦截，将按普通权限流程（沙箱边界 / 审批）处理。缺省开启。",
   "client": {}
 }
