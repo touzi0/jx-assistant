@@ -630,6 +630,15 @@ func stopCardText(rec StopRecord, at string) string {
 	return "【用户中断】" + stopActorLabel(actor) + "在 " + at + " 停止了执行（" + note + "）。\n\n" + interruptCardTail
 }
 
+// cutCardText 传输中断卡片全文：模型输出到一半流断了、自动重试都没接上。首句说清
+// 原因与时间，后半段是共用的中断交代。与用户停止卡同款（origin=interrupt、尾部
+// 挂「继续」）——两者的共同点就是"这一步没有完整执行完"。
+func cutCardText(cause error, at string) string {
+	reason := truncateRunes(strings.Join(strings.Fields(cause.Error()), " "), 160)
+	return "【执行中断】模型输出在传输中途断开，自动重试 " + itoa(modelTries) + " 次仍未接上（原因：" +
+		reason + "；时间 " + at + "）。\n\n" + interruptCardTail
+}
+
 // stopRecordOf 读会话最近一条人为停止记录；没有就按用户点停止按钮认。
 func (a *App) stopRecordOf(id string) StopRecord {
 	if rec := a.Store.GetStopRecord(id); rec.Kind == stopByUser {
@@ -1354,13 +1363,16 @@ func (a *App) executeRun(m *SessionMeta, run *sessionRun, opening []Event) {
 		return
 	}
 
-	// 终态：正常完成不往界面塞话；用户停止落一张中断卡片（进上下文、带「继续」，
-	// 模型据此知道本轮是中途停止的）；撤回本轮开头那条消息则安静结束；只有真实的
-	// 失败（模型/网络/费用等）才进前端的报错区，并带重试按钮。
-	// 各终态都在审计日志留痕（导出日志时间线可见，不发给模型）；失败同时给会话
-	// 打上「异常中断」标记——左侧栏把时间位换成「⚠ 已中断」，用户没看着这个会话
-	// 也能一眼发现这轮没跑完（打开会话不清，重跑一轮即清）。
+	// 终态：正常完成不往界面塞话；「继续」与「重试」按这一步有没有完整执行完分——
+	// 没完整执行完（用户停止 / 传输中断）落中断卡片配「继续」（模型据此知道本轮是
+	// 中途停止的）；完整执行完、下一次调用模型才出的问题（403/连不上/…）进报错区配
+	// 「重试」（/retry 带原上下文重调，模型不知道中间报过错）；撤回本轮开头那条消息
+	// 则安静结束。
+	// 各终态都在审计日志留痕（导出日志时间线可见，不发给模型）；失败与传输中断同时
+	// 给会话打上「异常中断」标记——左侧栏把时间位换成「⚠ 已中断」，用户没看着这个
+	// 会话也能一眼发现这轮没跑完（打开会话不清，重跑一轮即清）。
 	hookStatus, hookErr := "done", ""
+	var cut *errStreamCut
 	switch {
 	case err == nil:
 		_ = a.Store.SetLastStop(m.ID, "")
@@ -1380,6 +1392,17 @@ func (a *App) executeRun(m *SessionMeta, run *sessionRun, opening []Event) {
 		// 中断卡片是历史最后一条：模型下次被调（用户点「继续」或另发消息）它就是尾巴
 		a.landUserSide(m, stopCardText(a.stopRecordOf(m.ID), now()), kindReport, "interrupt", emit)
 		emit(Event{Type: "stopped"})
+	case errors.As(err, &cut):
+		// 传输中断：模型输出到一半流断了、自动重试都没接上——这一步没有完整执行完，
+		// 归「继续」（不是报错条的「重试」）：落中断卡片，原因写在首句；报错条不出
+		hookStatus, hookErr = "error", err.Error()
+		log.Printf("[对话] 会话 %s 模型输出传输中断: %v", m.ID, cut.err)
+		a.clearRunError(m.ID)
+		_ = a.Store.SetLastStop(m.ID, stopError) // 异常中断：侧栏留「⚠ 已中断」标记
+		a.auditWrite(m, map[string]any{"type": "error", "kind": "stream_cut", "error": err.Error()})
+		a.landUserSide(m, cutCardText(cut.err, now()), kindReport, "interrupt", emit)
+		// stopped 事件：前端收尾（提示行用 error 字段的文案）、不算「完成未查看」
+		emit(Event{Type: "stopped", Error: "模型输出传输中断，已自动停止"})
 	default:
 		hookStatus = "error"
 		hookErr = err.Error()

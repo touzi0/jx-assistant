@@ -1254,6 +1254,21 @@ func (e errMaxSteps) Error() string {
 	return fmt.Sprintf("连续 %d 步仍未完成，已自动停止（可在设置中调大最大步数），可点重试", e.n)
 }
 
+// errStreamCut 是「模型已经输出到一半，流在传输中途断了、自动重试都没接上」的收尾
+// 错误：这一步没有完整执行完，按用户口径（2026-11-30）归「传输中断」——落中断卡片
+// 配「继续」（模型需要知道这是中途停的），而不是进报错条配「重试」。
+//
+// 「继续」与「重试」的统一判据 = 这一步有没有完整执行完：
+//   - 上一步完整（模型输出完、工具执行完），下一次调用模型时才出问题（403 积分不足、
+//     鉴权失败、连不上、限流、5xx…）→ 报错条「重试」：/retry 带着原上下文重调，模型
+//     完全不需要知道中间发生过报错；
+//   - 传输中断 / 执行中断（流到一半断、工具跑到一半停，不论原因：网络、崩溃、重启、
+//     用户停止）→ 中断卡片「继续」：模型需要知道这是中途停的。
+type errStreamCut struct{ err error }
+
+func (e *errStreamCut) Error() string { return e.err.Error() }
+func (e *errStreamCut) Unwrap() error { return e.err }
+
 // RunAgent 是核心主循环：向上下文引擎取包 → 流式请求模型 → 执行工具 → 回填结果，
 // 循环直到模型不再发起工具调用、用户中断或（仅在用户自己设了上限时）达到步数上限。
 // 发给模型的内容一律来自引擎的 Assembly（组装、开轮留痕、测量口径全归引擎），
@@ -1378,7 +1393,8 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		// 每次尝试都从零累积输出：上一次失败尝试流出的半截作废（前端收到
 		// retry 事件也同步清掉），成功后从完整输出继续。
 		var err error
-		attempt := 0 // 本步模型调用已尝试次数（循环外的收尾判断重试是否发生过）
+		attempt := 0       // 本步模型调用已尝试次数（循环外的收尾判断重试是否发生过）
+		streamCut := false // 最近一次失败的尝试里模型是否已经开始输出（正文/思考）：是＝传输中断，不是调用时失败
 		for {
 			attempt++
 			text.Reset()
@@ -1449,6 +1465,9 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				}
 				break
 			}
+			// 这次失败是不是「输出到一半才断」：模型已经开始输出（正文/思考任一）后才
+			// 出错＝传输中断（收尾归「继续」）；一个字都没出就失败＝调用时失败（归「重试」）
+			streamCut = !firstOut.IsZero()
 			// 公司通道连接失败（内网+外网都试过）：立即自动停用并当步切到可用
 			// 提供方重试——出公司用私人模型的场景不等 5 分钟轮询才切换。每轮
 			// 执行体只切一次（autoSwitched），切完的目标再连不上就走正常报错。
@@ -1543,21 +1562,30 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				}
 			}
 			// 半截正文落盘，历史不留空洞（这是助手自己说过的话，标一下被中断；
-			// 用户停止与网络故障给的标注不同，便于回看时区分）
-			// 说明：异常收尾不往对话里塞“系统交代”，用户可见的报错统一走前端的报错区，
-			// 见 executeRun 的终态事件与前端 runErrorBar
+			// 用户停止与网络故障给的标注不同，便于回看时区分）。
+			// 落库后 emit message：执行不靠整窗重取收尾（收尾只按 lastSeq 增量补拉，
+			// 而中断卡片/报错条会把 lastSeq 推到半截之后——不推事件半截就只活在 live
+			// 气泡里，直到重开会话才出现）。停止/传输中断/报错三条路都在这里落半截，
+			// 推法与插话打断分支一致。
 			if strings.TrimSpace(text.String()) != "" {
 				note := "\n\n（本轮输出中断）"
 				if ctx.Err() != nil {
 					note = "\n\n（会话被中断）"
 				}
-				a.appendMessageThinking(sess, TextMessage("assistant", text.String()+note), reasoning.String())
+				sm := a.appendMessageThinking(sess, TextMessage("assistant", text.String()+note), reasoning.String())
+				emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
 			} else if strings.TrimSpace(reasoning.String()) != "" {
 				// 中断落在纯思考阶段（正文一个字没出）：思考原文也要落盘，与下方
 				// 「只出思考没出正文」的正常收尾对称——否则流式出去的思考随内存
 				// 丢弃，前端回看与上下文重建（ReasoningContent 回传）都见不到。
-				// 不 emit message（与上半支口径一致）：停止/出错后前端 reloadMessages 拉回
-				a.appendMessageThinking(sess, TextMessage("assistant", ""), reasoning.String())
+				sm := a.appendMessageThinking(sess, TextMessage("assistant", ""), reasoning.String())
+				emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
+			}
+			// 传输中断（输出到一半才断、自动重试都没接上）：归「继续」——executeRun 据此
+			// 落中断卡片而不是报错条；原因写进卡片首句。调用时失败（403/连不上/…）走
+			// 原路：报错条「重试」，/retry 带原上下文重调，模型不知道中间报过错
+			if streamCut {
+				return &errStreamCut{err: a.modelErrWithChannelHint(target, err)}
 			}
 			return a.modelErrWithChannelHint(target, err)
 		}
