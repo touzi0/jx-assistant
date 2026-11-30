@@ -2,6 +2,14 @@
 # 双击即桌面窗口（构建期注入 desktopDefault=1 + GUI 子系统无 CMD 窗口，
 # 日志改落 data\desktop.log）；数据/config 照旧落仓库目录，与
 # jx-assistant.exe（浏览器形态、控制台）互不干扰。
+#
+# ★ 认清产物（别被文件名误导）：本脚本产出的就是**主程序桌面版**——仓库根的
+#   AI数字助理.exe，正是老板日常双击「编译并启动桌面版.bat」跑的那个程序
+#   （正式桌面形态、用仓库根的正式 config.json / data\）。名字里的「开发」指
+#   「开发期构建用」，**不是隔离实例**。
+#   隔离实例（独立数据目录 + 专属互斥体 + 随机端口、不碰正式数据）是另一个
+#   脚本：打包\开发桌面版-并行.ps1（产物 开发桌面版.exe，由
+#   「编译并启动开发版.bat」调用）。
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File 打包\开发桌面版.ps1
 #       或直接双击根目录「编译并启动桌面版.bat」（调用的就是本脚本）
 $ErrorActionPreference = "Stop"
@@ -39,6 +47,10 @@ try {
 & (Join-Path $PSScriptRoot "编译语音输入法.ps1")
 if ($LASTEXITCODE -ne 0) { throw "语音输入法编译失败" }
 
-go build -trimpath -ldflags "-s -w -H=windowsgui -X main.desktopDefault=1 -X main.appVersion=20991231-1" -o (Join-Path $root "AI数字助理.exe") $root  # appVersion 注入未来版本号：开发版永远比服务器新，不弹自动更新
+# 版本号：当天日期-1（yyyyMMdd-1），与服务器发布号同一体系——本机比服务器旧时
+# 「检查更新」能正常发现新版、走热更链路（2026-11-30 改；此前注入 20991231-1
+# 未来号，开发版永远比服务器新，热更新永远测不到）。
+$appVersion = (Get-Date -Format 'yyyyMMdd') + '-1'
+go build -trimpath -ldflags "-s -w -H=windowsgui -X main.desktopDefault=1 -X main.appVersion=$appVersion" -o (Join-Path $root "AI数字助理.exe") $root
 if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
-Write-Host "完成：$root\AI数字助理.exe（开发桌面版，gitignore 的本地产物）"
+Write-Host "完成：$root\AI数字助理.exe（开发桌面版，gitignore 的本地产物；版本号 $appVersion）"

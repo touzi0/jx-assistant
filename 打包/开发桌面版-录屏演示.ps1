@@ -38,6 +38,10 @@ $root    = Split-Path -Parent $PSScriptRoot
 $devApp  = 'D:\智能体工作区\数字助理GO\dev-app'
 $ExeName = 'AI数字助理-开发.exe'   # 正式版已改名 AI数字助理.exe（2026-11-19），开发版让名
 $exe     = Join-Path $devApp $ExeName
+# 版本号：当天日期-1（yyyyMMdd-1），与服务器发布号同一体系——本机比服务器旧时
+# 「检查更新」能正常发现新版、走热更链路（2026-11-30 改；此前注入 20991231-1
+# 未来号，开发版永远比服务器新，热更新永远测不到）。
+$appVersion = (Get-Date -Format 'yyyyMMdd') + '-1'
 
 # JSON 帮助：改写 config 文本而不做 ConvertFrom-Json 往返（往返会重排/改写
 # 用户手动调过的配置）；Windows 路径按 JSON 规则转义反斜杠与引号
@@ -110,18 +114,20 @@ Write-Host "go：$goExe"
 
 # 4) 编译（-NoBuild：产物已就绪只重启）。GUI 子系统（录屏画面无控制台窗，
 #    程序日志落 cwd\data\desktop.log 即 dev-app\data\desktop.log）+ 注入
-#    desktopDefault=1（双击即桌面形态）+ appVersion 未来号（不弹自动更新）
+#    desktopDefault=1（双击即桌面形态）+ appVersion 当天日期-1（同服务器发布号
+#    体系，能发现服务器新版、可测热更新）
 if (-not $NoBuild) {
   & (Join-Path $PSScriptRoot '编译语音输入法.ps1')
   if ($LASTEXITCODE -ne 0) { throw '语音输入法编译失败' }
   # GUI 子系统（录屏画面无控制台窗，程序日志落 cwd\data\desktop.log 即
   # dev-app\data\desktop.log）+ 注入 desktopDefault=1（双击即桌面形态）+
-  # appVersion 未来号（不弹自动更新）。注意必须 Push-Location 到仓库根：
+  # appVersion 当天日期-1（同服务器发布号体系，能发现服务器新版、可测热更新）。
+  # 注意必须 Push-Location 到仓库根：
   # go build 的模块定位从 cwd 开始（计划任务的 cwd 是 System32，锚定失败
   # 会报 go.mod file not found）
   Push-Location $root
   try {
-    & $goExe build -trimpath -ldflags '-s -w -H=windowsgui -X main.desktopDefault=1 -X main.appVersion=20991231-1' -o $exe $root
+    & $goExe build -trimpath -ldflags "-s -w -H=windowsgui -X main.desktopDefault=1 -X main.appVersion=$appVersion" -o $exe $root
     if ($LASTEXITCODE -ne 0) { throw 'go build 失败' }
   } finally { Pop-Location }
   Write-Host ("编译完成：{0}（{1:N1} MB）" -f $exe, ((Get-Item $exe).Length / 1MB))

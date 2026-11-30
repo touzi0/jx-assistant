@@ -76,9 +76,13 @@ if ($fixedText -ne $cfgText) {
 if ($LASTEXITCODE -ne 0) { throw "语音输入法编译失败" }
 
 # 4) 编译主程序（失败即抛出，调用方按退出码提示；桌面形态由 -desktop 参数开启）
-go build -trimpath -ldflags "-s -w -X main.appVersion=20991231-1" -o $exe $root  # appVersion 注入未来版本号：开发版永远比服务器新，不弹自动更新
+#    版本号=当天日期-1（yyyyMMdd-1）：与服务器发布号同一体系，本机比服务器旧时
+#    「检查更新」能发现新版、走热更链路（2026-11-30 改；此前注入 20991231-1 未来号，
+#    开发版永远比服务器新，热更新永远测不到）。
+$appVersion = (Get-Date -Format 'yyyyMMdd') + '-1'
+go build -trimpath -ldflags "-s -w -X main.appVersion=$appVersion" -o $exe $root
 if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
-Write-Host "完成：$exe（开发桌面版·隔离数据，gitignore 的本地产物）"
+Write-Host "完成：$exe（开发桌面版·隔离数据，gitignore 的本地产物；版本号 $appVersion）"
 
 # 5) 启动：专属互斥体 + 隔离配置 + 随机高位端口（子进程继承本进程环境变量）
 $env:JX_DESKTOP_MUTEX = "JX-Desktop-Dev"
