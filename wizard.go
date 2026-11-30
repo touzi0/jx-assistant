@@ -288,6 +288,9 @@ func udpDiscoverServers(company string) []wizardServer {
 			Name    string `json:"name"`
 		}
 		if json.Unmarshal(buf[:n], &m) == nil && m.Jxai == 1 && m.Company == company && m.Server != "" {
+			// 广播给的地址=发现环节：之后连它时公网 IP 要证书严格（tlspolicy.go 的
+			// 地址来源登记——发现与使用是两次请求，只能按来源判）。
+			markDiscovered(m.Server)
 			out = append(out, wizardServer{Server: m.Server, Name: m.Name, Company: m.Company, Src: "lan"})
 		}
 	}

@@ -619,6 +619,9 @@ func listenAnnounceUDP(a *App) {
 			continue
 		}
 		lastTrigger = time.Now()
+		// 广播给的地址=发现环节：这一轮对它的连接按发现口径走（公网 IP 严格，
+		// 见 tlspolicy.go 的地址来源登记）。
+		markDiscovered(m.Server)
 		go companySyncOnce(a, m.Server)
 	}
 }
