@@ -2106,31 +2106,39 @@ func isTurnStartMsg(m *StoredMessage) bool {
 	return !strings.HasPrefix(txt, "【") && !strings.HasPrefix(txt, "<goal_round>")
 }
 
-// sliceMsgWindow 在全量消息（已并入摘要行）上切出 [lo,hi) 的分批加载
-// 窗口：lo 先按条数定，再**向前**对齐到回合起点（窗口扩大到含完整回合——若向
-// 右缩，起点之前的残段会被后续批次的对齐再次跳过，永远不被渲染）；切点停在
-// inherit 标记行之后时把标记行并入本批（继承段与其克隆历史不拆开）。
-func sliceMsgWindow(msgs []*StoredMessage, lo, hi int) ([]*StoredMessage, olderInfo) {
-	if lo < 0 {
-		lo = 0
+// tailCut 算出「最近 n 条」这批的窗口起点 seq（回合对齐后）与切点前剩余条数。
+func (a *App) tailCut(id string, n int) (int64, *olderInfo, error) {
+	var cut int64
+	if seq, ok, err := a.Store.SessionSeqAt(id, 0, n); err != nil {
+		return 0, nil, err
+	} else if ok {
+		cut = seq
 	}
-	if hi > len(msgs) {
-		hi = len(msgs)
+	cut = a.alignTurnStart(id, cut)
+	cnt, err := a.Store.SessionCountBefore(id, cut)
+	if err != nil {
+		return 0, nil, err
 	}
-	if hi <= lo {
-		return nil, olderInfo{Count: len(msgs)}
+	return cut, &olderInfo{Count: cnt}, nil
+}
+
+// alignTurnStart 把批次窗口的起点向前对齐到回合起点（口径与前端 lastTurnStart 一致，
+// 见 isTurnStartMsg）：起点落在回合中间时**向前**扩到含完整回合——若向右缩，起点之前
+// 的残段会被后续批次的对齐再次跳过，永远不被渲染。另：切点正好落在 inherit 标记行
+// 之后时把标记行并入本批（继承段与其克隆历史不拆开），即起点回到会话开头。
+func (a *App) alignTurnStart(id string, cut int64) int64 {
+	if cut <= 0 {
+		return cut // 0 = 从头取，没有更早的残段要对齐
 	}
-	for i := lo; i >= 0; i-- {
-		if isTurnStartMsg(msgs[i]) {
-			lo = i
-			break
+	if ts, err := a.Store.SessionTurnStartBefore(id, cut); err == nil && ts > 0 {
+		cut = ts
+	}
+	if n, err := a.Store.SessionCountBefore(id, cut); err == nil && n == 1 {
+		if k, err := a.Store.SessionFirstKind(id); err == nil && k == inheritKind {
+			return 0
 		}
 	}
-	if lo == 1 && msgs[0].Kind == "inherit" {
-		lo = 0
-	}
-	info := olderInfo{Count: lo}
-	return msgs[lo:hi], info
+	return cut
 }
 
 // handleSessionInherit 是子对话「承接自 <父标题> · 更早 N 条」的只读数据源：按
@@ -2201,62 +2209,114 @@ func (a *App) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		return
 	}
-	msgs, err := a.Store.MessagesWithSeq(m.ID)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	// 压缩摘要行并入下发副本（按 seq 归位到发生位置）：前端把每次模型摘要压缩
-	// 显示为一枚常显卡片（覆盖到哪一条 + 点开看完整摘要）。MessagesWithSeq 的
-	// 过滤口径不动（历史读取工具等仍拿不到摘要行），只补界面这一份。
-	sums, serr := a.Store.SummariesOf(m.ID)
-	if serr == nil && len(sums) > 0 {
-		msgs = append(msgs, sums...)
-		sort.Slice(msgs, func(i, j int) bool { return msgs[i].Seq < msgs[j].Seq })
-	}
-	// 环境快照行的 render（模型实际收到的消息文本与形态）按组装口径从全量行
-	// 算出（与 buildContext 同一函数，边界同为生效摘要的覆盖边界），窗口内各
-	// env 行按 seq 附上；prompt 快照行的瘦身见 slimRowsForUI
-	boundary := int64(0)
-	for _, s := range activeSummaries(msgs) {
-		if s.CoversUpTo > boundary {
-			boundary = s.CoversUpTo
-		}
-	}
-	envRenders := renderEnvRows(msgs, boundary)
-	all := msgs
 	// 消息窗口由查询参数选，三种口径，**没有隐式全量**（2026-11-27 起缺省也按
 	// sessionTailDefault 取最近一批）：此前不带参数 = 整段历史全量下发，而前端
 	// 「后端还在跑吗」的探测（每轮收尾 / 切回前台 / 流看门狗 / 刷新按钮）正是
 	// 不带参数调的详情——超长对话几 MB，远程手机上切回前台一次就是几 MB 下载，
 	// 把同一条中继通道上的对话流挤成假死。要更早的历史显式 before_seq 接力；
 	// 真要全量的只有导出（/export）与历史读取工具，它们直读库、不走这里。
-	//   tail=N        最近 N 条（回合对齐，见 sliceMsgWindow），older 携带切点前剩余条数
+	//   tail=N        最近 N 条（回合对齐，见 alignTurnStart），older 携带切点前剩余条数
 	//   before_seq=S  切点之前一批（limit 可选），同样回合对齐——前端上翻接力
 	//   after_seq=S   只取 seq 大于 S 的增量（流断线补拉：已加载的一条不重传），无 older
-	var olderPtr *olderInfo
-	hi := len(all)
+	//
+	// 2026-11-30：窗口按 seq 边界**直接取库里那一段**（SessionWindow），不再先把
+	// 整段历史读出来再切片——库到 2 GB 后页冷时那次全量读要几十秒（实测最大会话
+	// 9177 条、全库扫描 43 s），而这里一次只看最近一批。
 	q := r.URL.Query()
 	after, _ := strconv.ParseInt(q.Get("after_seq"), 10, 64)
+	var cut, hi int64
+	var olderPtr *olderInfo
 	if n, terr := strconv.Atoi(q.Get("tail")); terr == nil && n > 0 {
-		win, info := sliceMsgWindow(all, len(all)-n, len(all))
-		msgs, olderPtr = win, &info
+		var err error
+		if cut, olderPtr, err = a.tailCut(m.ID, n); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	} else if bs, berr := strconv.ParseInt(q.Get("before_seq"), 10, 64); berr == nil && bs > 0 {
 		lim := 0
 		if v, lerr := strconv.Atoi(q.Get("limit")); lerr == nil && v > 0 {
 			lim = v
 		}
-		hi = sort.Search(len(all), func(i int) bool { return all[i].Seq >= bs })
-		win, info := sliceMsgWindow(all, hi-lim, hi)
-		msgs, olderPtr = win, &info
+		hi = bs
+		if lim > 0 {
+			start, ok, err := a.Store.SessionSeqAt(m.ID, bs, lim)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if ok {
+				cut = start
+			}
+			cut = a.alignTurnStart(m.ID, cut)
+			cnt, err := a.Store.SessionCountBefore(m.ID, cut)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			olderPtr = &olderInfo{Count: cnt}
+		} else {
+			// 不带 limit：空窗口 + 报总条数（与旧口径一致：前端上翻一律带 limit）
+			cnt, err := a.Store.MessageCount(m.ID)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			olderPtr = &olderInfo{Count: cnt}
+		}
 	} else if after > 0 {
-		lo := sort.Search(len(all), func(i int) bool { return all[i].Seq > after })
-		msgs = all[lo:hi]
+		cut = after + 1
 	} else {
-		win, info := sliceMsgWindow(all, len(all)-sessionTailDefault, len(all))
-		msgs, olderPtr = win, &info
+		var err error
+		if cut, olderPtr, err = a.tailCut(m.ID, sessionTailDefault); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
-	slimRowsForUI(all, hi-len(msgs), hi) // 下发瘦身：库内原样，只削响应副本（见函数注释）
+	msgs, err := a.Store.SessionWindow(m.ID, cut, hi)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	// 压缩摘要行并入下发副本（按 seq 归位到发生位置）：前端把每次模型摘要压缩
+	// 显示为一枚常显卡片（覆盖到哪一条 + 点开看完整摘要）。MessagesWithSeq 的
+	// 过滤口径不动（历史读取工具等仍拿不到摘要行），只补界面这一份；窗口外的
+	// 摘要行不下发（与切片的旧口径一致）。
+	// env 行的 render（模型实际收到的消息文本与形态）同样只需 env 与摘要两类行，
+	// 按组装口径从它们算出（与 buildContext 同一函数，边界同为生效摘要的覆盖边界）。
+	metaRows, err := a.Store.MessagesOfKinds(m.ID, kindEnv, kindSummary)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	boundary := int64(0)
+	for _, s := range activeSummaries(metaRows) {
+		if s.CoversUpTo > boundary {
+			boundary = s.CoversUpTo
+		}
+	}
+	envRenders := renderEnvRows(metaRows, boundary)
+	for _, s := range metaRows {
+		if s.Kind != kindSummary {
+			continue
+		}
+		if s.Seq < cut || (hi > 0 && s.Seq >= hi) {
+			continue
+		}
+		msgs = append(msgs, s)
+	}
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Seq < msgs[j].Seq })
+	// 下发瘦身：库内原样，只削响应副本（见函数注释）。窗口内首条快照的形态取决
+	// 于它与窗口前最后一条快照的差异，所以把那条基线一起喂进去（lo 之前只作基线）
+	slimAll := msgs
+	slimLo := 0
+	if base, berr := a.Store.LastPromptBefore(m.ID, cut); berr != nil {
+		writeErr(w, 500, berr.Error())
+		return
+	} else if base != nil {
+		slimAll = append([]*StoredMessage{base}, msgs...)
+		slimLo = 1
+	}
+	slimRowsForUI(slimAll, slimLo, len(slimAll))
 	attachEnvRenders(msgs, envRenders)
 	// running 与 pending 以内存运行时为准：刷新页面后据此自动接上执行流、
 	// 恢复「已插话/已排队」的显示，不依赖刷新前的页面状态

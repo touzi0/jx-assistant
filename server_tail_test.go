@@ -1,11 +1,13 @@
 package main
 
-// 分批加载（超长对话）切窗逻辑的验收测试：
+// 分批加载（超长对话）的窗口验收测试：
 //  1. 回合边界向前对齐：窗口起点落在回合中间时向前扩到回合起点，逐批加载
-//     （before_seq 接力）并集 = 全量，无重复无遗漏（向右缩会让残段永远丢失）；
+//     （before_seq 接力）并集 = 全量，无重复无遗漏（向右缩会让残段永远丢失）。
+//     窗口按 seq 边界直接从库里取（SessionSeqAt/alignTurnStart/SessionWindow，
+//     2026-11-30 起不再全量读整段历史），所以这一条走 HTTP 层断言；
 //  2. 快照行瘦身只按引擎记录的 chg 决定（TestSlimRowsForUI）：无变化掏空、变化
-//     全文、窗口内首条保留全文、老行逐字比较补判；切窗只报切点前条数；
-//  3. inherit 标记行不与后续首批拆开；envBoundary 取摘要覆盖边界最大值；
+//     全文、窗口内首条保留全文、老行逐字比较补判；
+//  3. inherit 标记行不与后续首批拆开（HTTP 层）；envBoundary 取摘要覆盖边界最大值；
 //  4. isTurnStartMsg 与前端 lastTurnStart 同口径（aiuser/chat 起点，report 与
 //     旧库【前缀通知不算）；
 //  5. HTTP 层：缺省 = 最近 sessionTailDefault 条（带 older，不再隐式全量）；tail=N
@@ -21,40 +23,80 @@ import (
 	"testing"
 )
 
-func tailMsgs(n int) []*StoredMessage { // n 个回合：user + assistant
-	out := []*StoredMessage{}
-	for i := 1; i <= n; i++ {
-		out = append(out,
-			&StoredMessage{Message: TextMessage("user", fmt.Sprintf("问题 %d", i)), Seq: int64(i*2 - 1), Kind: "chat"},
-			&StoredMessage{Message: TextMessage("assistant", fmt.Sprintf("回答 %d", i)), Seq: int64(i * 2), Kind: "chat"},
-		)
+// sessionJSON 调一次会话详情接口并解出响应体（200 才通过）。
+func sessionJSON(t *testing.T, a *App, id, q string) map[string]any {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "/api/sessions/"+id+q, nil)
+	rec := httptest.NewRecorder()
+	a.apiMuxOf().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("详情接口应 200：%d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("响应不是合法 JSON：%v", err)
+	}
+	return body
+}
+
+// sessionRows 把详情响应里的 messages 还原成行对象（按响应顺序）。
+func sessionRows(t *testing.T, body map[string]any) []*StoredMessage {
+	t.Helper()
+	b, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []*StoredMessage
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
 
-// ① 逐批接力加载的完整性：并集 = 全量、无重复、每批从回合起点开始。
-func TestSliceMsgWindowBatchesCoverAll(t *testing.T) {
-	msgs := tailMsgs(30) // 60 条，30 回合
-	var got []*StoredMessage
-	// 首批 tail=13（落在回合中间）
-	win, info := sliceMsgWindow(msgs, len(msgs)-13, len(msgs))
-	if len(win)%2 != 0 || win[0].Role != "user" {
-		t.Fatalf("首批应从回合起点开始（向前对齐）: got %d 条, 首条 %+v", len(win), win[0])
+func olderCount(t *testing.T, body map[string]any) int {
+	t.Helper()
+	o, ok := body["older"].(map[string]any)
+	if !ok {
+		t.Fatalf("响应应带 older：%v", body["older"])
 	}
-	got = append(got, win...)
-	for info.Count > 0 { // before_seq 接力取上一批
-		idx := 0
-		for i, m := range msgs {
-			if m.Seq >= win[0].Seq {
-				idx = i
-				break
-			}
+	return int(o["count"].(float64))
+}
+
+// ① 逐批接力加载的完整性（走真实库的接口）：并集 = 全量、无重复无遗漏、每批从
+// 回合起点开始。窗口现在按 seq 边界直接从库里取（见 alignTurnStart），所以这类
+// 断言从 HTTP 层走——原来那种「内存里切数组」的纯函数已经不在了。
+func TestSessionBatchRelayCoversAll(t *testing.T) {
+	a, main := newDispatchTestApp(t)
+	for i := 1; i <= 30; i++ { // 30 回合：user + assistant
+		if err := a.Store.AppendRow(main.ID, &StoredMessage{Message: TextMessage("user", fmt.Sprintf("问题 %d", i)), Kind: "chat"}); err != nil {
+			t.Fatal(err)
 		}
-		win, info = sliceMsgWindow(msgs, idx-13, idx)
-		got = append(win, got...)
+		if err := a.Store.AppendRow(main.ID, &StoredMessage{Message: TextMessage("assistant", fmt.Sprintf("回答 %d", i)), Kind: "chat"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(got) != len(msgs) {
-		t.Fatalf("逐批加载并集应覆盖全量: got %d want %d", len(got), len(msgs))
+	// 首批 tail=13（落在回合中间）
+	body := sessionJSON(t, a, main.ID, "?tail=13")
+	first := sessionRows(t, body)
+	if len(first) == 0 || first[0].Role != "user" || len(first)%2 != 0 {
+		t.Fatalf("首批应从回合起点开始（向前对齐）: got %d 条, 首条 %+v", len(first), first[0])
+	}
+	got := append([]*StoredMessage{}, first...)
+	older := olderCount(t, body)
+	for older > 0 { // before_seq 接力取上一批
+		b := sessionJSON(t, a, main.ID, fmt.Sprintf("?before_seq=%d&limit=13", got[0].Seq))
+		win := sessionRows(t, b)
+		if len(win) == 0 {
+			t.Fatalf("上面还剩 %d 条，接力却取回空窗口", older)
+		}
+		if win[0].Role != "user" {
+			t.Fatalf("接力批应从回合起点开始: 首条 %+v", win[0])
+		}
+		got = append(append([]*StoredMessage{}, win...), got...)
+		older = olderCount(t, b)
+	}
+	if len(got) != 60 {
+		t.Fatalf("逐批加载并集应覆盖全量: got %d want 60", len(got))
 	}
 	for i, m := range got {
 		if m.Seq != int64(i+1) {
@@ -145,36 +187,28 @@ func TestSlimRowsForUI(t *testing.T) {
 	}
 }
 
-// ②-b 切窗只报切点前的条数（基线不再由服务端接力：快照形态由 chg 决定）。
-func TestSliceMsgWindowCount(t *testing.T) {
-	msgs := tailMsgs(10)
-	win, info := sliceMsgWindow(msgs, 9, len(msgs))
-	if info.Count != 8 { // 向前对齐到 seq=9 的回合起点（索引 8）
-		t.Fatalf("older.count 应为对齐后的切点: got %d", info.Count)
+// ③ inherit 标记行不拆开（HTTP 层）：切点正好停在标记行之后时并入本批。
+func TestSessionInheritBatchMerge(t *testing.T) {
+	a, main := newDispatchTestApp(t)
+	app := func(kind, role, text string) {
+		if err := a.Store.AppendRow(main.ID, &StoredMessage{Message: TextMessage(role, text), Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if win[0].Seq != 9 {
-		t.Fatalf("窗口应从回合起点开始: got seq %d", win[0].Seq)
+	app("inherit", "user", `{"parent":"p","count":2}`)
+	app("chat", "user", "克隆1")
+	app("chat", "assistant", "克隆2")
+	app("chat", "user", "第一轮")
+	app("chat", "assistant", "答")
+	app("chat", "user", "第二轮")
+	app("chat", "assistant", "答2")
+	body := sessionJSON(t, a, main.ID, "?tail=6") // 切点落在 seq 2（标记行之后）
+	rows := sessionRows(t, body)
+	if len(rows) == 0 || rows[0].Kind != "inherit" {
+		t.Fatalf("切点贴着 inherit 行时应并入本批: 首条 %+v", rows[0])
 	}
-}
-
-// ③ inherit 标记行不拆开：切点停在 inherit 行之后时并入本批。
-func TestSliceMsgWindowInherit(t *testing.T) {
-	msgs := []*StoredMessage{
-		{Message: TextMessage("user", `{"parent":"p","count":2}`), Seq: 1, Kind: "inherit"},
-		{Message: TextMessage("user", "克隆1"), Seq: 2, Kind: "chat"},
-		{Message: TextMessage("assistant", "克隆2"), Seq: 3, Kind: "chat"},
-		{Message: TextMessage("user", "第一轮"), Seq: 4, Kind: "chat"},
-		{Message: TextMessage("assistant", "答"), Seq: 5, Kind: "chat"},
-		{Message: TextMessage("user", "第二轮"), Seq: 6, Kind: "chat"},
-		{Message: TextMessage("assistant", "答2"), Seq: 7, Kind: "chat"},
-	}
-	// 加载到头：切点 = 1（inherit 行之后）
-	win, info := sliceMsgWindow(msgs, 1, len(msgs))
-	if win[0].Kind != "inherit" {
-		t.Fatalf("切点贴着 inherit 行时应并入本批: 首条 kind=%s", win[0].Kind)
-	}
-	if info.Count != 0 {
-		t.Fatalf("并入后 older.count 应为 0: got %d", info.Count)
+	if older := olderCount(t, body); older != 0 {
+		t.Fatalf("并入后 older.count 应为 0: got %d", older)
 	}
 }
 

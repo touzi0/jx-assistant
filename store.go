@@ -59,6 +59,22 @@ type Store struct {
 	ro   *sql.DB    // 只读连接池，长读专用（见 reader）
 }
 
+// mmapPragma 把库文件整段映射进内存，页的进出交给 OS 统一管理，数据库自己
+// 不再维护页缓存（默认 cache_size 只有 2 MB，对 2 GB 级的库等于没有）。
+//
+// 为什么不是共享缓存：实测过 cache=shared + 1 GB 共享页缓存——4 条连接确实
+// 共用一份（探针里 cacheUsed 同值、命中计数同步累加），但它把并发粒度降到
+// 表级锁：只读连接的一次全库扫描（3.8 s）把主连接的写整整阻塞 3462 ms；同场景
+// 现状（WAL、不共享缓存）写 9 次、平均 7 ms、零失败，mmap 下写 6 次、平均 11 ms。
+// 本项目的长读动辄数秒到数十秒（全文搜索、全库扫描），共享缓存等于把「消息
+// 落库」挂在长读后面，故弃用。
+//
+// 为什么是 mmap：四条连接映射的是同一个文件，OS 层面只有一份物理页（等效共享，
+// 且没有表级锁）；映射页可被系统回收，不占进程私有提交。实测 2.16 GB 库：
+// 文件风暴挤掉页缓存后全库扫描 25.1 s（原来 57.4 s）、长读 2.0 s（原来 3.8 s）。
+// 2 GB 是 SQLite 的编译上限（0x7fff0000 = 2147418112），超出会被夹到该值。
+const mmapPragma = "_pragma=mmap_size(2147483648)"
+
 // dataPath 返回库文件路径（界面「数据位置」展示用）。
 func (s *Store) dataPath() string { return s.path }
 
@@ -68,7 +84,8 @@ func NewStore(dataDir string) (*Store, error) {
 	}
 	dbPath := filepath.Join(dataDir, "jx.db")
 	dsn := "file:" + filepath.ToSlash(dbPath) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" +
+		"&" + mmapPragma
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -95,7 +112,7 @@ func NewStore(dataDir string) (*Store, error) {
 // 抢锁，不引入新的 BUSY 路径；三条给两路侧栏搜索与模型工具 search_sessions 各一。
 // 打开不致命——失败则 reader() 退回主连接，只是长读又会堵住主连接。
 func (s *Store) openReader(dbPath string) {
-	ro, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro&_pragma=busy_timeout(5000)")
+	ro, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro&_pragma=busy_timeout(5000)&"+mmapPragma)
 	if err != nil {
 		return
 	}
@@ -1290,12 +1307,96 @@ func (s *Store) MessagesWithSeq(id string) ([]*StoredMessage, error) {
 	return out, rows.Err()
 }
 
-// SummariesOf 取会话全部压缩摘要行（kind=summary，按 seq 升序）。会话详情接口
-// 用它把摘要行并入 UI 下发副本——前端要在压缩真实发生的位置显示常显的压缩
-// 卡片（覆盖到哪一条 + 展开看完整摘要）。MessagesWithSeq 的过滤口径不动
-// （历史读取工具等仍拿不到摘要行），只给界面这一份补齐。
-func (s *Store) SummariesOf(id string) ([]*StoredMessage, error) {
-	rows, err := s.db.Query(`SELECT `+messageCols+` FROM messages WHERE session_id=? AND kind='summary' ORDER BY seq`, id)
+// ---------- 会话详情的窗口读（不再全量读整段历史） ----------
+//
+// 详情接口是「打开会话」的必经路径，此前每次都把该会话整段历史读出来再切窗口
+// 下发。库到 2 GB 后，页冷时那一次全量读要几十秒（实测最大会话 9177 条、冷读
+// 43 s；全库扫描 25 s），而界面一次只看最近一批。下面几个方法让窗口按 seq
+// 边界直接定位、只读命中的那一段：定切点、算剩余条数、对齐回合起点、按范围取行。
+
+// SessionSeqAt 取会话里倒数第 n 条（n 从 1 起）的 seq；before>0 时只在 seq<before
+// 的行里数（上翻接力用）。found=false 表示该范围内的行数不足 n（此时窗口起点
+// 用 0＝从头取）。
+func (s *Store) SessionSeqAt(id string, before int64, n int) (int64, bool, error) {
+	if n < 1 {
+		return 0, false, nil
+	}
+	q := `SELECT seq FROM messages WHERE session_id=?`
+	args := []any{id}
+	if before > 0 {
+		q += ` AND seq<?`
+		args = append(args, before)
+	}
+	q += ` ORDER BY seq DESC LIMIT 1 OFFSET ?`
+	args = append(args, n-1)
+	var seq int64
+	err := s.db.QueryRow(q, args...).Scan(&seq)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	return seq, err == nil, err
+}
+
+// SessionCountBefore 返回 seq<cut 的行数（含摘要行）——分批加载的「上面还有多少条」。
+func (s *Store) SessionCountBefore(id string, cut int64) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE session_id=? AND seq<?`, id, cut).Scan(&n)
+	return n, err
+}
+
+// SessionTurnStartBefore 从 seq<=at（at<=0 不限）往前找最近的「回合起点」行，
+// 返回它的 seq；找不到返回 0。回合起点口径与前端一致（isTurnStartMsg，见
+// server.go）：user 行、kind 为 chat/aiuser（老库空 kind 也算），正文不是注入通知。
+// 逐条向前查，典型一两次命中——分批窗口的起点要扩到含完整回合（见 alignTurnStart）。
+func (s *Store) SessionTurnStartBefore(id string, at int64) (int64, error) {
+	cur := at
+	for i := 0; i < 64; i++ {
+		q := `SELECT seq, role, kind, COALESCE(content,'') FROM messages WHERE session_id=? AND role='user' AND kind IN ('','chat','aiuser')`
+		args := []any{id}
+		if cur > 0 {
+			q += ` AND seq<=?`
+			args = append(args, cur)
+		}
+		q += ` ORDER BY seq DESC LIMIT 1`
+		var seq int64
+		var role, kind, content string
+		err := s.db.QueryRow(q, args...).Scan(&seq, &role, &kind, &content)
+		if err == sql.ErrNoRows {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if isTurnStartMsg(&StoredMessage{Message: Message{Role: role, Content: content}, Seq: seq, Kind: kind}) {
+			return seq, nil
+		}
+		cur = seq - 1
+	}
+	return 0, nil
+}
+
+// SessionFirstKind 取会话最小 seq 行的 kind（空串＝没有行）。inherit 标记行不与
+// 后续首批拆开时要用（见 alignTurnStart）。
+func (s *Store) SessionFirstKind(id string) (string, error) {
+	var kind string
+	err := s.db.QueryRow(`SELECT kind FROM messages WHERE session_id=? ORDER BY seq LIMIT 1`, id).Scan(&kind)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return kind, err
+}
+
+// SessionWindow 取会话的一段行：cut 是起点 seq（含，0＝从头），hi 是终点 seq
+// （不含，0＝到末尾）。结果含摘要行，按 seq 升序。
+func (s *Store) SessionWindow(id string, cut, hi int64) ([]*StoredMessage, error) {
+	q := `SELECT ` + messageCols + ` FROM messages WHERE session_id=? AND seq>=?`
+	args := []any{id, cut}
+	if hi > 0 {
+		q += ` AND seq<?`
+		args = append(args, hi)
+	}
+	q += ` ORDER BY seq`
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1307,6 +1408,55 @@ func (s *Store) SummariesOf(id string) ([]*StoredMessage, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// MessagesOfKinds 取会话里指定 kind 的行（按 seq 升序）。会话详情接口用它把
+// 摘要行并入 UI 下发副本（前端要在压缩真实发生的位置显示常显的压缩卡片：
+// 覆盖到哪一条 + 展开看完整摘要；MessagesWithSeq 的过滤口径不动，历史读取
+// 工具等仍拿不到摘要行），并只取 env 快照行来渲染「模型实收消息」——这两类
+// 之外不必把整段聊天正文也读出来。
+func (s *Store) MessagesOfKinds(id string, kinds ...string) ([]*StoredMessage, error) {
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	args := []any{id}
+	ph := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		ph = append(ph, "?")
+		args = append(args, k)
+	}
+	rows, err := s.db.Query(`SELECT `+messageCols+` FROM messages WHERE session_id=? AND kind IN (`+strings.Join(ph, ",")+`) ORDER BY seq`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*StoredMessage{}
+	for rows.Next() {
+		if sm, err := scanMessage(rows); err == nil {
+			out = append(out, sm)
+		}
+	}
+	return out, rows.Err()
+}
+
+// LastPromptBefore 取 seq<cut 的最后一条 prompt 行（窗口瘦身要的比较基线：窗口内
+// 第一条快照是全文还是空壳，取决于它与窗口前那条快照有没有变化），没有则返回 nil。
+func (s *Store) LastPromptBefore(id string, cut int64) (*StoredMessage, error) {
+	q := `SELECT ` + messageCols + ` FROM messages WHERE session_id=? AND kind='prompt'`
+	args := []any{id}
+	if cut > 0 {
+		q += ` AND seq<?`
+		args = append(args, cut)
+	}
+	q += ` ORDER BY seq DESC LIMIT 1`
+	sm, err := scanMessage(s.db.QueryRow(q, args...))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sm, nil
 }
 
 // RawMessages 分页读取原生历史（含摘要行，未做任何折叠），供历史查询工具与压缩使用。
