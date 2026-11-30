@@ -59,21 +59,26 @@ type Store struct {
 	ro   *sql.DB    // 只读连接池，长读专用（见 reader）
 }
 
-// mmapPragma 把库文件整段映射进内存，页的进出交给 OS 统一管理，数据库自己
-// 不再维护页缓存（默认 cache_size 只有 2 MB，对 2 GB 级的库等于没有）。
+// 页缓存与文件映射（2026-11-30 在隔离实例上实测定稿：cache_size 256 MB/连接
+// + 整库 mmap）。两件事各管一段，实测它们不重叠占内存、反而比单给缓存更省：
 //
-// 为什么不是共享缓存：实测过 cache=shared + 1 GB 共享页缓存——4 条连接确实
-// 共用一份（探针里 cacheUsed 同值、命中计数同步累加），但它把并发粒度降到
-// 表级锁：只读连接的一次全库扫描（3.8 s）把主连接的写整整阻塞 3462 ms；同场景
-// 现状（WAL、不共享缓存）写 9 次、平均 7 ms、零失败，mmap 下写 6 次、平均 11 ms。
-// 本项目的长读动辄数秒到数十秒（全文搜索、全库扫描），共享缓存等于把「消息
-// 落库」挂在长读后面，故弃用。
+//  1. cache_size：SQLite 自己的页缓存，主动 LRU 留住"最新最常用"的页。默认
+//     只有 2 MB，对 2 GB 级的库等于没有（页全靠 OS 文件缓存兜着，一遇编译/跑
+//     测试那种小文件风暴就被挤光，读库真的回盘）。给到 256 MB/连接后，负载
+//     下重复打开会话 102–135 ms（不给则 258–273 ms）。
+//  2. mmap_size：整库映射进内存，页的进出交给 OS。它不是"又占一份内存"——
+//     mmap 下 SQLite 的页缓存只存指向映射区的指针、不再复制页内容，所以
+//     "缓存 256 MB + mmap" 的私有提交反而只有 134 MB，而"只有缓存"要 337 MB。
+//     冷读（负载把页挤掉后第一次打开会话）也是 mmap 更稳：1.4–1.9 s vs
+//     1.7–3.6 s。2 GB 是 SQLite 的编译上限（0x7fff0000 = 2147418112）。
 //
-// 为什么是 mmap：四条连接映射的是同一个文件，OS 层面只有一份物理页（等效共享，
-// 且没有表级锁）；映射页可被系统回收，不占进程私有提交。实测 2.16 GB 库：
-// 文件风暴挤掉页缓存后全库扫描 25.1 s（原来 57.4 s）、长读 2.0 s（原来 3.8 s）。
-// 2 GB 是 SQLite 的编译上限（0x7fff0000 = 2147418112），超出会被夹到该值。
-const mmapPragma = "_pragma=mmap_size(2147483648)"
+// 为什么不 cache=shared（老板首选，实测弃用）：4 条连接确实能共用一份缓存
+// （探针里 cacheUsed 同值、命中计数同步累加），但它把并发粒度降到表级锁——
+// 只读连接一次 3.8 s 的全库扫描，把主连接的写阻塞 3462 ms（现状写 9 次、平均
+// 7 ms、零失败）。本项目长读动辄数秒到数十秒，等于把「消息落库」挂在长读后面。
+// 为什么不给 512 MB：实测与 256 MB 无差别（首次冷读 2.3–3.6 s vs 1.4–1.9 s，
+// 热读 96–267 ms vs 102–129 ms），内存账却翻倍。
+const dbPragmas = "_pragma=cache_size(-262144)&_pragma=mmap_size(2147483648)"
 
 // dataPath 返回库文件路径（界面「数据位置」展示用）。
 func (s *Store) dataPath() string { return s.path }
@@ -84,8 +89,7 @@ func NewStore(dataDir string) (*Store, error) {
 	}
 	dbPath := filepath.Join(dataDir, "jx.db")
 	dsn := "file:" + filepath.ToSlash(dbPath) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" +
-		"&" + mmapPragma
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&" + dbPragmas
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -110,9 +114,13 @@ func NewStore(dataDir string) (*Store, error) {
 
 // openReader 打开只读连接池（同一库文件，mode=ro）：只读连接在 WAL 下不与写者
 // 抢锁，不引入新的 BUSY 路径；三条给两路侧栏搜索与模型工具 search_sessions 各一。
+// 为什么不是一条（2026-11-30 实测）：只读池降到 1 条后，两路并发全库扫描会**串行
+// 排队**——热态第二路要等第一路跑完（各 3.7 s，合计 7.4 s vs 池 3 的并行 4.0 s），
+// 冷态更明显（第二路等 32 s，合计 64 s vs 池 3 的并行 51 s）。详情接口只占一条，
+// 池子留 3 条不影响它，只是给并发的长读留出并行度。
 // 打开不致命——失败则 reader() 退回主连接，只是长读又会堵住主连接。
 func (s *Store) openReader(dbPath string) {
-	ro, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro&_pragma=busy_timeout(5000)&"+mmapPragma)
+	ro, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro&_pragma=busy_timeout(5000)&"+dbPragmas)
 	if err != nil {
 		return
 	}
