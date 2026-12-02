@@ -274,6 +274,18 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
 }
 .session-item:hover { background: var(--hover); }
 .session-item.active { background: var(--active); }
+/* 把会话拖出主窗口（app-left.js sessDrag*）：拖动期间全页禁选、指针统一为抓取态；
+   .sess-drag-ghost 是跟手的小胶囊（会话标题），.outside＝指针已出窗口、松手即开
+   独立窗口，强调色提示 */
+html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-select: none !important; }
+.sess-drag-ghost {
+  position: fixed; z-index: var(--z-toast); pointer-events: none;
+  max-width: 260px; padding: 6px 12px; border-radius: 999px;
+  background: var(--card, #fff); color: var(--text);
+  border: 1px solid var(--border); box-shadow: 0 6px 24px rgba(0,0,0,.18);
+  font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sess-drag-ghost.outside { border-color: var(--accent); color: var(--accent); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: #c6cbd2; flex: none; }
 .dot.hot { background: #2fc06a; }
 .s-title { flex: 1; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3598,7 +3610,9 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
 #bpw-vp { flex-shrink: 0; }
 /* 桌面模式下原生子窗口盖住舞台：提示文字只在网页模式可见（原生控件创建后
    舞台被覆盖；网页模式无控件，提示常驻） */
-html.desktop-shell .bpw-hint { display: none; }
+/* 桌面壳主窗口的原生控件覆盖舞台，提示文字让位；独立窗口（html.popout）没有原生
+   控件，提示照常显示（说明浏览器面板在主窗口右栏） */
+html.desktop-shell:not(.popout) .bpw-hint { display: none; }
 
 /* ---------- Claude 插件兼容层（app-ccplugins.js：统一「插件」页的 Claude 行/安装区/市场面板/命令弹层） ---------- */
 .ccp-install-row { display: flex; gap: 8px; margin: 0 0 8px; }

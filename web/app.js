@@ -58,11 +58,18 @@ setInterval(() => {
      （2026-11-05 用户口径「新安装的直接进来就是长期助理」），主对话也打不开才
      留在首页；上次那条打不开（电脑端刚不可达）→ 提示一句回首页。两种情况都不
      留白屏、不留转圈。 */
-function rememberLastSession(id) { lsSet('jx.lastSess', id || ''); }
+/* 独立窗口不写这条记忆：它只是另开的一扇，关掉就没了——主窗口下次启动仍回它
+   自己最后打开的对话（goHomeNewTask 的清空同样在独立窗口里是空操作） */
+function rememberLastSession(id) { if (window.JX_POPOUT) return; lsSet('jx.lastSess', id || ''); }
 JX.on('session:open', (s) => { if (s && s.id) rememberLastSession(s.id); });
 
 async function restoreLastSession() {
-  const id = lsGet('jx.lastSess', '');
+  // 独立窗口（桌面壳「在新窗口打开」开的第二个窗口，URL 带 session=<id>，见
+  // app-core.js popoutOpenSession）：直接落到指定会话，不走「上次会话」记忆、也
+  // 不改它（rememberLastSession 在独立窗口里是空操作）——那条记忆只属于主窗口的
+  // 启动恢复，独立窗口关掉就没了。指定会话已删/已归档：与主窗口同款兜底落默认页
+  const popoutSid = window.JX_POPOUT ? (window.JX_POPOUT_SID || '') : '';
+  const id = popoutSid || lsGet('jx.lastSess', '');
   // 没有「上次会话」记录（新安装/首次使用/上次明确回首页）：落默认页——数字
   // 助理主对话（长期助理），不再停在「新建对话」首页。openAssistant 内部任何
   // 一步失败（接口打不开等）都不抛白屏：catch 掉留在首页即可
@@ -71,8 +78,8 @@ async function restoreLastSession() {
   if (!brief || brief.archived) {
     // 列表空着多半是这一拉没成功（电脑端刚不可达）：留着记忆下次再试；
     // 列表非空而里面没有这条，才是真的没了（被删/被归档）——清掉记忆后同样
-    // 落默认页（主对话）
-    if ((state.sessions || []).length) rememberLastSession('');
+    // 落默认页（主对话）。独立窗口没有记忆可清
+    if (!popoutSid && (state.sessions || []).length) rememberLastSession('');
     try { await openAssistant(); } catch (e) { /* 留在首页 */ }
     return;
   }
@@ -91,6 +98,6 @@ async function restoreLastSession() {
   resetEmpty();
   renderPanels();
   refreshCtxChip();
-  toast('没能回到上次的对话，已回到首页');
+  toast(popoutSid ? '没能打开指定的对话，已回到首页' : '没能回到上次的对话，已回到首页');
 }
 

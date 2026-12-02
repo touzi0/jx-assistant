@@ -353,6 +353,8 @@ func runDesktopLoop(app *App, url string) error {
 		// 当前主窗口登记（原子）：restartFrontendNow 从任意 goroutine 取
 		// 「此刻活着的那扇窗」投递关窗，热重启的重建间隙里重试等待新句柄。
 		mainWndHwnd.Store(uintptr(w.Window()))
+		// 服务地址登记：独立窗口（desktop_popout_windows.go）按它拼会话页地址
+		app.shellBaseURL = url
 		// 右栏原生浏览器面板（每会话一个实例，App.panels）：先登记本轮前端
 		// 窗口的 UI 线程投递与 HWND——旧窗口的面板已随上一轮收尾释放，本轮
 		// 的面板由此后的矩形上报/导航按会话惰性创建。COM 调用一律经 Dispatch
@@ -387,18 +389,20 @@ func runDesktopLoop(app *App, url string) error {
 		app.shellWnd = uintptr(w.Window())
 		app.panelViewCh = make(chan panelViewReport, 1)
 		// 导航守卫先于首次 Navigate 挂上：非本机源的顶层导航/弹窗一律拦下转
-		// 系统浏览器（防外链把主界面顶成错误页，见 desktop_navguard_windows.go）
-		attachNavGuard(mainWebViewOf(w))
+		// 系统浏览器（防外链把主界面顶成错误页，见 desktop_navguard_windows.go）。
+		// 守卫按 WebView 实例登记（独立窗口各挂各的），收尾成对反注册。
+		wv := mainWebViewOf(w)
+		navGuard := attachNavGuard(wv)
 		sep := "?"
 		if strings.Contains(url, "?") {
 			sep = "&"
 		}
 		w.Navigate(url + sep + "shell=desktop")
 		// WebView2 崩溃自愈：渲染进程死亡/无响应自动刷新，浏览器进程死亡重建前端
-		attachProcessFailed(mainWebViewOf(w))
+		attachProcessFailed(wv)
 		// 拖拽原件路径桥：页面拖入文件的真实路径只有宿主拿得到（见 dropbridge_windows.go），
 		// 交给页面登记成「路径型附件」，交付工具才能把成品送回桌面原位置。
-		attachDropBridge(mainWebViewOf(w), func(js string) { w.Dispatch(func() { w.Eval(js) }) })
+		attachDropBridge(wv, func(js string) { w.Dispatch(func() { w.Eval(js) }) })
 		if secs, err := strconv.Atoi(os.Getenv("JX_DESKTOP_AUTOCLOSE")); err == nil && secs > 0 {
 			// 每一轮前端都各自布防（热重启换了窗口句柄，只布防首轮会让
 			// 新窗口永远等不到关窗指令）。
@@ -415,10 +419,10 @@ func runDesktopLoop(app *App, url string) error {
 		// 收尾在 UI 线程（Run 返回处即主线程）：关面板与主控的 COM Close，
 		// 让两棵浏览器进程树真正退场（GPU/句柄全释放），再拆窗口句柄。
 		// 收尾前反注册崩溃事件（每轮前端换新控件，旧 handler 不能留给已销毁的环境）
-		if wv := mainWebViewOf(w); wv != nil {
+		if wv != nil {
 			detachProcessFailed(wv)
 			detachDropBridge(wv)
-			detachNavGuard(wv)
+			detachNavGuard(wv, navGuard)
 		}
 		// Run 返回即窗口已亡：清掉句柄登记，托盘唤起/热重启投递不再指向死窗口
 		mainWndHwnd.Store(0)
@@ -426,7 +430,9 @@ func runDesktopLoop(app *App, url string) error {
 		w.Destroy()
 		switch {
 		case atomic.LoadInt32(&frontendQuitReq) == 1:
-			// 退出请求（托盘菜单「退出」/ 自动冒烟 autoclose）：整体收尾退出
+			// 退出请求（托盘菜单「退出」/ 自动冒烟 autoclose）：整体收尾退出，
+			// 独立窗口一并关掉（它们是本进程的窗口，不随主窗口自动销毁）
+			closeAllPopouts()
 			log.Printf("退出请求（托盘/自动冒烟）：桌面壳退出")
 			return nil
 		case atomic.LoadInt32(&frontendRestartReq) == 1:
@@ -447,25 +453,21 @@ func runDesktopLoop(app *App, url string) error {
 	}
 }
 
-// newDesktopFrontend 建主窗口（含附加参数合并与兼容模式分流）。兼容模式走
-// 独立数据目录 <dataDir>/webview-compat：Chromium 参数在环境创建时定死、换
-// 参数必须换环境，而新旧环境的 user-data-folder 不能相同（旧浏览器进程异步
-// 退场，同目录创建会失败）；代价仅是兼容窗的前端本地存储（界面偏好类）从零
-// 开始，业务数据都在服务端。prev 非空时新窗原位重开（热重启不跳位）。
+// desktopWebViewEnv 主窗口与独立窗口共用的 WebView2 环境准备：返回用户数据目录与
+// 还原函数（调用方建完 WebView 必须调用）。返回前已把 Chromium 附加参数并入环境
+// 变量，返回后持锁到还原为止——同一数据目录只能有一组参数（参数不同，同目录的
+// 第二个环境会创建失败），主窗口热重启与独立窗口建窗撞车时按先后排队。
 //
-// dataDir 传配置里的 dataDir（见 desktopDataDir）：WebView2 用户数据目录
-// 跟着数据目录走，开发/测试实例把 dataDir 隔离后浏览器 profile 也一并隔离。
-func newDesktopFrontend(dataRoot string, prev *panelRect) webview2.WebView {
-	// 麦克风权限：桌面端应当「天生具备」，不能每次都弹审批。
-	// 绑定库建主控件时只显式放行了剪贴板（jchv/go-webview2 的
-	// SetPermission(ClipboardRead)），其余权限按「默认」交给 WebView2：桌面壳里
-	// 弹不出可靠的授权气泡，语音输入就会直接以 not-allowed 失败。这里在创建主
-	// 控件（＝主环境，只在这一次调用里建）之前，把 Chromium 的「自动接受媒体
-	// 权限」开关并进已有的附加参数，建完立刻还原：应用一启动就带着麦克风权限，
-	// 整个生命周期一次都不用问、也不用用户去点授权（下次启动同样如此）。
-	// 右栏浏览器面板用的是另一个环境、且是惰性创建的，不会被带上（不给面板里
-	// 的任意网站自动放行麦克风）；系统层面的麦克风开关（Windows 设置 → 隐私 →
-	// 麦克风）仍照旧生效，是唯一的最终闸门。
+// 麦克风权限：桌面端应当「天生具备」，不能每次都弹审批。
+// 绑定库建主控件时只显式放行了剪贴板（jchv/go-webview2 的
+// SetPermission(ClipboardRead)），其余权限按「默认」交给 WebView2：桌面壳里
+// 弹不出可靠的授权气泡，语音输入就会直接以 not-allowed 失败。这里在创建
+// 控件之前，把 Chromium 的「自动接受媒体权限」开关并进已有的附加参数，建完立刻
+// 还原：应用一启动就带着麦克风权限，整个生命周期一次都不用问、也不用用户去点
+// 授权（下次启动同样如此）。右栏浏览器面板用的是另一个环境、且是惰性创建的，
+// 不会被带上（不给面板里的任意网站自动放行麦克风）；系统层面的麦克风开关
+// （Windows 设置 → 隐私 → 麦克风）仍照旧生效，是唯一的最终闸门。
+func desktopWebViewEnv(dataRoot string) (dataPath string, restore func()) {
 	const autoGrantMic = "--use-fake-ui-for-media-stream"
 	// 防遮挡停帧：关掉 Chromium 的原生窗口遮挡判定。电脑操作技能执行时
 	// 主窗口长时间被目标程序盖住，Chromium 判定「已遮挡」停止合成，解除后
@@ -475,6 +477,7 @@ func newDesktopFrontend(dataRoot string, prev *panelRect) webview2.WebView {
 	// 已带 --disable-features 的环境把本特性并进去，避免出现第二个同名
 	// 开关把用户的值顶掉。
 	const noOcclusion = "CalculateNativeWinOcclusion"
+	desktopEnvMu.Lock()
 	prevArgs, hadArgs := os.LookupEnv(webView2ArgsEnv)
 	merged := prevArgs
 	if !strings.Contains(prevArgs, autoGrantMic) {
@@ -502,6 +505,28 @@ func newDesktopFrontend(dataRoot string, prev *panelRect) webview2.WebView {
 	if merged != prevArgs {
 		_ = os.Setenv(webView2ArgsEnv, merged)
 	}
+	return profileDir, func() {
+		if hadArgs {
+			_ = os.Setenv(webView2ArgsEnv, prevArgs)
+		} else {
+			_ = os.Unsetenv(webView2ArgsEnv)
+		}
+		desktopEnvMu.Unlock()
+	}
+}
+
+var desktopEnvMu sync.Mutex // 串行化 desktopWebViewEnv 的「设参数→建环境→还原」
+
+// newDesktopFrontend 建主窗口（含附加参数合并与兼容模式分流）。兼容模式走
+// 独立数据目录 <dataDir>/webview-compat：Chromium 参数在环境创建时定死、换
+// 参数必须换环境，而新旧环境的 user-data-folder 不能相同（旧浏览器进程异步
+// 退场，同目录创建会失败）；代价仅是兼容窗的前端本地存储（界面偏好类）从零
+// 开始，业务数据都在服务端。prev 非空时新窗原位重开（热重启不跳位）。
+//
+// dataDir 传配置里的 dataDir（见 desktopDataDir）：WebView2 用户数据目录
+// 跟着数据目录走，开发/测试实例把 dataDir 隔离后浏览器 profile 也一并隔离。
+func newDesktopFrontend(dataRoot string, prev *panelRect) webview2.WebView {
+	profileDir, restoreEnv := desktopWebViewEnv(dataRoot)
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
 		DataPath:  profileDir,
@@ -513,11 +538,7 @@ func newDesktopFrontend(dataRoot string, prev *panelRect) webview2.WebView {
 			Center: true,
 		},
 	})
-	if hadArgs {
-		_ = os.Setenv(webView2ArgsEnv, prevArgs)
-	} else {
-		_ = os.Unsetenv(webView2ArgsEnv)
-	}
+	restoreEnv()
 	if w == nil {
 		return nil
 	}
@@ -542,6 +563,15 @@ func releaseFrontend(app *App, w webview2.WebView) {
 			bp.releaseAfterMainLoopGone()
 		}
 	})
+	releaseWebViewController(w)
+}
+
+// releaseWebViewController 关掉一枚绑定库 WebView 的控制器（仅 UI 线程调用，
+// 消息循环返回处）：浏览器进程树随之退场。主窗口收尾与独立窗口收尾共用。
+// 绑定库不暴露主控件，这里经反射取其内部 *edge.Chromium（go.mod 已锁定版本；
+// 字段变动时 NewAt 抛错由 recover 兜住，退化为「进程退出时由 Job Object
+// 回收」，功能不受影响）。
+func releaseWebViewController(w webview2.WebView) {
 	func() {
 		defer func() { _ = recover() }()
 		rv := reflect.ValueOf(w)

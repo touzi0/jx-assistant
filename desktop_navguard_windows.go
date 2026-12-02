@@ -2,7 +2,7 @@
 
 package main
 
-// 主窗口导航守卫：外链永不出壳。
+// 主窗口导航守卫：外链永不出壳（独立窗口建窗时也挂同一套，见 desktop_popout_windows.go）。
 //
 // 背景（2026-10-31 客户故障）：「确认更新 / 下载完整安装包」用 <a download>
 // 的 click() 触发下载——跨源 URL 上 download 属性会被浏览器忽略（规范行为），
@@ -41,10 +41,13 @@ type navStartArgsVtbl struct {
 	getNavigationId                             edge.ComProc
 }
 
-var (
-	navGuardHandler *evtHandler // NavigationStarting 回调（全局保活：COM 侧只存裸指针）
-	navGuardToken   int64
-)
+// navGuard 一枚 WebView 的导航守卫登记（handler 与事件 token 成对）：主窗口与
+// 每扇独立窗口各持一份，收尾按实例反注册。回调对象由登记项持引用保活
+// （COM 侧只存裸指针，Go 侧不能让它变成垃圾）。
+type navGuard struct {
+	handler *evtHandler
+	token   int64
+}
 
 // navGuardAllow 判定顶层导航目标是否允许留在主 WebView 内：本机服务源
 // （127.0.0.1/localhost/[::1] 任意端口）与内部页（about/data/blob/devtools）
@@ -64,13 +67,14 @@ func navGuardAllow(raw string) bool {
 	return false
 }
 
-// attachNavGuard 给主 WebView 挂导航守卫（每轮前端创建后调用，热重启重建窗口
-// 同样覆盖）。回调发生在 WebView2 原生栈上，evtHandler 内置 recover 兜底。
-func attachNavGuard(wv *edge.ICoreWebView2) {
+// attachNavGuard 给一枚 WebView 挂导航守卫（主窗口每轮前端创建后调用，热重启
+// 重建窗口同样覆盖；独立窗口建窗时各挂各的）。回调发生在 WebView2 原生栈上，
+// evtHandler 内置 recover 兜底。返回登记项，收尾经 detachNavGuard 成对反注册。
+func attachNavGuard(wv *edge.ICoreWebView2) *navGuard {
 	if wv == nil {
-		return
+		return nil
 	}
-	navGuardHandler = newEvtHandler(func(sender, args unsafe.Pointer) {
+	g := &navGuard{handler: newEvtHandler(func(sender, args unsafe.Pointer) {
 		if args == nil {
 			return
 		}
@@ -82,23 +86,24 @@ func attachNavGuard(wv *edge.ICoreWebView2) {
 			return
 		}
 		_, _, _ = v.putCancel.Call(uintptr(args), 1)
-		log.Printf("[导航守卫] 拦截主窗口顶层导航并转系统浏览器: %s", u)
+		log.Printf("[导航守卫] 拦截顶层导航并转系统浏览器: %s", u)
 		navGuardOpen(u)
-	})
-	var tok int64
+	})}
 	_, _, _ = wvVtblOf(wv).addNavigationStarting.Call(
-		uintptr(unsafe.Pointer(wv)), uintptr(unsafe.Pointer(navGuardHandler)), uintptr(unsafe.Pointer(&tok)))
-	navGuardToken = tok
+		uintptr(unsafe.Pointer(wv)), uintptr(unsafe.Pointer(g.handler)), uintptr(unsafe.Pointer(&g.token)))
+	return g
 }
 
-// detachNavGuard 反注册（前端收尾时调用，与 attach 配对）。
-func detachNavGuard(wv *edge.ICoreWebView2) {
-	if wv == nil || navGuardHandler == nil {
+// detachNavGuard 反注册（前端收尾时调用，与 attach 配对）。handler 交保活表：
+// remove 之后的迟到回调仍可能踩到它，几十字节换不闪退。
+func detachNavGuard(wv *edge.ICoreWebView2, g *navGuard) {
+	if wv == nil || g == nil || g.handler == nil {
 		return
 	}
 	_, _, _ = wvVtblOf(wv).removeNavigationStarting.Call(
-		uintptr(unsafe.Pointer(wv)), uintptr(unsafe.Pointer(navGuardHandler)), uintptr(unsafe.Pointer(&navGuardToken)))
-	navGuardHandler = nil
+		uintptr(unsafe.Pointer(wv)), uintptr(unsafe.Pointer(g.handler)), uintptr(unsafe.Pointer(&g.token)))
+	retireEvtHandler(g.handler)
+	g.handler = nil
 }
 
 // navGuardOpen 把拦下的目标交给系统默认浏览器。回调栈上不阻塞，异步执行；

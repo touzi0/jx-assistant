@@ -488,6 +488,10 @@ function openSessionMenu(s, rect, itemEl) {
         openSession(fork.id);
       } catch (e) { alert('分支失败：' + e.message); }
     } },
+    // 在新窗口打开（桌面壳）：这个对话另开一扇窗口，本窗口照旧。独立窗口里对它
+    // 自己承载的对话不显示——再开一扇就是把自己唤到前台，没有意义
+    ...((popoutSupported() && !(window.JX_POPOUT && window.JX_POPOUT_SID === s.id))
+      ? [{ label: '在新窗口打开', fn: () => popoutOpenSession(s.id) }] : []),
     { label: '移入回收站', danger: true, fn: async () => {
       await api('/api/sessions/' + s.id, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
       lsSet('jx.wskeep', lsGet('jx.wskeep', []).filter((x) => x !== s.id)); // 归档即离开"单独保留"，保证恢复往返一致
@@ -535,10 +539,69 @@ function sessionStatusCell(s) {
   return st ? `<span class="s-time ${st.cls}" title="${esc(st.tip)}">${st.text}</span>` : '';
 }
 
+/* ---------- 把会话拖出主窗口 → 独立窗口 ----------
+   按住会话项拖动超过 6px 即进入拖拽（出一枚跟手的小胶囊作视觉反馈，拖出窗口时
+   变强调色），松手时指针在本窗口客户区之外就在新窗口打开它（新窗口左上角落在
+   松手处）；松手在窗口内什么都不发生——包括落在右栏原生浏览器面板上：面板也在
+   主窗口里，按坐标判定它算「窗口内」，不会误触。不用 HTML5 DnD：鼠标按住期间
+   Chromium 持续把 pointermove/up 送进页面（窗口外也是，坐标可为负或超出视口），
+   比 dragend 的坐标语义可靠，也不会把拖拽数据落进别的程序。触屏不参与。 */
+let sessDrag = null;
+const SESS_DRAG_MIN = 6; // 位移阈值（px）：以内算点击，不进拖拽
+function sessDragOutside(e) {
+  return e.clientX < 0 || e.clientY < 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight;
+}
+function sessDragBegin(e, s) {
+  if (!popoutSupported() || e.button !== 0 || (e.pointerType && e.pointerType !== 'mouse')) return;
+  if (e.target.closest && e.target.closest('.row-acts')) return; // 行内按钮照旧
+  sessDrag = { sid: s.id, title: s.title || '(未命名)', sx: e.clientX, sy: e.clientY, cx: e.clientX, cy: e.clientY, moved: false, outside: false, ghost: null };
+}
+document.addEventListener('pointermove', (e) => {
+  const d = sessDrag;
+  if (!d) return;
+  if (!d.moved) {
+    if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < SESS_DRAG_MIN) return;
+    d.moved = true;
+    d.ghost = document.createElement('div');
+    d.ghost.className = 'sess-drag-ghost';
+    d.ghost.textContent = d.title;
+    document.body.appendChild(d.ghost);
+    document.documentElement.classList.add('sess-dragging');
+  }
+  d.ghost.style.left = (e.clientX + 14) + 'px';
+  d.ghost.style.top = (e.clientY + 14) + 'px';
+  d.cx = e.clientX;
+  d.cy = e.clientY;
+  d.outside = sessDragOutside(e);
+  d.ghost.classList.toggle('outside', d.outside);
+}, true);
+// 松手处的屏幕坐标（CSS px）：pointerup 的 screenX/Y 在窗口外取回的是夹到窗口边缘
+// 的值（实测），不可用；拿最后一次 pointermove 的客户区坐标（窗口外为负或超出
+// 视口，是真实的）加上窗口位置换算——客户区原点 = 窗口外框原点 + 边框/标题栏
+// （左右边框对称，取 (outerWidth-innerWidth)/2；标题栏 = 上下总差减底边框）
+function sessDragScreenPoint(d) {
+  const bx = Math.max(0, Math.round((window.outerWidth - window.innerWidth) / 2));
+  const by = Math.max(0, window.outerHeight - window.innerHeight - bx);
+  return { x: window.screenX + bx + d.cx, y: window.screenY + by + d.cy };
+}
+function sessDragEnd(e) {
+  const d = sessDrag;
+  if (!d) return;
+  sessDrag = null;
+  if (!d.moved) return;
+  d.ghost.remove();
+  document.documentElement.classList.remove('sess-dragging');
+  // 松手（非取消）且在窗口外：开独立窗口，窗口左上角落在这里
+  if (e.type === 'pointerup' && d.outside) popoutOpenSession(d.sid, sessDragScreenPoint(d));
+}
+document.addEventListener('pointerup', sessDragEnd, true);
+document.addEventListener('pointercancel', sessDragEnd, true);
+
 function sessionItem(s) {
   const item = document.createElement('div');
   item.className = 'session-item' + (state.cur && state.cur.id === s.id ? ' active' : '');
   item.dataset.sid = s.id; // 方向键快捷键按「此刻列表 DOM」切换对话时取 id（app-hotkeys.js）
+  item.addEventListener('pointerdown', (e) => sessDragBegin(e, s));
   // 圆点：平时不显示；橙=待确认（审批/提问/计划），绿=完成未查看，红=标为未读
   let dot = '';
   if (sessionPendingAsk(s.id)) dot = ' ap';

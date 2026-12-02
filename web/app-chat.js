@@ -50,6 +50,15 @@ function resetEmpty() {
   state._pfxSid = null; // 回到首页：消息区的增量渲染缓存失效
   state._batches = []; // 分批窗口一并作废（顶条收起，重开会话时重设）
   state.older = undefined;
+  // 会话派生数据一并作废：它们属于刚离开的那个对话，首页没有会话可挂。此前只有
+  // 切到别的对话（optimisticSwitch）才清，回首页/删归档当前对话这几条路不清——
+  // 而从首页发出的第一条消息走懒创建（prepareSend 直接 state.cur = 新会话，不经
+  // 整包落地），新对话就顶着旧对话的快照/交付/待生效队列跑起来：旧对话 seq 相同
+  // 的快照画成新对话的「文件改动」行并进了前缀缓存（2026-12-02 用户报「停止时冒出
+  // 别的对话的文件修改折叠行，切走切回才消失」），排队坞同样会显示旧对话的队列
+  state.checkpoints = []; state.deliveries = [];
+  state.pendingSteer = []; state.pendingQueue = []; state.pendingVer = 0;
+  renderQueueDock(mainView); // 排队坞跟着收起：没有会话就没有队列（DOM 里留着的就是旧对话的）
   cancelReleaseOlder(mainView);
   renderLoadOlderBar(mainView);
   $('msg-col').innerHTML =
@@ -294,6 +303,31 @@ function snapshotStale(view, sid, incoming) {
   return (inc[inc.length - 1].seq || 0) < (cur[cur.length - 1].seq || 0);
 }
 
+// 文件快照 / 交付登记落地后，要不要作废前缀缓存。前缀（最后一个真实用户消息之前的
+// 回合）只在结构变化时重建，里面的文件改动面板与交付卡片是按「上次落地那一刻」的
+// 登记画的：登记后来变了而回合没动，面板就不会重画——排队续发让一轮里跑了多个
+// 回合时，前几个回合的收尾件要到切走切回才出现（反方向同理：按错登记画上去的也会
+// 留到切走切回）。只看**前缀回合**：新增落进前缀回合（seq 不大于前缀末条）或有
+// 删除（回退/撤回删掉的可能是任何回合）才重建；新增落在尾部回合的，尾部本来就每次
+// 重建。st._reg 是本会话上次落地时的条数与末条 id（登记只追加、按 id 删，新条目
+// id 更大）；没有本会话的基线（懒创建的新对话第一次落地、切会话后首次落地）时
+// 前缀是按空登记画的，有登记就得重建一次
+function regLastId(list) { return list.length ? (list[list.length - 1].id || 0) : 0; }
+
+function registrationsTouchPrefix(st) {
+  const prev = st._reg;
+  const cps = st.checkpoints, dvs = st.deliveries;
+  const sid = (st.cur && st.cur.id) || '';
+  if (!prev || prev.sid !== sid) return cps.length > 0 || dvs.length > 0;
+  const k = lastTurnStart(st.msgs || []);
+  if (k < 0) return false; // 没有前缀（全是尾部）：每次渲染都重建，无需作废
+  const kSeq = (st.msgs[k - 1] && st.msgs[k - 1].seq) || 0;
+  let added = false;
+  if (cps.length > prev.cN) added = added || cps.some((x) => (x.id || 0) > prev.cLast && (x.seq || 0) <= kSeq);
+  if (dvs.length > prev.dN) added = added || dvs.some((x) => (x.id || 0) > prev.dLast && (x.seq || 0) <= kSeq);
+  return added || cps.length < prev.cN || dvs.length < prev.dN;
+}
+
 /* ---------- 分批加载（超长对话）：初始只取最近一批，上翻再取更早批次 ----------
    口径：每批 1000 条；视口上方已加载不足 500 条即预取下一批（给远程/手机网络
    留提前量，衔接无感）。DOM 只在头部前插（已渲染节点永不重建——分批的核心
@@ -528,6 +562,9 @@ function landSessionDetail(view, data, opts) {
     !(data.running || (st.cur && st.cur.status === 'running'));
   st.checkpoints = data.checkpoints || [];
   st.deliveries = data.deliveries || [];
+  if (registrationsTouchPrefix(st)) st._pfxSid = null; // 前缀回合的登记变了：整列重建对齐（见函数注释）
+  st._reg = { sid: (st.cur && st.cur.id) || '', cN: st.checkpoints.length, dN: st.deliveries.length,
+    cLast: regLastId(st.checkpoints), dLast: regLastId(st.deliveries) };
   // 报错条以服务端为准（runError 新一轮开始/重试成功即清；服务重启后仍从 meta 回读）：
   // 有就显示、没有就收起；按钮文案按 errorKind（conn=连接类→「重试连接」）
   if (data.error) showRunError(view, data.error, data.errorKind); else hideRunError(view);
@@ -2789,7 +2826,8 @@ function deliveryOpenFile(view, sid, d) {
 // 局域网 IP 也会被当远程（下载到本机下载目录，文件仍在这台机器上，误伤很小；
 // 反过来远程点「打开」把本机程序调起来才是真问题）。
 function isRemoteClientEnv() {
-  if (bpwDesktop()) return false;
+  // 主窗口与独立窗口（html.desktop-shell）都跑在本机程序里，先按壳判
+  if (document.documentElement.classList.contains('desktop-shell')) return false;
   if (window.JX_REMOTE) return true;
   const h = (location.hostname || '').toLowerCase();
   return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1' && h !== '[::1]';
@@ -3090,9 +3128,14 @@ async function openInPanelBrowser(body) {
   // 显式右栏入口传 md：进右栏渲染页（右栏看到的就是 MD 查看器那一页，见
   // openMDInPanel），不走下面的「原文流式预览」——那是 text/plain，看不了 md。
   if (body.path && body.session && isMarkdownPath(body.path)) { openMDInPanel(body.session, body.path); return; }
-  const desktop = document.documentElement.classList.contains('desktop-shell');
+  // 独立窗口没有原生面板：按网页形态分流——外链交系统默认浏览器（桌面壳里
+  // window.open 弹的是 WebView2 拽件窗口，不是用户的浏览器），本地文件预览开弹窗
+  const desktop = bpwDesktop();
   if (!desktop) {
-    if (body.url) { jxOpenPage(body.url); return; }
+    if (body.url) {
+      if (window.JX_POPOUT) { api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: body.url }) }).catch((e) => alert('打开失败：' + e.message)); return; }
+      jxOpenPage(body.url); return;
+    }
     if (body.path && body.session) {
       const vurl = '/api/browser/view?sid=' + encodeURIComponent(body.session) +
         '&path=' + encodeURIComponent(body.path);
@@ -3262,9 +3305,15 @@ function appendTurn(target, turn, key, view, isLast) {
   turn.items.forEach((it) => { if (it.seq != null) seqSet.add(it.seq); });
   if (!seqSet.size) return;
   const sid = (view.state.cur && view.state.cur.id) || '';
-  const cps = (view.state.checkpoints || []).filter((c) => seqSet.has(c.seq));
+  // 归属门：快照/交付除了 seq 还要认会话——seq 只是会话内编号，别的对话 seq 相同的
+  // 条目一旦混进视图状态（曾从「回首页不清派生数据、懒创建的新对话顶着旧对话的登记
+  // 渲染」这条路混进来，见 resetEmpty），只按 seq 筛就会画到本对话的回合上；而且画进
+  // 前缀缓存后尾部重建不再碰它，状态纠正了它还留着，直到切走切回整列重建（用户实报）。
+  // sessionId 缺失（老后端）照旧只按 seq。与 applyPending 的归属门同一纪律
+  const own = (x) => !x.sessionId || x.sessionId === sid;
+  const cps = (view.state.checkpoints || []).filter((c) => own(c) && seqSet.has(c.seq));
   if (cps.length) target.appendChild(fileChangesPanel(cps, [...seqSet], view));
-  const dvs = (view.state.deliveries || []).filter((d) => seqSet.has(d.seq));
+  const dvs = (view.state.deliveries || []).filter((d) => own(d) && seqSet.has(d.seq));
   if (dvs.length) target.appendChild(deliveryCard(dvs, sid, view));
 }
 

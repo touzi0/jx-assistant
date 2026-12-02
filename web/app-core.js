@@ -36,9 +36,39 @@ loadBrandUI();
 
 /* 桌面形态标记：桌面壳（runDesktop）导航的 URL 带 shell=desktop——右栏浏览器
  * 视图启用原生 WebView2 面板（矩形上报 + 工具栏），链接在右栏打开；网页模式
- * 一切照旧，链接新标签页打开。 */
-if (new URLSearchParams(location.search).get('shell') === 'desktop') {
+ * 一切照旧，链接新标签页打开。
+ * popout：独立窗口（右键菜单「在新窗口打开」/ 把会话拖出主窗口，桌面壳再开一扇
+ * WebView2 窗口导航到本页，见 popoutOpenSession）。同一套前端、同一会话，但原生
+ * 浏览器面板只挂在主窗口上——html.popout 让右栏浏览器视图按网页形态处理（app-right.js
+ * 的 bpwDesktop），其余桌面能力照旧。 */
+const shellQS = new URLSearchParams(location.search);
+if (shellQS.get('shell') === 'desktop') {
   document.documentElement.classList.add('desktop-shell');
+  if (shellQS.get('popout')) document.documentElement.classList.add('popout');
+}
+// 本窗口是否独立窗口、它承载的会话 id（非独立窗口为空串）
+window.JX_POPOUT = shellQS.has('popout');
+window.JX_POPOUT_SID = window.JX_POPOUT ? (shellQS.get('session') || '') : '';
+if (window.JX_POPOUT) {
+  const hint = document.getElementById('bpw-hint');
+  if (hint) hint.textContent = '浏览器面板在主窗口右栏打开；独立窗口不承载浏览器';
+}
+
+/* ---------- 独立窗口：把一个对话另开一扇窗口 ----------
+ * 桌面壳的后端再开一扇 WebView2 窗口导航到本页并带 session=<id>&popout=1（app.js
+ * 的启动恢复据此直接落到该会话），两扇窗口就是同一后端的两个客户端：各自接流、
+ * 排队/插话/审批靠事件总线广播、滚动位置各管各的，关掉哪扇都不影响另一扇。
+ * at 是拖出松手处的屏幕坐标（CSS px），窗口左上角落在那里；不传则屏幕居中。
+ * 网页/手机形态没有壳，不提供。 */
+function popoutSupported() {
+  return document.documentElement.classList.contains('desktop-shell');
+}
+async function popoutOpenSession(id, at) {
+  if (!popoutSupported() || !id) return;
+  const body = Object.assign({ session: id, dpr: window.devicePixelRatio || 1 }, at || {});
+  try {
+    await api('/api/shell/popout', { method: 'POST', body: JSON.stringify(body) });
+  } catch (e) { toast('没能打开独立窗口：' + e.message, 5000); }
 }
 
 /* ---------- JX：插件接口（插件兼容层注入的浏览器半边经此接入原生界面） ---------- */

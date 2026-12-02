@@ -556,7 +556,12 @@ rpRegister('subs', { // 右侧边栏：注册首个视图
  * 与 CSS px 同尺度，乘 devicePixelRatio 会把面板推出窗口——显示缩放 ≠100% 的
  * 机器上就是「永远白屏」的根源，见 handleBrowserPanelRect），窗口缩放/拖分
  * 割条/侧栏开合都触发重算。 */
-function bpwDesktop() { return document.documentElement.classList.contains('desktop-shell'); }
+/* 独立窗口（html.popout，app-core.js）不承载原生面板：面板只挂主窗口。独立窗口里
+   浏览器视图按网页形态处理（提示文字 + 工具栏），矩形/浮层一个字节都不上报。 */
+function bpwDesktop() {
+  const cl = document.documentElement.classList;
+  return cl.contains('desktop-shell') && !cl.contains('popout');
+}
 
 // 原生控件左缘让位：舞台矩形上报时左边内缩 6px，把 .rp-resize（跨右栏左缘
 // -5~+5px 的拖拽把手）完整留给 HTML——否则把手右半与悬停竖线被原生子窗口盖住，
@@ -660,7 +665,8 @@ function bpwReport(immediate, force) {
    （changed=false 只回版本号）；收起右栏/切走视图即停轮询，零流量零开销。
    仅同步、不操控：后退/前进/地址输入都是动家端浏览器，一律收起。 */
 function bpwMirrorEnv() {
-  if (bpwDesktop()) return false;
+  // 主窗口与独立窗口都是本机桌面壳，不存在「家端画面镜像」一说
+  if (document.documentElement.classList.contains('desktop-shell')) return false;
   if (window.JX_REMOTE) return true;
   const h = (location.hostname || '').toLowerCase();
   return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1' && h !== '[::1]';
@@ -874,7 +880,7 @@ $('bpw-url').addEventListener('keydown', (e) => {
 $('bpw-external').onclick = () => {
   const u = $('bpw-url').value.trim();
   if (!u) return;
-  if (bpwDesktop()) {
+  if (document.documentElement.classList.contains('desktop-shell')) { // 主窗口与独立窗口都走系统浏览器
     api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: u }) })
       .catch((e) => alert('打开失败：' + e.message));
   } else {

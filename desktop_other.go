@@ -20,6 +20,11 @@ func (a *App) setDisplayMode(software bool) error {
 	return fmt.Errorf("仅 Windows 桌面版支持渲染模式切换")
 }
 
+// 在新窗口打开（独立窗口）依赖 WebView2 桌面壳：非 Windows 平台恒不可用。
+func (a *App) openPopoutWindow(sid string, x, y int, dpr float64) error {
+	return fmt.Errorf("仅 Windows 桌面版支持在新窗口打开")
+}
+
 func guiLogRedirect() {}
 
 func attachParentConsole() {}

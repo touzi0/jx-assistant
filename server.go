@@ -139,6 +139,9 @@ type App struct {
 	shellEval   func(string)
 	shellWnd    uintptr
 	panelViewCh chan panelViewReport
+	// 桌面壳服务地址（http://127.0.0.1:端口）：独立窗口按它拼会话页地址
+	// （desktop_popout_windows.go），非桌面形态为空。
+	shellBaseURL string
 }
 
 func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
@@ -579,6 +582,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	// 右侧栏截图（panelshot_windows.go）：panel_screenshot 工具注入主界面的
 	// 探针 JS 把右栏矩形回传到这里
 	mux.HandleFunc("POST /api/shell/panel-view", a.handleShellPanelView)
+	// 在新窗口打开（桌面壳）：给会话再开一扇 WebView2 窗口（desktop_popout_windows.go）
+	mux.HandleFunc("POST /api/shell/popout", a.handleShellPopout)
 	// 待办与定时任务（组件 todo-scheduler 的宿主半边）：组件未启用时这些接口一律 404
 	a.apiRoute(mux, "GET /api/todos", a.handleTodoList, apiMeta{Summary: "待办/定时任务清单", Perm: permReadOnly})
 	a.apiRoute(mux, "POST /api/todos", a.handleTodoCreate, apiMeta{Summary: "新建待办/定时任务", Params: "title/description/schedule/executor 等", Perm: permWorkspace})
@@ -1046,6 +1051,32 @@ func (a *App) handleSetDisplayMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.setDisplayMode(p.Software); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleShellPopout 「在新窗口打开」/ 把会话拖出主窗口：给会话开独立窗口（已开
+// 则唤到前台）。x/y 是拖出松手处的屏幕坐标（CSS px，缺省居中），dpr 是前端的
+// devicePixelRatio——Go 侧换算成像素落位。
+func (a *App) handleShellPopout(w http.ResponseWriter, r *http.Request) {
+	var p struct {
+		Session string  `json:"session"`
+		X       int     `json:"x"`
+		Y       int     `json:"y"`
+		Dpr     float64 `json:"dpr"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	sid := strings.TrimSpace(p.Session)
+	if sid == "" {
+		writeErr(w, http.StatusBadRequest, "缺少会话 id")
+		return
+	}
+	if err := a.openPopoutWindow(sid, p.X, p.Y, p.Dpr); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
