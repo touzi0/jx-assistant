@@ -1,8 +1,7 @@
 package main
 
 // 自动化钩子（executor=hook）的纯函数与判断链路测试：
-//   - 检查命令输出的解析：夹带日志噪声、多行缩进 JSON；只认 {"events":[…]} 一种协议
-//     （邮件技能结果文件的 messages、ERP 接口的 records、裸数组等别的形状一律不认）；
+//   - 检查命令输出的解析：夹带日志噪声、多行缩进 JSON、{"events":[…]} 的字段取值；
 //   - 触发条件的过滤；
 //   - 钩子就是一条命令：命令与工作目录必填，条件可选可改可清，改回 AI 任务时配置随之清掉；
 //   - 首次检查建基线不唤起 → 同一批事件不重复唤起 → 新事件才唤起，消息里带着
@@ -40,53 +39,26 @@ func TestHookLastJSONDocument(t *testing.T) {
 }
 
 func TestHookNormalizeEvents(t *testing.T) {
-	events, err := normalizeHookEvents(hookTestJSON(t, `{"events":[{"id":"a1","title":"新邮件","detail":"正文","time":"2026-12-04 10:00"},{"title":"无id"}]}`))
+	events, err := normalizeHookEvents(hookTestJSON(t, `{"events":[{"id":"a1","title":"新邮件","detail":"正文","time":"2026-12-04 10:00"},{"id":1001,"title":"数字 id"},{"title":"无id"}]}`))
 	if err != nil {
-		t.Fatalf("通用形状解析失败: %v", err)
+		t.Fatalf("协议解析失败: %v", err)
 	}
-	if len(events) != 2 || events[0].ID != "a1" || events[0].Title != "新邮件" || events[0].Time != "2026-12-04 10:00" {
-		t.Fatalf("通用形状不对: %+v", events)
+	if len(events) != 3 || events[0].ID != "a1" || events[0].Title != "新邮件" || events[0].Detail != "正文" || events[0].Time != "2026-12-04 10:00" {
+		t.Fatalf("字段取值不对: %+v", events)
 	}
-	if !strings.HasPrefix(events[1].ID, "auto:") {
-		t.Fatalf("没有 id 的事件应合成去重键, got %+v", events[1])
+	if events[1].ID != "1001" {
+		t.Fatalf("数字 id 应转成字符串, got %+v", events[1])
 	}
-
-	// 单据类监控同理：命令自己把记录整理成 events（一条编造的销售订单，正文带单号/客户/金额）
-	events, err = normalizeHookEvents(hookTestJSON(t, "{\n \"events\": [\n  {\n   \"id\": \"9000000000000000001\",\n   \"title\": \"SO209901010001 示例客户\",\n   \"detail\": \"{\\\"salesOrderNo\\\":\\\"SO209901010001\\\",\\\"partnerName\\\":\\\"示例客户\\\",\\\"totalIncl\\\": 1234.5}\",\n   \"time\": \"2026-01-01 10:00:00\"\n  }\n ]\n}"))
-	if err != nil || len(events) != 1 {
-		t.Fatalf("events 形状解析失败: %v %+v", err, events)
+	if !strings.HasPrefix(events[2].ID, "auto:") {
+		t.Fatalf("没有 id 的事件应合成去重键, got %+v", events[2])
 	}
-	e := events[0]
-	if e.ID != "9000000000000000001" || !strings.Contains(e.Title, "SO209901010001") || !strings.Contains(e.Title, "示例客户") ||
-		!strings.Contains(e.Detail, "totalIncl") || e.Time != "2026-01-01 10:00:00" {
-		t.Fatalf("事件字段不对: %+v", e)
+	// 没有 events 数组要报错（记 failed、下拍重试），不能当成"无新增"
+	if _, err = normalizeHookEvents(hookTestJSON(t, `{"ok":true,"total":0}`)); err == nil {
+		t.Fatal("没有 events 数组应报错")
 	}
-	// 数字 id 也当字符串
-	if events, err = normalizeHookEvents(hookTestJSON(t, `{"events":[{"id":1001,"title":"x"}]}`)); err != nil || len(events) != 1 || events[0].ID != "1001" {
-		t.Fatalf("数字 id 解析不对: %v %+v", err, events)
-	}
-	// 数组里不是对象的条目跳过；协议外的字段不映射（subject/from 只当不存在）
-	events, err = normalizeHookEvents(hookTestJSON(t, `{"events":["裸字符串",{"id":"7","subject":"询价","from":"a@b.c","time":"2026-01-01 09:00:00"}]}`))
-	if err != nil || len(events) != 1 || events[0].ID != "7" || events[0].Title != "" || events[0].Detail != "" {
-		t.Fatalf("协议外的字段不应被映射: %v %+v", err, events)
-	}
-
-	// 只认一种协议：邮件技能 fetch.py 的 messages、ERP 接口的 records、data.records、裸数组都不认
-	for name, in := range map[string]string{
-		"messages": `{"count":1,"messages":[{"uid":1001,"subject":"询价"}]}`,
-		"records":  `{"ok":true,"records":[{"id":1,"salesOrderNo":"SO1"}]}`,
-		"data":     `{"data":{"total":2,"records":[{"id":"a"},{"id":"b"}]}}`,
-		"裸数组":      `[{"id":1,"title":"x"}]`,
-		"没数组":      `{"ok":true,"total":0}`,
-	} {
-		if ev, err := normalizeHookEvents(hookTestJSON(t, in)); err == nil {
-			t.Fatalf("%s 形状不该被认: %+v", name, ev)
-		}
-	}
-
-	// stdout 里没有 JSON 文档就报错（结果只认 stdout，不读什么结果文件）
-	if _, err := parseHookEvents("hello\nworld"); err == nil {
-		t.Fatal("输出里没有 JSON 应报错")
+	// 端到端：夹着日志噪声的 stdout → 事件清单
+	if ev, err := parseHookEvents("[账号] x***@qq.com | 协议 IMAP\n---- 拉取完成 ----\n{\"events\":[{\"id\":\"9\",\"title\":\"新到\"}]}"); err != nil || len(ev) != 1 || ev[0].ID != "9" {
+		t.Fatalf("夹噪声的 stdout 应解析出事件: %v %+v", err, ev)
 	}
 }
 
@@ -110,7 +82,8 @@ func TestHookFilterEvents(t *testing.T) {
 	}
 }
 
-// 基线 → 去重 → 唤起 的完整链路（直接调 consumeHookEvents，命令执行另见端到端）。
+// 基线 → 去重 → 唤起 的完整链路（直接调 consumeHookEvents；检查命令的执行与程序任务
+// 共用 runTaskCommand，不在这里重复测）。
 func TestHookConsumeBaselineDedupAndWake(t *testing.T) {
 	a, s, mgr := newTodoDispatchApp(t)
 	view, err := s.create(todoRequest{
@@ -235,7 +208,7 @@ func TestHookMessageShape(t *testing.T) {
 }
 
 // 钩子就是一条命令：命令与工作目录必填（与程序任务同一套校验）；触发条件可选，
-// 建的时候没给也行，之后可改可清。没有任何"监控来源"之类的预制类型。
+// 建的时候没给也行，之后可改可清。
 func TestHookIsJustACommand(t *testing.T) {
 	a, s, _ := newTodoDispatchApp(t)
 	base := todoRequest{

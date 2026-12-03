@@ -20,9 +20,8 @@ package main
 //     **有新增才唤起 AI**——走与 AI 任务完全相同的两条投递（长期助理 / 新工作
 //     任务），把事件清单连同任务描述发给它；没新增就什么都不做，不占模型。
 //     钩子只有这一种形态，没有"监控邮件 / 监控 ERP"之类的预制类型——用户要监控
-//     什么，把整套流程（含脚本路径、参数）写进自己的命令里；页面上的两条示例只是
-//     可编辑的命令文本，不是系统按类型生成的。首次检查只建立基线（记住现有记录），
-//     不唤起。
+//     什么，把整套流程（含脚本路径、参数）写进自己的命令里。首次检查只建立基线
+//     （记住现有记录），不唤起。
 //
 // 防重复触发：每一拍先算「刚到的槽点」，触发前立刻把 lastRunAt 落盘为该槽点，
 // 同一任务在途时不再触发；时间未到的槽点一律不跑。钩子另有事件级去重
@@ -863,7 +862,7 @@ type todoRequest struct {
 	Permission  string      `json:"permission"`
 	Enabled     *bool       `json:"enabled"`
 	Done        *bool       `json:"done"`           // 标记完成 / 重新打开（仅 update：完成是终态归档，调度随之停）
-	Hook        *HookConfig `json:"hook,omitempty"` // 仅 hook 类：source/params/condition（状态字段由调度器维护）
+	Hook        *HookConfig `json:"hook,omitempty"` // 仅 hook 类：触发条件（基线/seen 等状态字段由调度器维护）
 }
 
 // normalize 把请求体收敛成一份规范化配置；只填给出的字段（create 用全量）。
