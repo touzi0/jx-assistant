@@ -13,9 +13,20 @@ package main
 //   - command（程序任务）：到点用系统 shell 在指定工作目录直接运行命令（不经过
 //     模型）。默认进 OS 级沙箱（修改工作区），任务上可显式改成完全访问；
 //     退出码与输出节选进执行记录。
+//   - hook（自动化钩子）：到点先跑一条**检查命令**（与程序任务同一套执行体：shell、
+//     工作目录、沙箱、超时），命令把发现的记录以 JSON 打到 stdout
+//     （{"events":[{id,title,detail,time}]}，也认邮件技能 fetch.py 结果文件的 messages
+//     与 ERP 技能 query 的 records 形状），调度器按关键词过滤、按事件 id 去重，
+//     **有新增才唤起 AI**——走与 AI 任务完全相同的两条投递（长期助理 / 新工作
+//     任务），把事件清单连同任务描述发给它；没新增就什么都不做，不占模型。
+//     钩子只有这一种形态，没有"监控邮件 / 监控 ERP"之类的预制类型——用户要监控
+//     什么，把整套流程（含脚本路径、参数）写进自己的命令里；页面上的两条示例只是
+//     可编辑的命令文本，不是系统按类型生成的。首次检查只建立基线（记住现有记录），
+//     不唤起。
 //
 // 防重复触发：每一拍先算「刚到的槽点」，触发前立刻把 lastRunAt 落盘为该槽点，
-// 同一任务在途时不再触发；时间未到的槽点一律不跑。
+// 同一任务在途时不再触发；时间未到的槽点一律不跑。钩子另有事件级去重
+// （hook.seen，随任务落盘，重启不重复）。
 // 程序没开着时错过的执行不自动补跑：detectMissed 找出最近一个错过的槽点，
 // 由页面提示用户「补跑 / 忽略」。
 //
@@ -31,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,10 +55,13 @@ const (
 	todoDueFreshMs    = 10 * 60_000      // 槽点的新鲜窗口：远大于一拍，服务开着不会漏拍
 	todoIntervalGrace = 60_000           // 间隔类的追赶宽限
 	todoMaxRecords    = 200              // 执行记录上限（超出裁掉最旧的）
-	todoCmdTimeout    = 10 * time.Minute // 程序任务单次超时
+	todoCmdTimeout    = 10 * time.Minute // 程序任务单次超时（钩子的检查程序同）
 	todoDataKey       = "todo_tasks"     // meta 表里的数据键
 	todoDataVersion   = 1                // 数据版本
 	todoComponentID   = "todo-scheduler" // 承载本功能的组件 id
+	hookSeenKeep      = 500              // 钩子记住的事件 id 上限（取最近的）
+	hookMaxInMessage  = 20               // 一次唤起最多带多少条事件（其余只报数量）
+	hookDetailMax     = 1500             // 每条事件进消息的正文上限（字符）
 )
 
 // 执行方式的种类。
@@ -63,6 +78,7 @@ const (
 const (
 	execAssistant = "assistant"
 	execCommand   = "command"
+	execHook      = "hook"
 )
 
 // AI 任务（executor=assistant）的执行目标：到点把任务描述发给谁。
@@ -114,6 +130,25 @@ type TaskItem struct {
 	LastStatus    string `json:"lastStatus,omitempty"` // running | ok | failed
 	LastError     string `json:"lastError,omitempty"`
 	LastSessionID string `json:"lastSessionId,omitempty"`
+	// 仅 hook 类：监控配置与去重状态（命令/目录/档位仍用上面程序任务那几项）。
+	Hook *HookConfig `json:"hook,omitempty"`
+}
+
+// HookConfig 是自动化钩子的配置与运行状态。Condition 是用户配的触发条件；
+// Baseline/Seen 是调度器维护的去重状态，随任务落盘。命令、工作目录、档位用
+// TaskItem 上程序任务那几项——钩子就是一条命令，没有别的形态。
+type HookConfig struct {
+	Condition string   `json:"condition,omitempty"` // 触发条件：事件包含任一关键词才唤起；空=有新增就唤起
+	Baseline  bool     `json:"baseline"`            // 首次检查已建立基线（现有记录全部记入 seen、不唤起）
+	Seen      []string `json:"seen,omitempty"`      // 已处理过的事件 id（有界，取最近的）
+}
+
+// HookEvent 是检查程序报告的一条事件（归一化后）：ID 是去重键。
+type HookEvent struct {
+	ID     string `json:"id"`
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Time   string `json:"time,omitempty"`
 }
 
 // TaskView 是任务本体加调度器算出的下次执行时间（展示用派生值）。
@@ -503,6 +538,9 @@ func describeExecutor(t *TaskItem) string {
 	if t.Executor == execCommand {
 		return "程序任务（$ " + strings.TrimSpace(t.Command) + "｜工作目录 " + t.Dir + "）"
 	}
+	if t.Executor == execHook {
+		return "自动化钩子（定时跑检查命令 $ " + strings.TrimSpace(t.Command) + "，有新增才唤起 AI）"
+	}
 	if t.Target == targetTask {
 		return "AI 任务（到点新建工作任务会话执行）"
 	}
@@ -813,26 +851,30 @@ func (s *todoScheduler) find(id string) (*TaskItem, bool) {
 
 // todoRequest 是新建/修改的请求体（HTTP 与模型工具共用）。
 type todoRequest struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	Executor    string    `json:"executor"`
-	Target      string    `json:"target"`
-	Schedule    *Schedule `json:"schedule"`
-	Dir         string    `json:"dir"`
-	Command     string    `json:"command"`
-	Shell       string    `json:"shell"`
-	Permission  string    `json:"permission"`
-	Enabled     *bool     `json:"enabled"`
-	Done        *bool     `json:"done"` // 标记完成 / 重新打开（仅 update：完成是终态归档，调度随之停）
+	ID          string      `json:"id"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	Executor    string      `json:"executor"`
+	Target      string      `json:"target"`
+	Schedule    *Schedule   `json:"schedule"`
+	Dir         string      `json:"dir"`
+	Command     string      `json:"command"`
+	Shell       string      `json:"shell"`
+	Permission  string      `json:"permission"`
+	Enabled     *bool       `json:"enabled"`
+	Done        *bool       `json:"done"` // 标记完成 / 重新打开（仅 update：完成是终态归档，调度随之停）
+	Hook        *HookConfig `json:"hook,omitempty"` // 仅 hook 类：source/params/condition（状态字段由调度器维护）
 }
 
 // normalize 把请求体收敛成一份规范化配置；只填给出的字段（create 用全量）。
-// 返回的 target 是 AI 任务的执行目标（manager/task）；程序任务一律空。
+// 返回的 target 是 AI 任务与钩子的执行目标（manager/task）；程序任务一律空。
 func (r todoRequest) normalize() (executor, dir, command, shell, perm, target string, err error) {
 	executor = execAssistant
-	if r.Executor == execCommand {
+	switch r.Executor {
+	case execCommand:
 		executor = execCommand
+	case execHook:
+		executor = execHook
 	}
 	shell = strings.ToLower(strings.TrimSpace(r.Shell))
 	if shell != "cmd" {
@@ -842,25 +884,33 @@ func (r todoRequest) normalize() (executor, dir, command, shell, perm, target st
 	if perm != permFull {
 		perm = permWorkspace
 	}
-	if executor == execCommand {
+	if executor != execCommand {
+		// AI 任务与钩子的执行目标：空与未知值一律回落长期助理（历史数据没有该
+		// 字段，读出来就是空——全部按既有行为走，不需要数据迁移）。
+		target = strings.ToLower(strings.TrimSpace(r.Target))
+		if target != targetTask {
+			target = targetManager
+		}
+	}
+	// 程序任务与钩子走同一套命令校验（命令、工作目录必须自洽）——钩子就是一条命令。
+	if executor == execCommand || executor == execHook {
 		command = strings.TrimSpace(r.Command)
 		if command == "" {
+			if executor == execHook {
+				return "", "", "", "", "", "", fmt.Errorf("自动化钩子需要填写要定时运行的检查命令")
+			}
 			return "", "", "", "", "", "", fmt.Errorf("程序任务需要填写要运行的命令")
 		}
 		dir = strings.TrimSpace(r.Dir)
 		if dir == "" {
+			if executor == execHook {
+				return "", "", "", "", "", "", fmt.Errorf("自动化钩子必须先选择工作目录（命令在那里运行）")
+			}
 			return "", "", "", "", "", "", fmt.Errorf("程序任务必须先选择工作目录（命令在那里运行）")
 		}
 		if info, serr := os.Stat(dir); serr != nil || !info.IsDir() {
 			return "", "", "", "", "", "", fmt.Errorf("工作目录不存在或不是目录: %s", dir)
 		}
-		return executor, dir, command, shell, perm, "", nil
-	}
-	// AI 任务的执行目标：空与未知值一律回落长期助理（历史数据没有该字段，
-	// 读出来就是空——全部按既有行为走，不需要数据迁移）。
-	target = strings.ToLower(strings.TrimSpace(r.Target))
-	if target != targetTask {
-		target = targetManager
 	}
 	return executor, dir, command, shell, perm, target, nil
 }
@@ -888,14 +938,19 @@ func (s *todoScheduler) create(r todoRequest) (*TaskView, error) {
 	ts := time.Now().UnixMilli()
 	t := &TaskItem{
 		ID: "task-" + newID()[:8], Title: title, Description: description,
-		Enabled:  r.Enabled == nil || *r.Enabled,
+		Enabled: r.Enabled == nil || *r.Enabled,
 		Executor: executor, Schedule: *r.Schedule,
-		Dir: dir, Command: command, Shell: shell, Permission: perm,
+		Dir: dir, Command: command, Shell: shell, Permission: perm, Target: target,
 		CreatedAt: ts, UpdatedAt: ts,
 	}
 	if executor == execAssistant {
 		t.Dir, t.Command, t.Shell, t.Permission = "", "", "", ""
-		t.Target = target
+	}
+	if executor == execHook {
+		t.Hook = &HookConfig{}
+		if r.Hook != nil {
+			t.Hook.Condition = strings.TrimSpace(r.Hook.Condition)
+		}
 	}
 	s.mu.Lock()
 	s.data.Tasks = append(s.data.Tasks, t)
@@ -947,8 +1002,17 @@ func (s *todoScheduler) update(r todoRequest) (*TaskView, error) {
 		next.Schedule = *r.Schedule
 		resetBase = true
 	}
-	// 类型/命令/目录/档位/目标：任一项给出就按整套重新规范化（几类字段必须自洽）。
-	if r.Executor != "" || r.Command != "" || r.Dir != "" || r.Permission != "" || r.Shell != "" || r.Target != "" {
+	// 类型/命令/目录/档位/目标/钩子条件：任一项给出就按整套重新规范化（几类字段必须自洽）。
+	if r.Executor != "" || r.Command != "" || r.Dir != "" || r.Permission != "" || r.Shell != "" || r.Target != "" || r.Hook != nil {
+		// 钩子条件：请求给了 hook 就按它（在副本上改，失败不污染内存里的任务）。
+		hook := next.Hook
+		if r.Hook != nil {
+			hook = cloneHook(hook)
+			if hook == nil {
+				hook = &HookConfig{}
+			}
+			hook.Condition = strings.TrimSpace(r.Hook.Condition)
+		}
 		merged := todoRequest{
 			Executor:   firstNonEmpty(r.Executor, next.Executor),
 			Command:    firstNonEmpty(r.Command, next.Command),
@@ -962,14 +1026,16 @@ func (s *todoScheduler) update(r todoRequest) (*TaskView, error) {
 			return nil, err
 		}
 		if executor != next.Executor {
-			resetBase = true // 两种执行的「上次跑没跑过」语义不同
+			resetBase = true // 几种执行的「上次跑没跑过」语义不同
 		}
 		next.Executor, next.Dir, next.Command, next.Shell, next.Permission = executor, dir, command, shell, perm
 		if executor == execAssistant {
 			next.Dir, next.Command, next.Shell, next.Permission = "", "", "", ""
-			next.Target = target
+			next.Target, next.Hook = target, nil
+		} else if executor == execHook {
+			next.Target, next.Hook = target, hook
 		} else {
-			next.Target = "" // 程序任务没有执行目标一说
+			next.Target, next.Hook = "", nil // 程序任务没有执行目标，也不带钩子
 		}
 	}
 	if resetBase {
@@ -1086,10 +1152,12 @@ func (s *todoScheduler) dispatch(task *TaskItem, trigger string, slot int64) (st
 	switch {
 	case task.Executor == execCommand:
 		err = s.runCommand(task, record)
+	case task.Executor == execHook:
+		sessionID, err = s.runHook(task, record)
 	case task.Target == targetTask:
-		sessionID, err = s.handToTaskSession(task, record)
+		sessionID, err = s.handToTaskSession(task, record, dispatchText(task, record), task.Title)
 	default:
-		sessionID, err = s.handToAssistant(task, record)
+		sessionID, err = s.handToAssistant(task, record, dispatchText(task, record))
 	}
 
 	s.mu.Lock()
@@ -1137,14 +1205,19 @@ func (s *todoScheduler) patchRecord(id string, patch map[string]any) {
 	}
 }
 
-// handToAssistant 是 AI 任务的执行体：把描述作为一条用户消息投给数字助理主对话。
+// dispatchText 是 AI 任务到点转交的正文（长期助理与新工作任务共用）。
+func dispatchText(task *TaskItem, record *RunRecord) string {
+	return fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description)
+}
+
+// handToAssistant 是 AI 任务的执行体：把 text 作为一条用户消息投给数字助理主对话
+// （到点转交是 dispatchText，钩子触发是事件清单 hookMessage）。
 // 派发/汇报是数字助理的职责，这里落「已转交」即完成。
-func (s *todoScheduler) handToAssistant(task *TaskItem, record *RunRecord) (string, error) {
+func (s *todoScheduler) handToAssistant(task *TaskItem, record *RunRecord, text string) (string, error) {
 	sess, err := s.app.assistantSession()
 	if err != nil {
 		return "", err
 	}
-	text := fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description)
 	// 待办转交与数字助理派发同一性质：AI 发出的用户消息（kind=aiuser）——
 	// 走与用户发消息同一套投递（deliverToSession）：主对话空闲就落库并起一轮，
 	// 正忙就插话注入它正在执行的那一轮（下一次调用模型就能看到——AI 发话
@@ -1176,8 +1249,9 @@ func (s *todoScheduler) handToAssistant(task *TaskItem, record *RunRecord) (stri
 }
 
 // handToTaskSession 是 AI 任务「新的工作任务」目标的执行体：建一个独立的工作
-// 任务会话，把描述作为首条任务消息交给它直接执行——不经长期助理转手，也不
-// 打扰它。建会话必须走 createSession 单源（sessioncreate.go，与 dispatch_task
+// 任务会话，把 text 作为首条任务消息交给它直接执行——不经长期助理转手，也不
+// 打扰它。会话标题缺省取任务标题，钩子触发时带上首条事件（多次触发各有其名）。
+// 建会话必须走 createSession 单源（sessioncreate.go，与 dispatch_task
 // 同一入口收敛，不另写建会话逻辑）：字段构造、权限默认、.jxai/tmp 预建与人工
 // /派发建会话同一处。派生标记 dispatched_by 记待办调度器（todoComponentID，
 // 系统/定时派生）：它不是会话 id，回报链解析（dispatchOwner）按它找派发方时
@@ -1185,8 +1259,8 @@ func (s *todoScheduler) handToAssistant(task *TaskItem, record *RunRecord) (stri
 // 体与收尾广播用现有任务回报链同一套 runSubAgent（sub_end / session_updated /
 // done、侧栏未读绿点照发），结果在工作任务会话与待办执行记录（sessionId 指向
 // 新会话，页面「查看会话」直达）里看。
-func (s *todoScheduler) handToTaskSession(task *TaskItem, record *RunRecord) (string, error) {
-	title := strings.TrimSpace(task.Title)
+func (s *todoScheduler) handToTaskSession(task *TaskItem, record *RunRecord, text, title string) (string, error) {
+	title = strings.TrimSpace(title)
 	if title == "" {
 		title = truncateRunes(task.Description, 20)
 	}
@@ -1200,7 +1274,6 @@ func (s *todoScheduler) handToTaskSession(task *TaskItem, record *RunRecord) (st
 	if err != nil {
 		return "", fmt.Errorf("创建工作任务会话失败: %w", err)
 	}
-	text := fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description)
 	// 投递走统一收口 deliverToSession（与用户发消息/长期助理派发同路）：AI 发出的
 	// 用户消息（kind=aiuser），空闲即落库并占住执行权，忙则插话（AI 发话一律
 	// 插话）。新建会话必然空闲（Started 恒真），防御分支照抄不省略。
@@ -1235,37 +1308,363 @@ func (a *App) assistantSession() (*SessionMeta, error) {
 	return m, nil
 }
 
-// runCommand 是程序任务的执行体：在指定工作目录直接运行命令（不经过模型）。
-// 默认进 OS 级沙箱（修改工作区，写边界就是这个目录）；任务上显式选了
-// 「完全访问」才不受限。退出码与输出节选进执行记录。
-func (s *todoScheduler) runCommand(task *TaskItem, record *RunRecord) error {
+// runTaskCommand 在任务的工作目录运行它的命令并返回输出（程序任务与钩子的
+// 检查程序共用）：默认进 OS 级沙箱（修改工作区，写边界就是这个目录），任务上
+// 显式选了「完全访问」才不受限。
+func (s *todoScheduler) runTaskCommand(task *TaskItem) (string, error) {
 	dir := task.Dir
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return fmt.Errorf("工作目录不存在或不是目录：%s（编辑任务换一个）", dir)
+		return "", fmt.Errorf("工作目录不存在或不是目录：%s（编辑任务换一个）", dir)
 	}
 	if !s.app.Cfg.AllowShell {
-		return fmt.Errorf("shell 执行已在配置中禁用（allowShell=false），程序任务无法运行")
+		return "", fmt.Errorf("shell 执行已在配置中禁用（allowShell=false），程序任务无法运行")
 	}
 	run := sandboxRun{
 		Dir: dir, Command: task.Command, Shell: task.Shell,
 		Timeout: todoCmdTimeout, Policy: permWorkspace, Workspace: dir,
 	}
 	ctx := context.Background()
-	var out string
-	var err error
 	if task.Permission == permFull {
-		out, err = runUnconfinedLocal(ctx, run)
-	} else {
-		out, err = spawnConfinedLocal(ctx, run)
+		return runUnconfinedLocal(ctx, run)
 	}
+	return spawnConfinedLocal(ctx, run)
+}
+
+// runCommand 是程序任务的执行体：退出码与输出节选进执行记录。
+func (s *todoScheduler) runCommand(task *TaskItem, record *RunRecord) error {
+	out, err := s.runTaskCommand(task)
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("$ %s\n[工作目录] %s\n[权限] %s\n%s", task.Command, dir, permModeLabel(task.Permission), truncateRunes(out, 800))
+	body := fmt.Sprintf("$ %s\n[工作目录] %s\n[权限] %s\n%s", task.Command, task.Dir, permModeLabel(task.Permission), truncateRunes(out, 800))
 	s.mu.Lock()
 	s.patchRecord(record.ID, map[string]any{"status": "ok", "summary": body})
 	s.mu.Unlock()
 	return nil
+}
+
+// ---------- 自动化钩子 ----------
+
+// cloneHook 复制一份钩子配置（改之前在副本上改，失败不污染内存里的任务）。
+func cloneHook(h *HookConfig) *HookConfig {
+	if h == nil {
+		return nil
+	}
+	c := *h
+	return &c
+}
+
+// runHook 是钩子的执行体：跑检查命令 → 解析事件 → 条件过滤 → 去重 → 有新增
+// 才唤起 AI。返回唤起的会话 id（无新增时为空）。
+func (s *todoScheduler) runHook(task *TaskItem, record *RunRecord) (string, error) {
+	if task.Hook == nil {
+		return "", fmt.Errorf("这条任务缺少钩子配置（编辑后重新保存一次）")
+	}
+	out, err := s.runTaskCommand(task)
+	if err != nil {
+		return "", err
+	}
+	events, err := parseHookEvents(out)
+	if err != nil {
+		return "", err
+	}
+	all := len(events)
+	return s.consumeHookEvents(task, record, filterHookEvents(events, task.Hook.Condition), all)
+}
+
+// consumeHookEvents 是钩子的判断与动作：基线 → 去重 → 唤起 → 记账。
+// total 是过滤前的事件数（写进摘要让人知道程序确实跑到了数据）。
+func (s *todoScheduler) consumeHookEvents(task *TaskItem, record *RunRecord, events []HookEvent, total int) (string, error) {
+	s.mu.Lock()
+	live, ok := s.find(task.ID)
+	var h HookConfig
+	if ok && live.Hook != nil {
+		h = *live.Hook
+	}
+	s.mu.Unlock()
+	seen := map[string]bool{}
+	for _, id := range h.Seen {
+		seen[id] = true
+	}
+	ids := func(list []HookEvent) []string {
+		out := make([]string, 0, len(list))
+		for _, e := range list {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	remember := func(list []HookEvent, baseline bool) {
+		s.mu.Lock()
+		if t, ok := s.find(task.ID); ok && t.Hook != nil {
+			t.Hook.Seen = append(t.Hook.Seen, ids(list)...)
+			if len(t.Hook.Seen) > hookSeenKeep {
+				t.Hook.Seen = t.Hook.Seen[len(t.Hook.Seen)-hookSeenKeep:]
+			}
+			if baseline {
+				t.Hook.Baseline = true
+			}
+			s.save()
+		}
+		s.mu.Unlock()
+	}
+	finish := func(summary string) {
+		s.mu.Lock()
+		s.patchRecord(record.ID, map[string]any{"status": "ok", "summary": summary})
+		s.mu.Unlock()
+	}
+
+	// 首次检查只建立基线：现有记录全部记入 seen、不唤起——否则刚配好就被几十封
+	// 旧邮件/几十张旧单据轰炸。想马上建基线可点「立即执行」。
+	if !h.Baseline {
+		remember(events, true)
+		finish(fmt.Sprintf("首次检查：已记住 %d 条现有记录作为基线，之后只有新增才会唤起 AI。", len(events)))
+		return "", nil
+	}
+	fresh := []HookEvent{}
+	for _, e := range events {
+		if !seen[e.ID] {
+			fresh = append(fresh, e)
+		}
+	}
+	if len(fresh) == 0 {
+		finish(fmt.Sprintf("检查完成：无新增（本次 %d 条，均已处理过或不满足触发条件）。", total))
+		return "", nil
+	}
+	text := hookMessage(task, fresh)
+	var sessionID string
+	var err error
+	if task.Target == targetTask {
+		title := task.Title
+		if fresh[0].Title != "" {
+			title = task.Title + "｜" + truncateRunes(fresh[0].Title, 30)
+		}
+		sessionID, err = s.handToTaskSession(task, record, text, title)
+	} else {
+		sessionID, err = s.handToAssistant(task, record, text)
+	}
+	if err != nil {
+		// 唤起失败：事件不记入 seen，下个周期重试；标题附在错误里，即便来源侧
+		// 已推进自己的状态（邮件）也不至于丢了不知道。
+		return "", fmt.Errorf("发现 %d 条新事件但唤起 AI 失败: %v（%s）", len(fresh), err, joinEventTitles(fresh))
+	}
+	remember(fresh, false)
+	where := "长期助理"
+	if task.Target == targetTask {
+		where = "新的工作任务"
+	}
+	finish(fmt.Sprintf("发现 %d 条新事件 → 已唤起%s：%s", len(fresh), where, joinEventTitles(fresh)))
+	return sessionID, nil
+}
+
+// joinEventTitles 是事件标题的一行摘要（最多几条，其余报数量）。
+func joinEventTitles(events []HookEvent) string {
+	parts := []string{}
+	for i, e := range events {
+		if i >= 3 {
+			parts = append(parts, fmt.Sprintf("…另 %d 条", len(events)-i))
+			break
+		}
+		parts = append(parts, truncateRunes(e.Title, 40))
+	}
+	return strings.Join(parts, "；")
+}
+
+// hookMessage 是唤起 AI 的正文：钩子名 + 要做的事 + 事件清单。
+func hookMessage(task *TaskItem, events []HookEvent) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "【自动化钩子触发】\n钩子：%s（%s）\n任务：%s\n\n本次发现 %d 条新事件（已按 id 去重，不会重复送达）：\n",
+		task.Title, describeSchedule(task.Schedule), task.Description, len(events))
+	for i, e := range events {
+		if i >= hookMaxInMessage {
+			fmt.Fprintf(&b, "\n…另有 %d 条未列出。", len(events)-hookMaxInMessage)
+			break
+		}
+		fmt.Fprintf(&b, "\n%d. ", i+1)
+		if e.Time != "" {
+			fmt.Fprintf(&b, "[%s] ", e.Time)
+		}
+		b.WriteString(e.Title)
+		if e.Detail != "" {
+			b.WriteString("\n   " + strings.ReplaceAll(truncateRunes(e.Detail, hookDetailMax), "\n", "\n   "))
+		}
+	}
+	return b.String()
+}
+
+// filterHookEvents 按触发条件过滤：事件标题+正文包含任一关键词（不区分大小写）
+// 才算；条件为空全部通过。分隔符认中英文逗号、分号与斜杠。
+func filterHookEvents(events []HookEvent, condition string) []HookEvent {
+	kws := []string{}
+	for _, k := range strings.Split(strings.NewReplacer("，", ",", "；", ",", ";", ",", "/", ",").Replace(condition), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			kws = append(kws, strings.ToLower(k))
+		}
+	}
+	if len(kws) == 0 {
+		return events
+	}
+	out := []HookEvent{}
+	for _, e := range events {
+		hay := strings.ToLower(e.Title + "\n" + e.Detail)
+		for _, k := range kws {
+			if strings.Contains(hay, k) {
+				out = append(out, e)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// parseHookEvents 读检查命令的 stdout：允许夹进度噪声（取最后一个能解析的
+// JSON 文档）。
+func parseHookEvents(stdout string) ([]HookEvent, error) {
+	doc, ok := lastJSONDocument(stdout)
+	if !ok {
+		return nil, fmt.Errorf("检查命令的输出里没有 JSON 文档（%s）", truncateRunes(strings.TrimSpace(stdout), 200))
+	}
+	return normalizeHookEvents(doc)
+}
+
+// lastJSONDocument 从可能夹带日志噪声的输出里取最后一个 JSON 文档：先试整体，
+// 再从后往前找行首的 { 或 [ 作起点、用 Decoder 解析（忽略其后尾随文本）。
+func lastJSONDocument(s string) (any, bool) {
+	if strings.TrimSpace(s) == "" {
+		return nil, false
+	}
+	if v, err := decodeJSON(s); err == nil {
+		return v, true
+	}
+	offsets := []int{}
+	for i := 0; i < len(s); i++ {
+		if (s[i] == '{' || s[i] == '[') && (i == 0 || s[i-1] == '\n') {
+			offsets = append(offsets, i)
+		}
+	}
+	for i := len(offsets) - 1; i >= 0; i-- {
+		if v, err := decodeJSON(s[offsets[i]:]); err == nil {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func decodeJSON(s string) (any, error) {
+	var v any
+	err := json.NewDecoder(strings.NewReader(s)).Decode(&v)
+	return v, err
+}
+
+// normalizeHookEvents 把几种常见输出形状收敛成事件清单：通用 {"events":[…]}；
+// 邮件技能 fetch.py 的结果文件 {"messages":[{uid,from,subject,body_text,…}]}；
+// ERP 技能 query / 列表接口的 {"records":[…]}（或 data.records / data.list）；
+// 以及裸数组。每条事件要有去重键 id（id/uid/uidl），没有就按 标题|时间 合成；
+// 标题缺省从 *No 单号 + 名称拼，正文缺省用整条记录 JSON（AI 看得到金额等字段）。
+func normalizeHookEvents(doc any) ([]HookEvent, error) {
+	var items []any
+	switch v := doc.(type) {
+	case []any:
+		items = v
+	case map[string]any:
+		switch {
+		case pickArray(v, "events") != nil:
+			items = pickArray(v, "events")
+		case pickArray(v, "messages") != nil:
+			items = pickArray(v, "messages")
+		case pickArray(v, "records", "list") != nil:
+			items = pickArray(v, "records", "list")
+		default:
+			switch data := v["data"].(type) {
+			case []any:
+				items = data
+			case map[string]any:
+				items = pickArray(data, "records", "list")
+			}
+		}
+	}
+	if items == nil {
+		return nil, fmt.Errorf("JSON 里没有 events / messages / records 数组")
+	}
+	out := []HookEvent{}
+	for _, it := range items {
+		if e, ok := hookEventFrom(it); ok {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// pickArray 取对象里第一个非空数组的值（按给定键顺序）。
+func pickArray(m map[string]any, keys ...string) []any {
+	for _, k := range keys {
+		if arr, ok := m[k].([]any); ok {
+			return arr
+		}
+	}
+	return nil
+}
+
+// hookEventFrom 把一条记录归一化成事件；拼不出去重键的丢弃（无法去重的事件
+// 不该触发）。
+func hookEventFrom(it any) (HookEvent, bool) {
+	m, ok := it.(map[string]any)
+	if !ok {
+		if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+			return HookEvent{ID: "auto:" + s, Title: s}, true
+		}
+		return HookEvent{}, false
+	}
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			switch v := m[k].(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			case float64:
+				return strconv.FormatFloat(v, 'f', -1, 64)
+			}
+		}
+		return ""
+	}
+	e := HookEvent{
+		ID:    str("id", "uid", "uidl", "event_id"),
+		Title: str("title", "subject", "name"),
+		Time:  str("time", "date", "createTime", "created_at", "createdAt"),
+	}
+	e.Detail = str("detail", "body_text", "body", "summary", "text")
+	if from := str("from", "sender"); from != "" {
+		// 邮件类：正文前面补发件人（AI 第一眼要知道是谁来的）
+		e.Detail = "发件人：" + from + "\n" + e.Detail
+	}
+	if e.Title == "" {
+		// 单据类记录：单号（任意 *No 字段，按键名排序保证稳定）+ 合作方/物料名
+		no, name := "", ""
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if strings.HasSuffix(k, "No") && no == "" {
+				no = str(k)
+			}
+		}
+		name = str("partnerName", "name", "materialName", "handler", "customerName", "supplierName")
+		e.Title = strings.TrimSpace(no + " " + name)
+	}
+	if e.Detail == "" {
+		if b, err := json.Marshal(m); err == nil {
+			e.Detail = string(b)
+		}
+	}
+	if e.ID == "" {
+		if e.Title == "" && e.Time == "" {
+			return HookEvent{}, false
+		}
+		e.ID = "auto:" + e.Title + "|" + e.Time
+	}
+	return e, true
 }
 
 // listWorkspaces 列出可选的工作目录（程序任务选工作目录用）：默认工作区 +

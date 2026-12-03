@@ -1924,8 +1924,22 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   - 新增组件能力的三步：①manifest `capabilities` 加一条声明 → ②宿主 `init()`
     登记实现 → ③确认「组件能力」块出现。**不改 `toolsFor`、不改任何工具定义**。
     格式与扩展方式详见《组件/README.md》。
-- **现成组件：`todo-scheduler`（待办与定时任务——侧栏入口 + 持久清单 + 定时调度，
-  宿主半边在 `todo.go`，关掉后入口、`/api/todos` 接口与调度一起停）、
+- **现成组件：`todo-scheduler`（待办·定时·自动化——侧栏入口 + 持久清单 + 定时调度 + 自动化钩子，
+  宿主半边在 `todo.go`，关掉后入口、`/api/todos` 接口与调度一起停）。**自动化钩子**（2026-12-04，
+  executor=hook）＝"定时跑一段程序，程序按结果唤起 AI"的极简落地：钩子是第三种任务类型，
+  执行方式原样复用（默认每隔 10 分钟），到点先跑一条**检查命令**（与程序任务同一套执行体：
+  shell/工作目录/沙箱/超时），命令把记录以 JSON 打到 stdout（通用 `{"events":[{id,title,detail,time}]}`；
+  也认邮件技能 fetch.py 结果文件的 `messages` 形状与 ERP 技能 query 输出的 `records` 形状，所以
+  示例写法是 `fetch.py --out x.json; Get-Content x.json -Raw`）→ 调度器按关键词条件过滤、按事件 id
+  与 `hook.seen` 去重（有界 500，随任务落盘）→ **有新增才唤起 AI**：走 AI 任务同一套投递
+  （长期助理 / 新工作任务），消息＝【自动化钩子触发】+ 任务描述 + 事件清单（≤20 条、每条正文
+  ≤1500 字）；没新增什么都不做，不占模型。**首次检查只建基线**（记住现有记录、不唤起，免得
+  刚配好被旧邮件轰炸）。**钩子只有"跑一条命令"这一种形态，代码里没有任何预置**：没有
+  "监控邮件 / 监控 ERP"之类的预制来源、不按类型生成命令、不校验技能依赖——用户要监控什么，
+  把整套流程（脚本路径、参数）写进自己的命令里；"监控邮箱新邮件""监控 ERP 新销售订单"两条
+  只是老板环境里的普通用户数据（走 `POST /api/todos` 建的），不是产品特性。检查失败（非零退出/
+  输出非 JSON）记 failed、`seen` 不动下拍重试；唤起失败同样不记 seen。扩展路线：推送（IMAP IDLE /
+  Webhook）＝加一个外部投递事件的入口接到同一条去重→唤起管线）、
   `git-panel`（Git 面板——右栏「Git」页签：同屏双区（默认上下堆叠、可切左右分栏、
   分隔条可拖）——更改区为 VSCode 式清单（暂存/取消暂存/提交/AI 摘要/逐行 diff；已暂存与未暂存的文件可右键「移出跟踪」变未跟踪），
   图谱区为分支泳道图（全部分支拓扑、合并分叉、引用徽标、HEAD 高亮、提交详情），
@@ -2251,7 +2265,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `brand_sync.go` / `brand_sync_test.go` | 品牌下发客户端半边（服务端 jxaiserver brand.go → /announce.brand）：LOGO 与界面文字（侧栏/首页 hero/title）由服务端管理页统一配置，**客户端无配置入口**只消费；缓存于 `data/brand/`（brand.json + logo.png），渲染全程读本地（`/logo.png` 路由优先本地缓存图、`GET /api/brand` 出文字、前端 brand 事件刷新）；**LOGO 按 logoHash 比对只在该换时下载一次**（流量硬口径），nil（老服务端）不动本地，hash 空回退内置默认。**设置·关于页不参与品牌**（2026-11-19 用户口径：关于页是软件自身基础信息，名称写死软件正式名「坚祥数字助理」（exe/包名「AI数字助理」是打包名、互不跟随）、LOGO 走 `GET /logo-default.png` 只出内置默认图，applyBrandTexts 不覆盖） |
 | `migrations.go` / `migrations_test.go` | 迁移机制（Flyway 式）：版本化一次性任务 + 执行账本 `技能/.migrations.json`（id→执行时刻）。一次性动作（清理误发文件、目录搬家……）往 `appMigrations` 清单**尾部**追加条目，NewApp 启动时跑：执行过记账永不再跑，失败记日志不记账下次重试，不阻断启动。id 规范「日期.短名」；任务体尽力而为（小失败内部消化、返回 nil 即记账；SkillsDir 等基础设施错误才返回 error）。**账本必须与清理对象同域**：技能目录是程序目录域（开发版/隔离实例各有 dataDir 却共用一个技能目录），账本放数据目录会让每个新实例首跑重炒一遍（2026-11-09 事故：隔离实例重跑清理，删了市场正式安装的 4 个技能）；旧位置 `data/migrations.json` 只读合并、升级首跑自动搬进新账本。首个收编条目：泄漏技能清理与内置技能搬家（此前是「每次启动全量扫描、靠自身幂等」的散装自愈）。数据库 schema 迁移另有一套（store.go 的 migration，管 SQLite），两者各管各的域。**开发实例兜底闸 `JX_SKIP_MIGRATIONS`**：环境变量非空即整体跳过迁移（不读不写账本、不碰技能目录），开发启动脚本（并行/录屏演示/rebuild-engine/Electron）默认注入 =1，正式版不设、行为不变。**旧二进制归档警告（2026-11-14）**：曾存在于仓库根的 `jx-assistant.exe`（2026-11-05 12:45 版）与 `坚祥数字助理GO.exe.prev`（10-31 版）是**不含账本同域修复的旧逻辑二进制**，已归档至 `D:\智能体工作区\数字助理GO\obsolete\`，**禁止再启动**——被配临时 dataDir 拉起会在技能目录重跑三条迁移并删技能（2026-11-12 promo 实证；启动脚本均已加二进制防旧自检） |
 | `market_publish.go` / `market_publish_test.go` / `market_publish_meta_test.go` / `market_publish_ref_test.go` | 市场·发布（**先装后传**，技能/组件/插件三类）：发布已装到本机的东西——技能（`技能/user/`）沿用 inspectSkillZip/rewriteSkillZip 校验链与元信息回退链（id 候选含中文→英文词表 `skillIDFromChinese`，词表只在 Go 一份），id/版本可表单改写；组件（仅用户组件，内置拒收）与 Claude 插件（claude-plugins 缓存根）的 id/版本锁定为包内清单值（manifest.json / plugin.json——市场条目 id 与安装键、已装判定全锚它们）且与市场在架同版本时拒收（内容有变化必须升号），打包剔除运行时产物/用户数据（`publishSkip*`：webview2-profile、node_modules、`__pycache__`、history、config.json 凭据、日志等，剔除清单回显前端）；流式转发服务端用户端点 `/api/market/publish`，服务端开审核时的 pending+message 原样透传（弹「等待管理员审核」）；`GET /api/market/publish-meta?type=…` 给弹层预填；下架走 `/api/market/unpublish`——**归属校验与「挪进服务端回收站」都在服务端**，客户端只发消息（本地姓名比对只是按钮显隐的 UX） |
-| `todo.go` / `todotools.go` | 待办与定时任务（组件 `todo-scheduler` 的宿主半边）：清单、调度、两类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话）/ 模型工具 |
+| `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）/ 模型工具 |
 | `gitpanel.go`（+`gitpanel_windows.go`/`_other.go`） | Git 面板（组件 `git-panel` 的宿主半边）：仓库扫描、porcelain/图谱/分支解析、暂存/提交（白名单 argv 直调 git，永不过 shell） |
 | `gittools.go` | git_sync 模型工具（组件 `git-panel`）：与面板共用 gitSync 执行缝的宿主通道远程同步，绕开沙箱内远程 git 必败的限制（背景与实测见《Git远程同步工具-改动说明.md》） |
 | `server.go` | 路由、聊天 SSE、全局事件流、压缩接口、插件注入、内嵌前端 |
@@ -2355,7 +2369,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `POST /api/skills/install-files` | 技能文件夹拖拽安装（multipart files+paths，公共顶层目录=技能文件夹名；散文件/路径穿越拒收，走同一条 addUserSkill） |
 | `GET/POST /api/todos` | 待办/定时任务清单 / 新建（组件 `todo-scheduler`；未启用时 404。**跨会话的全局清单，与会话内 `progress_write` 的进度清单是两回事**） |
 | `POST /api/todos/update` `/delete` `/run` `/missed` | 修改 / 删除 / 立即执行 / 处理错过的槽点（`{id, action:'run'\|'dismiss'}`） |
-| `GET /api/todos/workspaces` | 程序任务可选的工作目录（默认工作区 + 历史会话用过的目录） |
+| `GET /api/todos/workspaces` | 程序任务与自动化钩子可选的工作目录（默认工作区 + 历史会话用过的目录） |
 | `GET /api/git/status` `/diff` `/graph` `/commit` `/branches` | Git 面板读接口（组件 `git-panel`；未启用时 404。graph 为 `--all --topo-order` 的父母哈希+装饰引用，泳道由前端计算） |
 | `POST /api/git/stage` `/unstage` `/untrack` `/commit` `/summarize` `/checkout` `/sync` | Git 面板写接口：暂存 / 取消暂存 / 移出跟踪变未跟踪（`rm --cached`，保留工作区文件）/ 提交 / AI 生成提交信息（只生成不提交）/ 切换本地分支（分支名限服务端列出的清单，改动会被覆盖时 git 拒绝）/ 远程同步（fetch → 快进或无冲突自动合并 → push 当前分支；需要决策时 `{needHelp:true, summary}` 原样退回，前端建议派工作任务）。仓库只能选服务端扫描出的候选，路径经 pathspec 校验 |
 | `POST /api/plugins/dsh-speech/polish` | 转写润色（dsh-speech 适配器 Go 半边） |

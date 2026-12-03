@@ -159,6 +159,13 @@ func taskDetail(v TaskView, records []*RunRecord) string {
 	if v.LastError != "" {
 		lines = append(lines, "上次错误："+v.LastError)
 	}
+	if v.Hook != nil {
+		cond := v.Hook.Condition
+		if cond == "" {
+			cond = "无（有新增就唤起）"
+		}
+		lines = append(lines, "自动化钩子｜触发条件："+cond+"｜检查命令："+v.Command+"｜工作目录："+v.Dir)
+	}
 	lines = append(lines, "", "描述：", v.Description, "")
 	if len(mine) == 0 {
 		lines = append(lines, "（还没有执行记录）")
@@ -286,29 +293,44 @@ func runTodoTaskGet(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskCreateTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_create",
-			"新建一条待办事项或定时任务。任务分两类：executor=\"assistant\"（AI 任务，默认：到点把描述转交长期助理执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=长期助理（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））与 executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
+			"新建一条待办事项或定时任务。任务分三类：executor=\"assistant\"（AI 任务，默认：到点把描述转交长期助理执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=长期助理（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））；executor=\"hook\"（自动化钩子：到点在工作目录运行一条检查命令（command/dir 必填，同程序任务），命令把 {\"events\":[{\"id\",\"title\",\"detail\",\"time\"}]} 打到 stdout——也认邮件技能 fetch.py 结果文件的 messages、ERP 技能 query 输出的 records 形状——按事件 id 去重，有新增才把事件清单连同描述发给执行目标（target 同 AI 任务），首次检查只建基线不唤起；hook_condition 可填关键词，事件包含任一才触发。没有“监控邮件/监控 ERP”之类的预制类型，要监控什么把整套流程写进命令里）；executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
 			objSchema(map[string]any{
 				"title":       strProp("任务标题（简短一行）。"),
 				"description": strProp("任务描述：将来原样派发执行的完整需求，自足、不依赖聊天上下文。"),
 				"schedule":    scheduleParam(),
 				"executor": map[string]any{
 					"type":        "string",
-					"enum":        []string{execAssistant, execCommand},
-					"description": "任务类型：assistant=AI 任务（默认，转交长期助理）；command=程序任务（到点运行命令）。",
+					"enum":        []string{execAssistant, execCommand, execHook},
+					"description": "任务类型：assistant=AI 任务（默认，转交长期助理）；command=程序任务（到点运行命令）；hook=自动化钩子（到点跑检查命令，有新增才唤起 AI）。",
 				},
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{targetManager, targetTask},
-					"description": "仅 AI 任务：执行目标——manager=长期助理（默认，转交数字助理主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰长期助理）。与界面「执行目标」选框同一取值。",
+					"description": "AI 任务与钩子的执行目标——manager=长期助理（默认，转交数字助理主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰长期助理）。与界面「执行目标」选框同一取值。",
 				},
-				"command":    strProp("仅程序任务：要运行的命令行（如 “git pull”）。"),
-				"dir":        strProp("仅程序任务：工作目录的绝对路径（先用 todo_workspace_list 查可选目录）。"),
+				"hook_condition": strProp("仅 executor=hook：触发条件，多个关键词用逗号分隔，事件标题/正文包含任一才唤起 AI；留空=有新增就唤起。"),
+				"command":        strProp("程序任务与自动化钩子：要运行的命令行（如 “git pull”；钩子的命令须把事件 JSON 打到 stdout）。"),
+				"dir":            strProp("程序任务与自动化钩子：工作目录的绝对路径（先用 todo_workspace_list 查可选目录）。"),
 				"shell":      strProp("仅程序任务：powershell（默认）或 cmd。"),
 				"permission": strProp("仅程序任务：workspace-write（默认，命令在沙箱内只能写工作目录）或 full（不受限，谨慎使用）。"),
 				"enabled":    boolProp("是否启用，默认 true。"),
 			}, "title", "description", "schedule")),
 		Run: runTodoTaskCreate,
 	}
+}
+
+// hookArgs 是模型工具里的钩子条件参数；给了就组装成 todoRequest.Hook（与界面同一入口）。
+type hookArgs struct {
+	Condition string `json:"hook_condition"`
+}
+
+func (p hookArgs) present() bool { return p.Condition != "" }
+
+func (p hookArgs) config() *HookConfig {
+	if !p.present() {
+		return nil
+	}
+	return &HookConfig{Condition: p.Condition}
 }
 
 func runTodoTaskCreate(t *toolContext, args json.RawMessage) (string, error) {
@@ -318,11 +340,12 @@ func runTodoTaskCreate(t *toolContext, args json.RawMessage) (string, error) {
 		Schedule    scheduleArgs `json:"schedule"`
 		Executor    string       `json:"executor"`
 		Target      string       `json:"target"`
-		Command     string       `json:"command"`
-		Dir         string       `json:"dir"`
-		Shell       string       `json:"shell"`
-		Permission  string       `json:"permission"`
-		Enabled     *bool        `json:"enabled"`
+		hookArgs
+		Command    string `json:"command"`
+		Dir        string `json:"dir"`
+		Shell      string `json:"shell"`
+		Permission string `json:"permission"`
+		Enabled    *bool  `json:"enabled"`
 	}
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
@@ -334,10 +357,14 @@ func runTodoTaskCreate(t *toolContext, args json.RawMessage) (string, error) {
 	if err != nil {
 		return "新建失败：" + err.Error(), nil
 	}
+	executor := p.Executor
+	if executor == "" && p.hookArgs.present() {
+		executor = execHook // 给了钩子参数就按钩子建，省得模型漏传 executor
+	}
 	task, err := t.app.Todos.create(todoRequest{
 		Title: p.Title, Description: p.Description, Schedule: &sched,
-		Executor: p.Executor, Target: p.Target, Command: p.Command, Dir: p.Dir, Shell: p.Shell,
-		Permission: p.Permission, Enabled: p.Enabled,
+		Executor: executor, Target: p.Target, Command: p.Command, Dir: p.Dir, Shell: p.Shell,
+		Permission: p.Permission, Enabled: p.Enabled, Hook: p.hookArgs.config(),
 	})
 	if err != nil {
 		return "新建失败：" + err.Error(), nil
@@ -350,7 +377,7 @@ func runTodoTaskCreate(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskUpdateTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_update",
-			"修改一条待办/定时任务：只传要改的字段（未传的保持不变）。可改标题、描述、执行方式（schedule 结构与新建相同）、任务类型（executor 与 command/dir/shell/permission 配套）、执行目标（target，仅 AI 任务：manager=长期助理 / task=新的工作任务）、启用状态、完成标记（done：true＝收进「已完成」页并停掉调度，false＝重新打开）。",
+			"修改一条待办/定时任务：只传要改的字段（未传的保持不变）。可改标题、描述、执行方式（schedule 结构与新建相同）、任务类型（executor 与 command/dir/shell/permission 配套，或 hook=自动化钩子：command/dir 必填、hook_condition 可选）、执行目标（target，AI 任务与钩子：manager=长期助理 / task=新的工作任务）、启用状态、完成标记（done：true＝收进「已完成」页并停掉调度，false＝重新打开）。",
 			objSchema(map[string]any{
 				"task_id":     strProp("任务 id（来自 todo_task_list）。"),
 				"title":       strProp("新的标题。"),
@@ -358,15 +385,16 @@ func todoTaskUpdateTool() Tool {
 				"schedule":    scheduleParam(),
 				"executor": map[string]any{
 					"type": "string",
-					"enum": []string{execAssistant, execCommand},
+					"enum": []string{execAssistant, execCommand, execHook},
 				},
+				"hook_condition": strProp("仅 executor=hook：新的触发条件（传空串即清除，有新增就唤起）。"),
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{targetManager, targetTask},
-					"description": "仅 AI 任务：新的执行目标——manager=长期助理；task=新的工作任务。",
+					"description": "AI 任务与钩子的执行目标——manager=长期助理；task=新的工作任务。",
 				},
-				"command":    strProp("仅程序任务：新的命令行。"),
-				"dir":        strProp("仅程序任务：新的工作目录绝对路径。"),
+				"command":    strProp("程序任务与自动化钩子：新的命令行。"),
+				"dir":        strProp("程序任务与自动化钩子：新的工作目录绝对路径。"),
 				"shell":      strProp("仅程序任务：powershell 或 cmd。"),
 				"permission": strProp("仅程序任务：workspace-write 或 full。"),
 				"enabled":    boolProp("启用/停用。"),
@@ -384,12 +412,13 @@ func runTodoTaskUpdate(t *toolContext, args json.RawMessage) (string, error) {
 		Schedule    *scheduleArgs `json:"schedule"`
 		Executor    string        `json:"executor"`
 		Target      string        `json:"target"`
-		Command     string        `json:"command"`
-		Dir         string        `json:"dir"`
-		Shell       string        `json:"shell"`
-		Permission  string        `json:"permission"`
-		Enabled     *bool         `json:"enabled"`
-		Done        *bool         `json:"done"`
+		hookArgs
+		Command    string `json:"command"`
+		Dir        string `json:"dir"`
+		Shell      string `json:"shell"`
+		Permission string `json:"permission"`
+		Enabled    *bool  `json:"enabled"`
+		Done       *bool  `json:"done"`
 	}
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
@@ -408,9 +437,16 @@ func runTodoTaskUpdate(t *toolContext, args json.RawMessage) (string, error) {
 	if _, ok := findTodoView(views, id); !ok {
 		return fmt.Sprintf("找不到任务 %q；用 todo_task_list 看现有 id。", id), nil
 	}
+	executor := p.Executor
+	if executor == "" && p.hookArgs.present() {
+		executor = execHook
+	}
 	req := todoRequest{
-		ID: id, Title: p.Title, Description: p.Description, Executor: p.Executor, Target: p.Target,
+		ID: id, Title: p.Title, Description: p.Description, Executor: executor, Target: p.Target,
 		Command: p.Command, Dir: p.Dir, Shell: p.Shell, Permission: p.Permission, Enabled: p.Enabled, Done: p.Done,
+	}
+	if p.hookArgs.present() {
+		req.Hook = p.hookArgs.config()
 	}
 	if p.Schedule != nil {
 		sched, serr := p.Schedule.toSchedule()
@@ -515,6 +551,9 @@ func runTodoTaskRun(t *toolContext, args json.RawMessage) (string, error) {
 	}
 	where := sessionID
 	if where == "" {
+		if v.Executor == execHook {
+			return fmt.Sprintf("已检查任务「%s」（id=%s）：没有新增事件，未唤起 AI（首次检查只建基线；结果见执行记录）。", v.Title, id), nil
+		}
 		where = "未知"
 	}
 	return fmt.Sprintf("已执行任务「%s」（id=%s）：已转交数字助理（会话 %s）。", v.Title, id, where), nil

@@ -5,8 +5,9 @@
  * 浮窗：顶栏标题改成本页名字、底部输入区收起，内容随 #messages 自然滚动。
  *   - 一条持久化的任务清单：新建 / 编辑 / 删除（两段确认）/ 启用停用 / 立即执行 /
  *     标为完成（收进「已完成」页，调度随之停，可重新打开）；
- *   - 两类任务：AI 任务（到点按执行目标把描述发给长期助理或一个新的工作任务）
- *     与程序任务（到点运行命令）；
+ *   - 三类任务：AI 任务（到点按执行目标把描述发给长期助理或一个新的工作任务）、
+ *     程序任务（到点运行命令）、自动化钩子（到点跑用户自己写的检查命令，命令把
+ *     事件 JSON 打到 stdout，按 id 去重、有新增才唤起 AI，没新增什么都不做）；
  *   - 顶部子页签：待执行 / 已完成——完成的任务收进「已完成」页低频查看，切换即时生效；
  *   - 执行记录（时间、触发方式、成败、摘要、「查看会话」跳转）；
  *   - 程序没开着时错过的执行不自动补跑，页面顶部提示「补跑 / 忽略」。
@@ -29,7 +30,7 @@
   };
   const STATUS_LABEL = { ok: '完成', failed: '失败', running: '执行中' };
   const TRIGGER_LABEL = { schedule: '定时', manual: '手动', 'catch-up': '补跑' };
-  const PAGE_TITLE = '待办与定时任务';
+  const PAGE_TITLE = '待办 · 定时 · 自动化';
 
   /* 运行期状态：清单 + 工作目录候选 + 界面开关。 */
   const st = {
@@ -78,6 +79,7 @@
   }
 
   const isCmd = (t) => t.executor === 'command';
+  const isHook = (t) => t.executor === 'hook';
 
   /* ---------- 侧边栏入口 ---------- */
 
@@ -87,14 +89,14 @@
     btn = document.createElement('button');
     btn.id = 'btn-todo-scheduler';
     btn.className = 'side-btn';
-    btn.title = '待办清单与定时任务';
+    btn.title = '待办清单、定时任务与自动化钩子';
     // 文字结构与另两个入口一致（span.sb-label 全名 + data-short 短名）：
     // 手机端窄屏一行三枚按钮时全名藏掉、亮短名，更窄只剩图标
     btn.dataset.short = '待办';
     btn.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
       '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M5 3L2 6M19 3l3 3"/></svg>' +
-      '<span class="sb-label">待办与定时任务</span>';
+      '<span class="sb-label">待办·定时·自动化</span>';
     btn.onclick = () => { if (st.page) closePage(); else openPage(); };
     // 位置：入口区末尾独立挂载——组件按钮不锚定其他按钮的 DOM 位置（锚定＝把
     // 自己的排序耦合进别人的 DOM，别人换位/下线时组件按钮被动搬家或落入兜底
@@ -111,8 +113,8 @@
     return '<div id="todo-page" class="td-page">' +
         '<div class="td-head">' +
           '<div>' +
-            '<h2 class="td-title">待办事项与定时任务</h2>' +
-            '<p class="td-intro">一条一条记下要做的工作。AI 任务到点交给长期助理或一个新的工作任务执行，程序任务到点直接运行命令；结果和会话入口都在这里看。</p>' +
+            '<h2 class="td-title">待办事项、定时任务与自动化钩子</h2>' +
+            '<p class="td-intro">一条一条记下要做的工作。AI 任务到点交给长期助理或一个新的工作任务执行，程序任务到点直接运行命令；<b>自动化钩子</b>＝定时跑你自己写的一条命令（拉新邮件、查 ERP 新单据……都写在命令里），有新增才唤起 AI 处理。结果和会话入口都在这里看。</p>' +
           '</div>' +
           '<div class="td-head-actions">' +
             '<button type="button" id="td-new" class="primary">＋ 新建任务</button>' +
@@ -293,12 +295,13 @@
      里（重画不丢）；执行记录的二级展开（st.expanded）照旧。 */
   function cardHTML(t) {
     const cmd = isCmd(t);
+    const hook = isHook(t);
     const recs = recordsOf(t.id);
     const expanded = !!st.expanded[t.id];
     const open = !!st.open[t.id];
     const badges =
-      '<span class="td-badge kind">' + (cmd ? '程序任务' : 'AI 任务') + '</span>' +
-      (!cmd && t.target === 'task' ? '<span class="td-badge kind">新的工作任务</span>' : '') +
+      '<span class="td-badge kind">' + (cmd ? '程序任务' : hook ? '自动化钩子' : 'AI 任务') + '</span>' +
+      (!cmd && !hook && t.target === 'task' ? '<span class="td-badge kind">新的工作任务</span>' : '') +
       (t.done ? '<span class="td-badge done">已完成</span>' :
         '<span class="td-badge' + (t.enabled ? '' : ' off') + '">' + esc(scheduleText(t.schedule)) + '</span>' +
         (t.enabled ? '' : '<span class="td-badge off">已停用</span>')) +
@@ -314,18 +317,25 @@
         '<input type="checkbox" data-act="toggle" data-id="' + esc(t.id) + '"' + (t.enabled ? ' checked' : '') + '>' +
         '<span></span></label>') + '</div>';
 
-    // 常驻第三行：创建时间（系统生成的只读字段）+ 描述单行摘要（悬停看全文）
-    html += '<div class="td-brief"><span class="td-created" title="创建时间（自动生成）">创建于 ' + fmt(t.createdAt) + '</span>' +
-      (t.description ? '<span class="td-desc-clip" title="' + esc(t.description) + '">' + esc(t.description) + '</span>' : '') +
-      '</div>';
+    // 常驻第三行：创建时间（系统生成的只读字段）+ 描述单行摘要（悬停看全文）；
+    // 钩子的第三行改放最近一次检查的结果（无新增 / 发现 N 条 → 已唤起）
+    let brief = t.description ? '<span class="td-desc-clip" title="' + esc(t.description) + '">' + esc(t.description) + '</span>' : '';
+    if (hook) {
+      const last = recs.slice().sort((a, b) => b.startedAt - a.startedAt)[0];
+      const text = last ? (last.summary || last.error || '') : '';
+      brief = '<span class="td-desc-clip' + (last && last.status === 'failed' ? ' td-fail' : '') + '" title="' + esc(text) + '">' +
+        (last ? '上次检查 ' + fmt(last.startedAt) + '：' + esc(text) : '还没检查过（到点或点「立即执行」）') + '</span>';
+    }
+    html += '<div class="td-brief"><span class="td-created" title="创建时间（自动生成）">创建于 ' + fmt(t.createdAt) + '</span>' + brief + '</div>';
 
     html += '<div class="td-more">';
     if (t.description) html += '<p class="td-desc">' + esc(t.description) + '</p>';
-    if (cmd && t.command) html += '<p class="td-cmd">$ ' + esc(t.command) + '</p>';
+    if ((cmd || hook) && t.command) html += '<p class="td-cmd">$ ' + esc(t.command) + '</p>';
 
     html += '<div class="td-meta">';
-    html += '<span><b>' + (cmd ? '工作目录' : '执行目标') + '</b>：' +
+    html += '<span><b>' + (cmd ? '工作目录' : '唤起谁') + '</b>：' +
       (cmd ? esc(t.dir || '未指定（编辑里选一个）') : esc(t.target === 'task' ? '新的工作任务' : '长期助理')) + '</span>';
+    if (hook) html += '<span><b>触发条件</b>：' + esc((t.hook && t.hook.condition) || '有新增就唤起') + '</span>';
     if (t.enabled && t.schedule.kind === 'manual') html += '<span>不定时 · 手动执行</span>';
     if (t.enabled && t.nextRunAt) html += '<span><b>下次执行</b>：' + fmt(t.nextRunAt) + '</span>';
     html += '<span><b>上次执行</b>：' + fmt(t.lastRunAt) + '</span>';
@@ -436,6 +446,8 @@
       notice(task && task.target === 'task'
         ? '已新建工作任务会话（' + r.sessionId + '）并投递执行。'
         : '已转交长期助理（会话 ' + r.sessionId + '）。');
+    } else if (r.ok && !r.sessionId && isHook(task || {})) {
+      notice('检查完成：没有新增事件，未唤起 AI（第一次检查只建立基线）。详情见执行记录。');
     }
     return r;
   }
@@ -448,6 +460,7 @@
       onceAt: '', time: '09:00', days: [false, true, true, true, true, true, false],
       everyMinutes: '30', dir: '', command: '', shell: 'powershell', permission: 'workspace-write',
       enabled: true,
+      hookCondition: '', // 自动化钩子的触发条件（可选关键词）
     };
   }
 
@@ -456,7 +469,7 @@
     f.editingId = t.id;
     f.title = t.title;
     f.description = t.description;
-    f.executor = isCmd(t) ? 'command' : 'assistant';
+    f.executor = isCmd(t) ? 'command' : isHook(t) ? 'hook' : 'assistant';
     f.target = t.target === 'task' ? 'task' : 'manager';
     f.kind = t.schedule.kind;
     if (t.schedule.kind === 'once') f.onceAt = toLocalInput(t.schedule.at);
@@ -468,6 +481,7 @@
     f.shell = t.shell || 'powershell';
     f.permission = t.permission || 'workspace-write';
     f.enabled = t.enabled;
+    if (t.hook) f.hookCondition = t.hook.condition || '';
     return f;
   }
 
@@ -478,18 +492,26 @@
     else if (f.kind === 'interval') schedule = { kind: 'interval', everyMinutes: Number(f.everyMinutes) };
     else if (f.kind === 'weekly') schedule = { kind: 'weekly', time: f.time, days: f.days.map((on, d) => (on ? d : -1)).filter((d) => d >= 0) };
     else schedule = { kind: f.kind, time: f.time };
-    return {
+    const needsCmd = f.executor === 'command' || f.executor === 'hook';
+    const req = {
       id: f.editingId, title: f.title.trim(), description: f.description.trim(),
-      executor: f.executor, target: f.executor === 'assistant' ? f.target : '', schedule,
-      dir: f.executor === 'command' ? f.dir : '',
-      command: f.executor === 'command' ? f.command.trim() : '',
+      executor: f.executor, target: f.executor === 'command' ? '' : f.target, schedule,
+      dir: needsCmd ? f.dir : '',
+      command: needsCmd ? f.command.trim() : '',
       shell: f.shell, permission: f.permission, enabled: f.enabled,
     };
+    if (f.executor === 'hook') req.hook = { condition: (f.hookCondition || '').trim() };
+    return req;
   }
 
   function formError(f) {
     if (!f.title.trim()) return '请填写标题';
     if (!f.description.trim()) return '请填写详细描述 / 要求';
+    if (f.executor === 'hook') {
+      if (!f.command.trim()) return '自动化钩子需要填写要定时运行的检查命令';
+      if (!f.dir) return '自动化钩子必须选择工作目录（命令在那里运行）';
+      if (f.kind === 'manual') return '自动化钩子需要选一个检查频率（例如「每隔 10 分钟」），否则它永远不会去检查';
+    }
     if (f.executor === 'command') {
       if (!f.command.trim()) return '程序任务需要填写要运行的命令';
       if (!f.dir) return '程序任务必须选择工作目录';
@@ -538,33 +560,65 @@
     const wsOptions = st.workspaces.map((w) =>
       '<option value="' + esc(w.path) + '"' + (f.dir === w.path ? ' selected' : '') + '>' + esc(w.path) + '</option>').join('');
 
+    // 自动化钩子 = 定时跑用户自己写的一条检查命令：命令/终端/工作目录/权限与程序任务同一套字段，
+    // 另加一个可选的触发条件；没有"监控邮件 / 监控 ERP"之类的预制类型
+    const hook = f.executor === 'hook';
+    const typeHint = cmd
+      ? '到点在工作目录直接运行命令（不经过模型），退出码和输出记进执行记录。'
+      : hook
+        ? '定时跑你写的检查命令（拉新邮件、查 ERP 新单据……整套流程都写在命令里）：命令把事件 JSON 打到 stdout，有新增才把事件清单连同描述交给「唤起谁」处理；没新增什么都不做，不占模型。'
+        : '到点把描述交给「执行目标」处理：长期助理由它安排执行并汇报；新的工作任务则开一个独立会话直接执行。';
+    // 命令块（程序任务与钩子共用）：命令 / 终端 / 工作目录 / 权限
+    const cmdFields =
+      field(cmd ? '命令' : '检查命令', '<input id="td-f-cmd" type="text" placeholder="' + (hook ? '拉新邮件、查 ERP……整套检查流程都写在这一条里' : '例如：python check.py') + '" value="' + esc(f.command) + '">') +
+      field('终端', '<select id="td-f-shell">' +
+        '<option value="powershell"' + (f.shell === 'powershell' ? ' selected' : '') + '>PowerShell</option>' +
+        '<option value="cmd"' + (f.shell === 'cmd' ? ' selected' : '') + '>CMD</option></select>') +
+      (hook
+        ? '<p class="td-hint span2">到点在工作目录运行它；命令把 <code>{"events":[{"id","title","detail","time"}]}</code> 打到 stdout 就算一次检查（也认邮件 fetch.py 结果文件的 messages、ERP 查询输出的 records 形状）。按 id 去重，有新增才唤起 AI。</p>'
+        : '') +
+      field('工作目录',
+        '<select id="td-f-dir-sel"><option value="">— 从常用目录里挑 —</option>' + wsOptions + '</select>' +
+        '<div class="td-dir-row"><input id="td-f-dir" type="text" placeholder="工作目录绝对路径" value="' + esc(f.dir) + '">' +
+        '<button type="button" id="td-f-pick">浏览…</button></div>') +
+      field('权限', '<select id="td-f-perm">' +
+        '<option value="workspace-write"' + (f.permission !== 'full' ? ' selected' : '') + '>沙箱内（只能写工作目录，推荐）</option>' +
+        '<option value="full"' + (f.permission === 'full' ? ' selected' : '') + '>完全访问（不受限，谨慎）</option></select>');
+
     card.innerHTML =
       '<h3>' + (f.editingId ? '编辑任务' : '新建任务') + '</h3>' +
       '<div class="td-grid">' +
         field('任务类型',
-          '<div class="td-seg">' +
-            '<button type="button" class="' + (cmd ? '' : 'primary') + '" data-f="executor" data-v="assistant">AI 任务</button>' +
+          '<div class="td-seg tri">' +
+            '<button type="button" class="' + (cmd || hook ? '' : 'primary') + '" data-f="executor" data-v="assistant">AI 任务</button>' +
             '<button type="button" class="' + (cmd ? 'primary' : '') + '" data-f="executor" data-v="command">程序任务</button>' +
+            '<button type="button" class="' + (hook ? 'primary' : '') + '" data-f="executor" data-v="hook">自动化钩子</button>' +
           '</div>' +
-          '<p class="td-hint">' + (cmd
-            ? '到点在工作目录直接运行命令（不经过模型），退出码和输出记进执行记录。'
-            : '到点把描述交给「执行目标」处理：长期助理由它安排执行并汇报；新的工作任务则开一个独立会话直接执行。') + '</p>', true) +
+          '<p class="td-hint">' + typeHint + '</p>', true) +
         (!cmd
-          ? field('执行目标',
+          ? field(hook ? '唤起谁' : '执行目标',
               '<div class="td-seg">' +
                 '<button type="button" class="' + (f.target === 'task' ? '' : 'primary') + '" data-f="target" data-v="manager">长期助理</button>' +
                 '<button type="button" class="' + (f.target === 'task' ? 'primary' : '') + '" data-f="target" data-v="task">新的工作任务</button>' +
               '</div>' +
               '<p class="td-hint">' + (f.target === 'task'
-                ? '到点自动创建一个新的工作任务会话，任务描述直接发给它执行；长期助理不被打扰，结果在工作任务会话和这里的执行记录里看。'
-                : '到点把任务描述转交给长期助理（数字助理主对话），由它安排执行并在完成后汇报结果。') + '</p>', true)
+                ? (hook ? '发现新事件就新建一个工作任务会话去处理（会话名带首条事件）；长期助理不被打扰，结果在工作任务会话和这里的执行记录里看。' : '到点自动创建一个新的工作任务会话，任务描述直接发给它执行；长期助理不被打扰，结果在工作任务会话和这里的执行记录里看。')
+                : (hook ? '发现新事件就把事件清单转交给长期助理（数字助理主对话）：它空闲就开始处理，正忙则作为插话注入，由它安排执行并汇报。' : '到点把任务描述转交给长期助理（数字助理主对话），由它安排执行并在完成后汇报结果。')) + '</p>', true)
           : '') +
+        (hook
+          ? field('触发条件', '<input id="td-f-hook-cond" type="text" placeholder="留空 = 有新增就唤起；多个关键词用逗号分隔" value="' + esc(f.hookCondition) + '">' +
+              '<p class="td-hint">事件的标题 / 正文包含任一关键词才唤起 AI（不区分大小写）。第一次检查只建立基线（记住现有记录），之后有新增才会唤起；想马上建基线就点「立即执行」。</p>', true)
+          : '') +
+        (hook ? cmdFields : '') +
         field('标题',
-          '<input id="td-f-title" type="text" placeholder="例如：每周整理一次周报" value="' + esc(f.title) + '">', true) +
+          '<input id="td-f-title" type="text" placeholder="' + (hook ? '例如：客服邮箱询价监控' : '例如：每周整理一次周报') + '" value="' + esc(f.title) + '">', true) +
         field('详细描述 / 要求',
           '<textarea id="td-f-desc" rows="4">' + esc(f.description) + '</textarea>' +
-          '<p class="td-hint">AI 任务：原样转交数字助理；程序任务：作为备注留在任务里。请写成自足的一段话。</p>', true) +
-        field('执行方式', '<select id="td-f-kind">' + kindOptions + '</select>') +
+          '<p class="td-hint">' + (hook
+            ? '发现新事件后让 AI 做什么——事件清单会附在这段话后面一起发给它。请写成自足的一段话。'
+            : 'AI 任务：原样转交数字助理；程序任务：作为备注留在任务里。请写成自足的一段话。') + '</p>', true) +
+        field('执行方式', '<select id="td-f-kind">' + kindOptions + '</select>' +
+          (hook ? '<p class="td-hint">钩子按这个频率去检查（推荐「每隔 N 分钟」）；不定时 = 只在你点「立即执行」时检查。</p>' : '')) +
         (f.kind === 'once'
           ? field('执行时间', '<input id="td-f-once" type="datetime-local" value="' + esc(f.onceAt) + '">')
           : (f.kind === 'daily' || f.kind === 'weekly' || f.kind === 'weekdays'
@@ -577,21 +631,7 @@
               '<label class="td-day"><input type="checkbox" data-d="' + d + '"' + (f.days[d] ? ' checked' : '') + '>' + name + '</label>').join('') +
             '</div>', true)
           : '') +
-        (cmd
-          ? field('命令', '<input id="td-f-cmd" type="text" placeholder="例如：git pull" value="' + esc(f.command) + '">') +
-            field('终端', '<select id="td-f-shell">' +
-              '<option value="powershell"' + (f.shell === 'powershell' ? ' selected' : '') + '>PowerShell</option>' +
-              '<option value="cmd"' + (f.shell === 'cmd' ? ' selected' : '') + '>CMD</option></select>')
-          : '') +
-        (cmd
-          ? field('工作目录',
-              '<select id="td-f-dir-sel"><option value="">— 从常用目录里挑 —</option>' + wsOptions + '</select>' +
-              '<div class="td-dir-row"><input id="td-f-dir" type="text" placeholder="工作目录绝对路径" value="' + esc(f.dir) + '">' +
-              '<button type="button" id="td-f-pick">浏览…</button></div>', true) +
-            field('权限', '<select id="td-f-perm">' +
-              '<option value="workspace-write"' + (f.permission !== 'full' ? ' selected' : '') + '>沙箱内（只能写工作目录，推荐）</option>' +
-              '<option value="full"' + (f.permission === 'full' ? ' selected' : '') + '>完全访问（不受限，谨慎）</option></select>', true)
-          : '') +
+        (cmd ? cmdFields : '') +
         field('启用', '<label class="pr-toggle"><input id="td-f-enabled" type="checkbox"' + (f.enabled ? ' checked' : '') + '><span></span></label>') +
       '</div>' +
       '<p id="td-form-err" class="td-err hidden"></p>' +
@@ -606,7 +646,16 @@
       el.onchange = () => { st.editing.days[Number(el.dataset.d)] = el.checked; };
     });
     card.querySelectorAll('button[data-f=executor]').forEach((el) => {
-      el.onclick = () => { readForm(); st.editing.executor = el.dataset.v; renderForm(); };
+      el.onclick = () => {
+        readForm();
+        st.editing.executor = el.dataset.v;
+        // 改成钩子时若还是「不定时」就给个合理的默认检查频率，否则它永远不会去检查
+        if (el.dataset.v === 'hook' && st.editing.kind === 'manual') {
+          st.editing.kind = 'interval';
+          st.editing.everyMinutes = '10';
+        }
+        renderForm();
+      };
     });
     card.querySelectorAll('button[data-f=target]').forEach((el) => {
       el.onclick = () => { readForm(); st.editing.target = el.dataset.v; renderForm(); };
@@ -650,6 +699,7 @@
     if (card.querySelector('#td-f-shell')) f.shell = val('td-f-shell');
     if (card.querySelector('#td-f-perm')) f.permission = val('td-f-perm');
     if (card.querySelector('#td-f-dir')) f.dir = val('td-f-dir').trim();
+    if (card.querySelector('#td-f-hook-cond')) f.hookCondition = val('td-f-hook-cond');
     const on = card.querySelector('#td-f-enabled');
     if (on) f.enabled = on.checked;
   }
