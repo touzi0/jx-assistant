@@ -22,7 +22,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebChromeClient.CustomViewCallback
-import android.webkit.URLUtil
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
@@ -491,13 +490,15 @@ class DeviceActivity : Activity() {
         }
 
         // 下载：WebView 默认点下载链接无响应，必须挂 DownloadListener →
-        // 系统 DownloadManager 落到公共 Downloads（下载不需要应用存储权限）
+        // 系统 DownloadManager 落到公共 Downloads（下载不需要应用存储权限）。
+        // 文件名不交给 URLUtil.guessFileName：它不认 RFC 5987 的 filename*=UTF-8''…
+        // （服务端下载接口就是这么发的），会把整串当文件名——见 DownloadStore.nameFromResponse
         web.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
             try {
+                val name = DownloadStore.nameFromResponse(url, contentDisposition, mimeType)
                 val req = android.app.DownloadManager.Request(Uri.parse(url))
                     .setMimeType(mimeType)
                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
                 req.setDestinationInExternalPublicDir(
                     android.os.Environment.DIRECTORY_DOWNLOADS, name,
                 )

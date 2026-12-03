@@ -11,8 +11,8 @@ android {
         applicationId = "com.jianxiang.link"
         minSdk = 26          // 与主壳一致（Android 8.0 起）
         targetSdk = 34       // 无 W^X 需求，锚新一些；35 会强制 edge-to-edge，34 免处理
-        versionCode = 2026112601
-        versionName = "20261126-1"
+        versionCode = 2026120301
+        versionName = "20261203-1"
     }
 
     signingConfigs {
@@ -44,9 +44,30 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true // JVM 单测里 android.jar 的方法返回默认值而不抛「not mocked」
+    }
+}
+
+// Gradle 的测试进程在中文路径下找不到测试类（类路径里的非 ASCII 目录/包挂不上它的
+// ClassLoader：扫得到 .class、加载却 ClassNotFoundException；换成 ASCII 路径同一份代码就过）。
+// 跑 JVM 单测前把类路径里带中文的条目镜像到系统临时目录（ASCII）再挂上去；只影响单测任务。
+tasks.withType<Test>().configureEach {
+    val mirror = file("${System.getProperty("java.io.tmpdir")}/jxlink-test-classes")
+    doFirst {
+        val swapped = classpath.files.filter { it.exists() }.mapIndexed { i, f ->
+            if (f.path.all { it.code < 128 }) f else {
+                val to = File(mirror, "$i-${f.name}")
+                if (f.isDirectory) f.copyRecursively(to, overwrite = true) else f.copyTo(to, overwrite = true)
+                to
+            }
+        }
+        classpath = files(swapped)
+    }
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.15.0")
     // ComponentActivity（LifecycleOwner，CameraX 绑定生命周期用）
     implementation("androidx.activity:activity:1.9.3")

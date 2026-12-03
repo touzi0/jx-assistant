@@ -121,6 +121,19 @@
   `DownloadsActivity.openItem`；存储 mime 为空或是 octet-stream 时按扩展名查
   MimeTypeMap 兜底，否则 docx/xlsx 会被「无应用可打开」挡住）。旧壳没有这个
   桥 → 网页检测不到就只保存不打开，两侧互相兼容。
+  **落盘就是原始文件名（2026-12-03）**：此前文件按 `<时间戳>-<随机数>.<扩展名>` 落盘、
+  中文名只记在索引里做展示——分享出去的 content:// 对方只看得到那串数字（用户实测
+  「分享出去文件名全变了」）。现在 `DownloadStore.begin` 把网页交来的名字清洗成合法
+  文件名后直接以它落盘：`/ \ : * ? " < > |` 与控制字符换 `_`、去首部的点（隐藏文件）
+  与尾部的点/空格、按字节截到 200 保扩展名（中文一字 3 字节，按字符截会超 Linux 单段
+  255 字节上限、直接建不了文件）、空名/纯点兜底「下载文件」、没扩展名按 mime 补；重名
+  顺延 `名字(1).ext`（把正在下载的也算占名）；进行中的先写 `.part`、finish 时改名，
+  壳被杀留下的 `.part` 下次 list 时清掉。索引多一个 `file` 字段记落盘名，列表显示的
+  就是分享出去的名字；老条目（落盘名还是 id）首次读到时顺手改成真名，分享也是中文名。
+  直链下载（WebView 直接导航到附件地址 → DownloadListener → 系统 DownloadManager，
+  落公共 Downloads）也自己解析 Content-Disposition（`nameFromResponse`）：服务端发的是
+  RFC 5987 的 `filename*=UTF-8''…`，系统 `URLUtil.guessFileName` 不解码、会把整串当
+  文件名。命名规则的 JVM 单测见 `DownloadStoreNameTest`。
   **版本号口径（2026-10-27 改）**：与电脑端统一用 `YYYYMMDD-N`（同日第 N 版），
   `versionCode` 用 `YYYYMMDDNN`（如 2026102701），不再用 0.1.x 那套。
 - **检查更新（2026-11-19）**：Android 不允许应用静默自装，所以只做标准路径——
@@ -152,11 +165,15 @@
 ```sh
 sh build.sh        # 图标 → 签名 → gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+gradlew assembleRelease                # 线上发的是 release 包（同一把 app/debug.keystore 签名）
+gradlew :app:testDebugUnitTest         # JVM 单测（DownloadStoreNameTest 等纯函数）
 ```
 
 依赖：JDK 17、Android SDK（compileSdk 35）、带 Pillow 的 Python（生成图标）。
 工具链版本与主仓库安卓壳对齐（AGP 8.7.3 / Kotlin 2.1.0 / Gradle 8.9），
-`android.overridePathCheck=true` 应对中文路径。
+`android.overridePathCheck=true` 应对中文路径。中文路径还有一处坑：Gradle 的测试进程
+把类路径里的中文目录挂不上 ClassLoader（扫得到 .class、加载却 ClassNotFoundException），
+`build.gradle.kts` 在跑单测前把这些条目镜像到系统临时目录（ASCII）绕开，assemble 不受影响。
 
 ## 结构
 
