@@ -293,7 +293,7 @@ func runTodoTaskGet(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskCreateTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_create",
-			"新建一条待办事项或定时任务。任务分三类：executor=\"assistant\"（AI 任务，默认：到点把描述转交长期助理执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=长期助理（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））；executor=\"hook\"（自动化钩子：到点在工作目录运行一条检查命令（command/dir 必填，同程序任务），命令把 {\"events\":[{\"id\",\"title\",\"detail\",\"time\"}]} 打到 stdout——也认邮件技能 fetch.py 结果文件的 messages、ERP 技能 query 输出的 records 形状——按事件 id 去重，有新增才把事件清单连同描述发给执行目标（target 同 AI 任务），首次检查只建基线不唤起；hook_condition 可填关键词，事件包含任一才触发。没有“监控邮件/监控 ERP”之类的预制类型，要监控什么把整套流程写进命令里）；executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
+			"新建一条待办事项或定时任务。任务分三类：executor=\"assistant\"（AI 任务，默认：到点把描述转交长期助理执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=长期助理（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））；executor=\"hook\"（自动化钩子：到点在工作目录运行一条检查命令（command/dir 必填，同程序任务），命令把 {\"events\":[{\"id\",\"title\",\"detail\",\"time\"}]} 打到 stdout（只认这一种形状，别的输出格式在命令里自己转）——按事件 id 去重，有新增才把事件清单连同描述发给执行目标（target 同 AI 任务），首次检查只建基线不唤起；hook_condition 可填关键词，事件包含任一才触发。没有“监控邮件/监控 ERP”之类的预制类型，要监控什么把整套流程写进命令里）；executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
 			objSchema(map[string]any{
 				"title":       strProp("任务标题（简短一行）。"),
 				"description": strProp("任务描述：将来原样派发执行的完整需求，自足、不依赖聊天上下文。"),
@@ -311,9 +311,9 @@ func todoTaskCreateTool() Tool {
 				"hook_condition": strProp("仅 executor=hook：触发条件，多个关键词用逗号分隔，事件标题/正文包含任一才唤起 AI；留空=有新增就唤起。"),
 				"command":        strProp("程序任务与自动化钩子：要运行的命令行（如 “git pull”；钩子的命令须把事件 JSON 打到 stdout）。"),
 				"dir":            strProp("程序任务与自动化钩子：工作目录的绝对路径（先用 todo_workspace_list 查可选目录）。"),
-				"shell":      strProp("仅程序任务：powershell（默认）或 cmd。"),
-				"permission": strProp("仅程序任务：workspace-write（默认，命令在沙箱内只能写工作目录）或 full（不受限，谨慎使用）。"),
-				"enabled":    boolProp("是否启用，默认 true。"),
+				"shell":          strProp("仅程序任务：powershell（默认）或 cmd。"),
+				"permission":     strProp("仅程序任务：workspace-write（默认，命令在沙箱内只能写工作目录）或 full（不受限，谨慎使用）。"),
+				"enabled":        boolProp("是否启用，默认 true。"),
 			}, "title", "description", "schedule")),
 		Run: runTodoTaskCreate,
 	}

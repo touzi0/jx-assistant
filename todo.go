@@ -14,9 +14,9 @@ package main
 //     模型）。默认进 OS 级沙箱（修改工作区），任务上可显式改成完全访问；
 //     退出码与输出节选进执行记录。
 //   - hook（自动化钩子）：到点先跑一条**检查命令**（与程序任务同一套执行体：shell、
-//     工作目录、沙箱、超时），命令把发现的记录以 JSON 打到 stdout
-//     （{"events":[{id,title,detail,time}]}，也认邮件技能 fetch.py 结果文件的 messages
-//     与 ERP 技能 query 的 records 形状），调度器按关键词过滤、按事件 id 去重，
+//     工作目录、沙箱、超时），命令把发现的记录以 JSON 打到 stdout，只认一种协议
+//     {"events":[{id,title,detail,time}]}（输出整理成这个形状是命令自己的事，钩子
+//     不替用户翻译别的格式），调度器按关键词过滤、按事件 id 去重，
 //     **有新增才唤起 AI**——走与 AI 任务完全相同的两条投递（长期助理 / 新工作
 //     任务），把事件清单连同任务描述发给它；没新增就什么都不做，不占模型。
 //     钩子只有这一种形态，没有"监控邮件 / 监控 ERP"之类的预制类型——用户要监控
@@ -862,7 +862,7 @@ type todoRequest struct {
 	Shell       string      `json:"shell"`
 	Permission  string      `json:"permission"`
 	Enabled     *bool       `json:"enabled"`
-	Done        *bool       `json:"done"` // 标记完成 / 重新打开（仅 update：完成是终态归档，调度随之停）
+	Done        *bool       `json:"done"`           // 标记完成 / 重新打开（仅 update：完成是终态归档，调度随之停）
 	Hook        *HookConfig `json:"hook,omitempty"` // 仅 hook 类：source/params/condition（状态字段由调度器维护）
 }
 
@@ -938,7 +938,7 @@ func (s *todoScheduler) create(r todoRequest) (*TaskView, error) {
 	ts := time.Now().UnixMilli()
 	t := &TaskItem{
 		ID: "task-" + newID()[:8], Title: title, Description: description,
-		Enabled: r.Enabled == nil || *r.Enabled,
+		Enabled:  r.Enabled == nil || *r.Enabled,
 		Executor: executor, Schedule: *r.Schedule,
 		Dir: dir, Command: command, Shell: shell, Permission: perm, Target: target,
 		CreatedAt: ts, UpdatedAt: ts,
@@ -1555,109 +1555,46 @@ func decodeJSON(s string) (any, error) {
 	return v, err
 }
 
-// normalizeHookEvents 把几种常见输出形状收敛成事件清单：通用 {"events":[…]}；
-// 邮件技能 fetch.py 的结果文件 {"messages":[{uid,from,subject,body_text,…}]}；
-// ERP 技能 query / 列表接口的 {"records":[…]}（或 data.records / data.list）；
-// 以及裸数组。每条事件要有去重键 id（id/uid/uidl），没有就按 标题|时间 合成；
-// 标题缺省从 *No 单号 + 名称拼，正文缺省用整条记录 JSON（AI 看得到金额等字段）。
+// normalizeHookEvents 读检查命令输出的事件清单：只认一种协议
+// {"events":[{id,title,detail,time}]}。不替用户把别的输出形状（邮件技能的结果文件、
+// ERP 接口的记录列表……）翻译成事件——钩子就是"跑命令、读结果"，要监控什么由命令
+// 自己把输出整理成这个形状。数组里不是对象的条目跳过；没有 id 的事件按 标题|时间
+// 合成去重键。
 func normalizeHookEvents(doc any) ([]HookEvent, error) {
-	var items []any
-	switch v := doc.(type) {
-	case []any:
-		items = v
-	case map[string]any:
-		switch {
-		case pickArray(v, "events") != nil:
-			items = pickArray(v, "events")
-		case pickArray(v, "messages") != nil:
-			items = pickArray(v, "messages")
-		case pickArray(v, "records", "list") != nil:
-			items = pickArray(v, "records", "list")
-		default:
-			switch data := v["data"].(type) {
-			case []any:
-				items = data
-			case map[string]any:
-				items = pickArray(data, "records", "list")
-			}
-		}
+	obj, ok := doc.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("检查命令输出的 JSON 应是 {\"events\":[…]} 对象")
 	}
-	if items == nil {
-		return nil, fmt.Errorf("JSON 里没有 events / messages / records 数组")
+	items, ok := obj["events"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("JSON 里没有 events 数组")
 	}
 	out := []HookEvent{}
 	for _, it := range items {
-		if e, ok := hookEventFrom(it); ok {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		if e, ok := hookEventFrom(m); ok {
 			out = append(out, e)
 		}
 	}
 	return out, nil
 }
 
-// pickArray 取对象里第一个非空数组的值（按给定键顺序）。
-func pickArray(m map[string]any, keys ...string) []any {
-	for _, k := range keys {
-		if arr, ok := m[k].([]any); ok {
-			return arr
-		}
-	}
-	return nil
-}
-
-// hookEventFrom 把一条记录归一化成事件；拼不出去重键的丢弃（无法去重的事件
-// 不该触发）。
-func hookEventFrom(it any) (HookEvent, bool) {
-	m, ok := it.(map[string]any)
-	if !ok {
-		if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
-			return HookEvent{ID: "auto:" + s, Title: s}, true
-		}
-		return HookEvent{}, false
-	}
-	str := func(keys ...string) string {
-		for _, k := range keys {
-			switch v := m[k].(type) {
-			case string:
-				if strings.TrimSpace(v) != "" {
-					return strings.TrimSpace(v)
-				}
-			case float64:
-				return strconv.FormatFloat(v, 'f', -1, 64)
-			}
+// hookEventFrom 读协议里的一条事件（id/title/detail/time 四个字段；数字也当字符串）。
+// 没有 id 的按 标题|时间 合成去重键，两者都没有的丢弃（无法去重的事件不该触发）。
+func hookEventFrom(m map[string]any) (HookEvent, bool) {
+	str := func(k string) string {
+		switch v := m[k].(type) {
+		case string:
+			return strings.TrimSpace(v)
+		case float64:
+			return strconv.FormatFloat(v, 'f', -1, 64)
 		}
 		return ""
 	}
-	e := HookEvent{
-		ID:    str("id", "uid", "uidl", "event_id"),
-		Title: str("title", "subject", "name"),
-		Time:  str("time", "date", "createTime", "created_at", "createdAt"),
-	}
-	e.Detail = str("detail", "body_text", "body", "summary", "text")
-	if from := str("from", "sender"); from != "" {
-		// 邮件类：正文前面补发件人（AI 第一眼要知道是谁来的）
-		e.Detail = "发件人：" + from + "\n" + e.Detail
-	}
-	if e.Title == "" {
-		// 单据类记录：单号（任意 *No 字段，按键名排序保证稳定）+ 合作方/物料名
-		no, name := "", ""
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if strings.HasSuffix(k, "No") && no == "" {
-				no = str(k)
-			}
-		}
-		name = str("partnerName", "name", "materialName", "handler", "customerName", "supplierName")
-		e.Title = strings.TrimSpace(no + " " + name)
-	}
-	if e.Detail == "" {
-		if b, err := json.Marshal(m); err == nil {
-			e.Detail = string(b)
-		}
-	}
+	e := HookEvent{ID: str("id"), Title: str("title"), Detail: str("detail"), Time: str("time")}
 	if e.ID == "" {
 		if e.Title == "" && e.Time == "" {
 			return HookEvent{}, false

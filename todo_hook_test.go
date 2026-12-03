@@ -1,8 +1,8 @@
 package main
 
 // 自动化钩子（executor=hook）的纯函数与判断链路测试：
-//   - 检查命令输出的解析：夹带日志噪声、多行缩进 JSON、三种常见形状（通用 events /
-//     邮件技能 fetch.py 结果文件的 messages / ERP 技能 query 的 records）；
+//   - 检查命令输出的解析：夹带日志噪声、多行缩进 JSON；只认 {"events":[…]} 一种协议
+//     （邮件技能结果文件的 messages、ERP 接口的 records、裸数组等别的形状一律不认）；
 //   - 触发条件的过滤；
 //   - 钩子就是一条命令：命令与工作目录必填，条件可选可改可清，改回 AI 任务时配置随之清掉；
 //   - 首次检查建基线不唤起 → 同一批事件不重复唤起 → 新事件才唤起，消息里带着
@@ -21,7 +21,7 @@ func TestHookLastJSONDocument(t *testing.T) {
 		ok       bool
 	}{
 		{"纯 JSON", `{"events":[]}`, true},
-		{"缩进多行", "{\n \"ok\": true,\n \"records\": [\n  {\"id\": 1}\n ]\n}", true},
+		{"缩进多行", "{\n \"ok\": true,\n \"events\": [\n  {\"id\": 1}\n ]\n}", true},
 		{"前面有日志噪声", "[账号] ly***@qq.com | 协议 IMAP\n---- 拉取完成: 0/0 封 ----\n{\"events\":[{\"id\":\"9\"}]}", true},
 		{"噪声里也有花括号但不是行首文档", "  [进度] {x}\n{\"events\":[]}", true},
 		{"尾随文本", "{\"events\":[]}\nCSV: foo.csv", true},
@@ -51,36 +51,37 @@ func TestHookNormalizeEvents(t *testing.T) {
 		t.Fatalf("没有 id 的事件应合成去重键, got %+v", events[1])
 	}
 
-	// 邮件技能 fetch.py 的 --out 文件
-	events, err = normalizeHookEvents(hookTestJSON(t, `{"account_masked":"ly***@qq.com","count":1,"messages":[{"uid":1001,"date":"2026-12-04 09:58:00","from":"张三 <zs@example.com>","to":"ly@qq.com","subject":"询价：保护膜","body_text":"您好，想问一下…","summary":"您好"}]}`))
+	// 单据类监控同理：命令自己把记录整理成 events（一条编造的销售订单，正文带单号/客户/金额）
+	events, err = normalizeHookEvents(hookTestJSON(t, "{\n \"events\": [\n  {\n   \"id\": \"9000000000000000001\",\n   \"title\": \"SO209901010001 示例客户\",\n   \"detail\": \"{\\\"salesOrderNo\\\":\\\"SO209901010001\\\",\\\"partnerName\\\":\\\"示例客户\\\",\\\"totalIncl\\\": 1234.5}\",\n   \"time\": \"2026-01-01 10:00:00\"\n  }\n ]\n}"))
 	if err != nil || len(events) != 1 {
-		t.Fatalf("邮件形状解析失败: %v %+v", err, events)
+		t.Fatalf("events 形状解析失败: %v %+v", err, events)
 	}
 	e := events[0]
-	if e.ID != "1001" || e.Title != "询价：保护膜" || !strings.Contains(e.Detail, "zs@example.com") || e.Time != "2026-12-04 09:58:00" {
-		t.Fatalf("邮件字段映射不对: %+v", e)
+	if e.ID != "9000000000000000001" || !strings.Contains(e.Title, "SO209901010001") || !strings.Contains(e.Title, "示例客户") ||
+		!strings.Contains(e.Detail, "totalIncl") || e.Time != "2026-01-01 10:00:00" {
+		t.Fatalf("事件字段不对: %+v", e)
+	}
+	// 数字 id 也当字符串
+	if events, err = normalizeHookEvents(hookTestJSON(t, `{"events":[{"id":1001,"title":"x"}]}`)); err != nil || len(events) != 1 || events[0].ID != "1001" {
+		t.Fatalf("数字 id 解析不对: %v %+v", err, events)
+	}
+	// 数组里不是对象的条目跳过；协议外的字段不映射（subject/from 只当不存在）
+	events, err = normalizeHookEvents(hookTestJSON(t, `{"events":["裸字符串",{"id":"7","subject":"询价","from":"a@b.c","time":"2026-01-01 09:00:00"}]}`))
+	if err != nil || len(events) != 1 || events[0].ID != "7" || events[0].Title != "" || events[0].Detail != "" {
+		t.Fatalf("协议外的字段不应被映射: %v %+v", err, events)
 	}
 
-	// ERP 技能 query 的 stdout：records 里没有 title，按单号 + 合作方拼；正文用整条记录
-	events, err = normalizeHookEvents(hookTestJSON(t, "{\n \"ok\": true,\n \"records\": [\n  {\n   \"id\": 2118530384713826305,\n   \"salesOrderNo\": \"SO202611060001\",\n   \"partnerName\": \"京东方\",\n   \"totalIncl\": 8280.0,\n   \"createTime\": \"2026-11-06 10:00:00\"\n  }\n ]\n}"))
-	if err != nil || len(events) != 1 {
-		t.Fatalf("ERP 形状解析失败: %v %+v", err, events)
-	}
-	e = events[0]
-	if !strings.HasPrefix(e.ID, "211853038471382") || !strings.Contains(e.Title, "SO202611060001") || !strings.Contains(e.Title, "京东方") ||
-		!strings.Contains(e.Detail, "totalIncl") || e.Time != "2026-11-06 10:00:00" {
-		t.Fatalf("ERP 字段映射不对: %+v", e)
-	}
-
-	// 裸数组与 data.records 嵌套
-	if events, err = normalizeHookEvents(hookTestJSON(t, `[{"id":1,"title":"x"}]`)); err != nil || len(events) != 1 || events[0].ID != "1" {
-		t.Fatalf("裸数组解析不对: %v %+v", err, events)
-	}
-	if events, err = normalizeHookEvents(hookTestJSON(t, `{"data":{"total":2,"records":[{"id":"a"},{"id":"b"}]}}`)); err != nil || len(events) != 2 {
-		t.Fatalf("data.records 解析不对: %v %+v", err, events)
-	}
-	if _, err = normalizeHookEvents(hookTestJSON(t, `{"ok":true,"total":0}`)); err == nil {
-		t.Fatal("没有事件数组应报错")
+	// 只认一种协议：邮件技能 fetch.py 的 messages、ERP 接口的 records、data.records、裸数组都不认
+	for name, in := range map[string]string{
+		"messages": `{"count":1,"messages":[{"uid":1001,"subject":"询价"}]}`,
+		"records":  `{"ok":true,"records":[{"id":1,"salesOrderNo":"SO1"}]}`,
+		"data":     `{"data":{"total":2,"records":[{"id":"a"},{"id":"b"}]}}`,
+		"裸数组":      `[{"id":1,"title":"x"}]`,
+		"没数组":      `{"ok":true,"total":0}`,
+	} {
+		if ev, err := normalizeHookEvents(hookTestJSON(t, in)); err == nil {
+			t.Fatalf("%s 形状不该被认: %+v", name, ev)
+		}
 	}
 
 	// stdout 里没有 JSON 文档就报错（结果只认 stdout，不读什么结果文件）

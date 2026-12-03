@@ -575,7 +575,7 @@
         '<option value="powershell"' + (f.shell === 'powershell' ? ' selected' : '') + '>PowerShell</option>' +
         '<option value="cmd"' + (f.shell === 'cmd' ? ' selected' : '') + '>CMD</option></select>') +
       (hook
-        ? '<p class="td-hint span2">到点在工作目录运行它；命令把 <code>{"events":[{"id","title","detail","time"}]}</code> 打到 stdout 就算一次检查（也认邮件 fetch.py 结果文件的 messages、ERP 查询输出的 records 形状）。按 id 去重，有新增才唤起 AI。</p>'
+        ? '<p class="td-hint span2">到点在工作目录运行它；命令把 <code>{"events":[{"id","title","detail","time"}]}</code> 打到 stdout 就算一次检查（只认这一种形状，别的输出格式请在命令里自己转）。按 id 去重，有新增才唤起 AI。</p>'
         : '') +
       field('工作目录',
         '<select id="td-f-dir-sel"><option value="">— 从常用目录里挑 —</option>' + wsOptions + '</select>' +
