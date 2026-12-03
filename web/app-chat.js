@@ -721,6 +721,14 @@ function bindProcToggle(row) {
     if (open) pinViewForRead(row);
   };
   if (!row.classList.contains('open')) hideEl(row.querySelector('.proc-body'));
+  // 抬头次要文字是单行省略（style.css .proc-head .p-sub）：长句被截掉的部分
+  // 挂到 title 里，桌面悬停可看全文（短标签不必）；极长的标签（MCP 工具全名
+  // 之类）同理
+  row.querySelectorAll('.proc-head .p-sub').forEach((sub) => {
+    if (!sub.title && sub.textContent.length > 20) sub.title = sub.textContent;
+  });
+  const name = row.querySelector('.proc-head .p-name');
+  if (name && !name.title && name.textContent.length > 24) name.title = name.textContent;
 }
 
 // 单行折叠过程行（文本正文）：提示词材料各区与变更行共用
@@ -872,6 +880,7 @@ function foldRow(rounds, seq, notes) {
     ' 个回合发给模型的是精简版（保留用户输入与正文、工具调用名与参数；省略思考过程、工具结果与环境快照，原文可经历史查询工具读取）';
   if (!notes || !notes.length) {
     row.innerHTML = '<div class="proc-head"><span class="p-name">已折叠</span><span class="p-sub">' + sub + '</span></div>';
+    row.querySelector('.p-sub').title = sub; // 单行省略后的全文（这句没有可展开的正文）
     return row;
   }
   row.innerHTML =
@@ -902,7 +911,12 @@ function deliveryNotesRow(ms, seq) {
   const name = head.querySelector('.dn-status');
   name.textContent = single ? (single.fail ? '交付失败' : '交付成功') : '交付结果';
   if (single) name.classList.add(single.fail ? 'fail' : 'ok');
-  head.appendChild(document.createTextNode(' · '));
+  // 分隔点单独成块（不收缩、不换行，style.css .dn-sep）：裸文本节点在 flex 里
+  // 是匿名项，窄屏下会被挤得只剩一个「·」
+  const sep = document.createElement('span');
+  sep.className = 'dn-sep';
+  sep.textContent = ' · ';
+  head.appendChild(sep);
   // 抬头摘要单行省略（全文在 title 与展开正文里）：单条 = 去掉题头的那一句；
   // 多条 = 「共 N 个 · 成功 a · 失败 b：失败的文件名」
   if (single) {

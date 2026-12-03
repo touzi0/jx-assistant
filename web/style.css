@@ -682,8 +682,10 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
    字号：面板挂在 .msg-col 内，--chat-fs 是设置里「字体大小」的落点——这里
    一律用 em 相对值继承它，不写死 px，改设置时整块跟着变。 */
 .file-panel .proc-head { cursor: pointer; }
-/* 折叠行上的总按钮：作用于本批全部文件 */
+/* 折叠行上的总按钮：作用于本批全部文件。不收缩、不换行（与 .fp-btn 同口径：
+   窄屏上「全部撤回」四个字不能被挤成两行） */
 .fp-undo {
+  flex: none; white-space: nowrap;
   margin-left: auto; border: 1px solid var(--border-2); background: none;
   color: var(--text-3); font: inherit; font-size: .93em; border-radius: 6px;
   padding: 2px 10px; cursor: pointer;
@@ -878,8 +880,8 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 }
 .dc-head { display: flex; align-items: center; gap: 8px; padding: 8px 13px; }
 .dc-head svg { width: 15px; height: 15px; color: var(--accent); flex: none; }
-.dc-title { font-weight: 600; font-size: .93em; }
-.dc-count { font-size: .93em; color: var(--text-3); }
+.dc-title { font-weight: 600; font-size: .93em; flex: none; white-space: nowrap; }
+.dc-count { font-size: .93em; color: var(--text-3); flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 行内动作按钮（本机：打开 / 右侧查看 / 在文件夹中打开；远程：下载 / 右侧查看）：
    整行也可点，按钮各自独立。
    文件名区与按钮区**地位对等**：两块的宽（文件名区最小宽 = 按钮区实际宽）
@@ -947,7 +949,7 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 .act-resume { color: var(--accent); font-weight: 600; }
 .act-resume:hover { color: var(--accent); background: var(--chip); }
 .act-copy {
-  display: flex; align-items: center; gap: 5px;
+  display: flex; align-items: center; gap: 5px; flex: none; white-space: nowrap;
   background: none; border: none; color: var(--text-3);
   font-size: .93em; cursor: pointer; padding: 4px 6px; border-radius: 6px;
 }
@@ -1062,8 +1064,21 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
   transition: transform .1s; transform: rotate(-90deg);
 }
 .proc-row.open .p-chev { transform: rotate(0); }
-.proc-head .p-name { color: var(--text-2); }
-.proc-head .p-sub { color: var(--text-3); font-size: .93em; }
+/* 抬头标签不收缩、不换行；次要文字单行省略（2026-12-03 用户口径：折叠成一行就是
+   想它不占空间，窄屏（手机 360~393px）上「交付成功」「已折叠」这类标签被挤成
+   一字一行绝不允许——放不下就省略号，全文在 title 里）。此前两者都是默认的
+   flex: 0 1 auto + 可换行：flex 按基数比例分摊收缩，长摘要一边把旁边的短标签
+   一起压小，CJK 文字的最小内容宽只有一个字，标签就竖了起来 */
+.proc-head .p-name {
+  flex: none; white-space: nowrap; color: var(--text-2);
+  /* 极长标签（如 MCP 工具全名）窄屏放不下：省略号，不溢出也不竖排。上限减去
+     前面小箭头 12px + 间距 6px（带箭头的行都这样排；不带的只是提前 18px 触发） */
+  max-width: calc(100% - 18px); overflow: hidden; text-overflow: ellipsis;
+}
+.proc-head .p-sub {
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text-3); font-size: .93em;
+}
 .proc-row.running .p-name, .proc-row.running .p-sub { color: var(--amber); }
 .proc-body { padding: 1px 5px 6px 23px; }
 .proc-body .pb-cap { color: var(--text-3); font-size: .93em; margin: 5px 0 3px; font-weight: 500; }
@@ -1097,8 +1112,13 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
   transition: transform .1s; transform: rotate(-90deg); margin-left: auto;
 }
 .compact-card.open .cc-chev { transform: rotate(0); }
-.compact-card .cc-title { font-weight: 500; font-size: .93em; }
-.compact-card .cc-sub { font-size: .93em; color: var(--text-3); }
+/* 卡片头同折叠行口径：标题不收缩不换行，副标单行省略（窄屏上「此处发生了一次
+   压缩」曾折成三行、一字一行） */
+.compact-card .cc-title { font-weight: 500; font-size: .93em; flex: none; white-space: nowrap; }
+.compact-card .cc-sub {
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: .93em; color: var(--text-3);
+}
 .compact-card .cc-body { padding: 4px 13px 10px; }
 .compact-card .cc-body .tk-text {
   white-space: pre-wrap; word-break: break-word; color: var(--text-2);
@@ -1113,11 +1133,13 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
    标签 + 注记原文 */
 .dnote-row .dn-status.ok { color: var(--green); font-weight: 500; }
 .dnote-row .dn-status.fail { color: var(--danger); font-weight: 500; }
-.dnote-row .dn-counts { flex: none; }
+/* 状态词/分隔点/计数都是「不收缩、不换行」的整块（.p-name 已带 flex: none +
+   nowrap，这里补齐另两样），只有摘要 .dn-brief 让位省略 */
+.dnote-row .dn-sep, .dnote-row .dn-counts { flex: none; white-space: nowrap; }
+.dnote-row .dn-c.fail { color: var(--danger); font-weight: 500; }
 .dnote-row .dn-brief {
   flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.dnote-row .dn-c.fail { color: var(--danger); font-weight: 500; }
 .dnote-row .dn-item { display: flex; align-items: flex-start; gap: 8px; }
 .dnote-row .dn-item + .dn-item { margin-top: 6px; }
 .dnote-row .dn-tag { flex: none; font-size: .93em; line-height: 1.7; padding: 0 7px; border-radius: 8px; }
@@ -2524,7 +2546,7 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
 }
 @keyframes ap-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .ap-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
-.ap-head b { font-size: 13px; }
+.ap-head b { font-size: 13px; flex: none; white-space: nowrap; } /* 标题不收缩不换行，让位的只有后面省略号的那段 */
 .ap-head span { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 头部右侧成组（倒计时 / 停表 / 折叠按钮）：整组靠右，折叠按钮永远在最后一位。
    成组是为了不跟倒计时胶囊各抢一份 margin-left:auto（两个 auto 会把空档对半分，
@@ -3272,7 +3294,7 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
   max-height: 5.2em; overflow-y: auto;
 }
 .run-error .re-btn {
-  flex: none; border: 1px solid transparent; background: none; cursor: pointer;
+  flex: none; white-space: nowrap; border: 1px solid transparent; background: none; cursor: pointer;
   font: inherit; color: inherit; border-radius: 7px; padding: 1px 8px;
 }
 .run-error .re-btn:hover { background: rgba(192, 57, 43, .12); }
