@@ -362,13 +362,16 @@ func windowBelongsToUs(hwnd uintptr) bool {
 // 前后配合 SetForegroundWindow + WM_NULL：否则菜单在桌面别处点击时不收起
 // （Win32 通知图标的经典坑）。
 //
-// 置前没成时（程序在后台，前台锁拒绝）：菜单照样画出来，但输入永远到不了它，
-// TrackPopupMenu 的模态循环就永不返回——UI 线程被它占死，表现是主窗口点哪都
-// 没反应、托盘菜单能看见但每一项都点不动（2026-12-06「关掉独立窗口后全卡死」
-// 的现场：GetGUIThreadInfo 显示 INMENUMODE，菜单所有者是本托盘窗口）。
-// 这里不跟前台锁较劲，只保证循环一定能退出：菜单前 SetTimer 一个看门狗
-// （见 trayWndProcEntry 的 WM_TIMER 分支）——前台落到别的进程就 3 秒内收摊，
-// 否则最多 20 秒也收摊。菜单开关都落日志，下次再出事有据可查。
+// 菜单收摊看门狗（SetTimer，见 trayWndProcEntry 的 WM_TIMER 分支）是兜底而非
+// 主修。2026-12-06/07「关掉独立窗口后主窗口与托盘全点不动」的真因是主界面输入
+// 队列失灵（修法在 desktop_popout_windows.go 的 popoutAfterClose）：队列失灵时
+// 菜单一弹就收不到任何鼠标输入、TrackPopupMenu 的模态循环永不返回，UI 线程被
+// 它占死。生产日志（2026-12-07 00:59:18、01:00:20）里看门狗两次触发，每次 3 秒
+// 内收摊，把「永久卡死」缩成 3 秒——注意两次都是置前=true 时收不到输入，说明
+// 病根在队列不在前台锁。根修复之后该状态不应再出现；万一别的未知路径再造出
+// 同类失灵，这里是最后一段有界保险：前台落到别的进程就 3 秒内收摊，最多 20 秒
+// 也收摊。正常使用（几秒内选完/点别处自动收起）远在门槛之内，实测零误触发。
+// 菜单开关都落日志，下次再出事有据可查。
 func trayShowMenu(hwnd uintptr) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
