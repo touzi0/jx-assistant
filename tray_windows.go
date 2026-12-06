@@ -25,7 +25,6 @@ import (
 	"os"
 	"runtime/debug"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -56,21 +55,6 @@ const (
 	tpmBottomAlign = 0x0020
 	tpmReturnCmd   = 0x0100
 
-	wmTimer = 0x0113
-
-	// trayMenuTimerId / trayMenuTickMs / trayMenuTimeoutMs：右键菜单的「收摊
-	// 看门狗」。TrackPopupMenu 是模态循环：菜单一旦收不到输入就永远不返回，
-	// 整个 UI 线程被它占住（主窗口点不动、托盘菜单项点了没反应——2026-12-06
-	// 两条卡死报告的现场就是它）。定时器在菜单循环里照常派发（见
-	// trayWndProcEntry 的 WM_TIMER 分支）：
-	//   · 每 trayMenuTickMs 检查一次「前台是不是已经落到别的进程手里」——是的话
-	//     菜单永远等不到输入，立刻 EndMenu 收摊（症状只持续几秒）；
-	//   · 否则继续等，直到 trayMenuTimeoutMs 硬上限（用户开了菜单去干别的，
-	//     最多占住 UI 线程这么久）。
-	trayMenuTimerId   = 0x4A11
-	trayMenuTickMs    = 3000
-	trayMenuTimeoutMs = 20000
-
 	trayCmdOpen   = 100
 	trayCmdReload = 101
 	trayCmdExit   = 102
@@ -90,13 +74,7 @@ var (
 	procGetCursorPos       = trayUser32.NewProc("GetCursorPos")
 	procLoadImageW         = trayUser32.NewProc("LoadImageW")
 	procPostQuitMessage    = trayUser32.NewProc("PostQuitMessage")
-	procSetTimerW          = trayUser32.NewProc("SetTimer")
-	procKillTimerW         = trayUser32.NewProc("KillTimer")
-	procEndMenuW           = trayUser32.NewProc("EndMenu")
 )
-
-// trayMenuDeadline 菜单收摊的硬上限时刻（unix 毫秒；WM_TIMER 分支里读）。
-var trayMenuDeadline int64
 
 // notifyIconDataW 镜像 NOTIFYICONDATAW（x64 布局：按声明顺序自然对齐后 976
 // 字节，与官方一致；字段顺序不可改动）。
@@ -326,32 +304,12 @@ func trayWndProcEntry(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	}
-	// 菜单收摊看门狗（trayShowMenu 里 SetTimer 设的）：菜单循环还在跑，
-	// 说明 TrackPopupMenu 一直没等到选择/取消。两种收摊理由：
-	//   ① 前台已经落到别的进程（菜单永远等不到输入）——立刻收，别让用户对着
-	//      一个点不动的菜单和卡死的界面干等；
-	//   ② 到了硬上限（用户开着菜单去干别的）——收掉，把 UI 线程还回去。
-	if msg == wmTimer && wp == trayMenuTimerId {
-		if fg, _, _ := procGetForegroundWindow.Call(); fg != 0 && !windowBelongsToUs(fg) {
-			procKillTimerW.Call(hwnd, trayMenuTimerId)
-			r, _, _ := procEndMenuW.Call()
-			log.Printf("[托盘] 右键菜单收不到输入（前台在别的进程 0x%x 手里，前台锁拒绝置前）：已立刻收起，避免 UI 线程被模态循环占死", fg)
-			return r
-		}
-		if time.Now().UnixMilli() >= atomic.LoadInt64(&trayMenuDeadline) {
-			procKillTimerW.Call(hwnd, trayMenuTimerId)
-			r, _, _ := procEndMenuW.Call()
-			log.Printf("[托盘] 右键菜单超过 %d 秒未关闭：已强制收起，UI 线程归还消息循环", trayMenuTimeoutMs/1000)
-			return r
-		}
-		procSetTimerW.Call(hwnd, trayMenuTimerId, trayMenuTickMs, 0) // 再等一轮
-		return 0
-	}
 	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
 	return r
 }
 
-// windowBelongsToUs 窗口是否属于本进程（判断前台有没有落到别人手里）。
+// windowBelongsToUs 窗口是否属于本进程（pqReviveIfIdle 判断队列里的活动窗口
+// 是不是自己的，见 desktop_windows.go / desktop_popout_windows.go）。
 func windowBelongsToUs(hwnd uintptr) bool {
 	var pid uint32
 	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
@@ -362,16 +320,12 @@ func windowBelongsToUs(hwnd uintptr) bool {
 // 前后配合 SetForegroundWindow + WM_NULL：否则菜单在桌面别处点击时不收起
 // （Win32 通知图标的经典坑）。
 //
-// 菜单收摊看门狗（SetTimer，见 trayWndProcEntry 的 WM_TIMER 分支）是兜底而非
-// 主修。2026-12-06/07「关掉独立窗口后主窗口与托盘全点不动」的真因是主界面输入
-// 队列失灵（修法在 desktop_popout_windows.go 的 popoutAfterClose）：队列失灵时
-// 菜单一弹就收不到任何鼠标输入、TrackPopupMenu 的模态循环永不返回，UI 线程被
-// 它占死。生产日志（2026-12-07 00:59:18、01:00:20）里看门狗两次触发，每次 3 秒
-// 内收摊，把「永久卡死」缩成 3 秒——注意两次都是置前=true 时收不到输入，说明
-// 病根在队列不在前台锁。根修复之后该状态不应再出现；万一别的未知路径再造出
-// 同类失灵，这里是最后一段有界保险：前台落到别的进程就 3 秒内收摊，最多 20 秒
-// 也收摊。正常使用（几秒内选完/点别处自动收起）远在门槛之内，实测零误触发。
-// 菜单开关都落日志，下次再出事有据可查。
+// 菜单的打开与返回各落一行日志。2026-12-06/07「关掉独立窗口后主窗口与托盘全
+// 点不动」的真因是主界面输入队列失灵（修法在 desktop_popout_windows.go 的
+// popoutAfterClose），当时随根因排查加过一段「菜单收摊看门狗」（SetTimer +
+// EndMenu），生产里触发过两次——但病根在队列，收摊菜单救不回主窗口的点击，
+// 用户端无可感知价值，遂撤：日志对「打开右键菜单」却迟迟等不来「菜单返回」
+// 的配对缺失，本身就是同类失灵复发的排查信号，不靠看门狗兜。
 func trayShowMenu(hwnd uintptr) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
@@ -389,15 +343,11 @@ func trayShowMenu(hwnd uintptr) {
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	fg, _, _ := procSetForegroundWindow.Call(hwnd)
 	log.Printf("[托盘] 打开右键菜单（置前=%v，位置 %d,%d）", fg != 0, pt.x, pt.y)
-	// 收摊看门狗：每 3 秒查一次前台归属，硬上限 20 秒（理由见常量注释）
-	atomic.StoreInt64(&trayMenuDeadline, time.Now().Add(trayMenuTimeoutMs*time.Millisecond).UnixMilli())
-	procSetTimerW.Call(hwnd, trayMenuTimerId, trayMenuTickMs, 0)
 	// x64 下 TrackPopupMenu 的 x、y 是各自独立的参数位，不能像 32 位那样
 	// 打包成 x|y<<16 传一个槽（菜单会弹去屏幕外）；负坐标（多显示器左侧）
 	// 经 int32→uintptr 二进制补码直传。
 	cmd, _, _ := procTrackPopupMenu.Call(menu, tpmRightButton|tpmBottomAlign|tpmReturnCmd,
 		uintptr(int32(pt.x)), uintptr(int32(pt.y)), 0, hwnd, 0)
-	procKillTimerW.Call(hwnd, trayMenuTimerId)
 	procPostMessageW.Call(hwnd, wmNull, 0, 0)
 	log.Printf("[托盘] 菜单返回 cmd=%d", int32(cmd))
 	switch cmd {
