@@ -19,7 +19,10 @@ package main
 //     下载/安装明细（market_events.jsonl）与条目归属 owner；
 //   - 发布/下架见 market_publish.go（用户端点 /api/market/publish、/api/market/unpublish，
 //     这两个端点除 X-Jxai-User 外还带 X-Jxai-Device 设备头——服务端三要素审计
-//     「用户名+设备名+IP」，缺设备头 403；归属校验在服务端；下架=进服务端回收站）。
+//     「用户名+设备名+IP」，缺设备头 403；归属校验在服务端；下架=进服务端回收站）；
+//   - 更新申请（2026-12「人人可发布更新」）：非本人条目的上传由服务端转成更新申请
+//     （响应 request:{…}），GET /api/market/requests 拉本人提交过的申请（市场页
+//     「我的申请」页签）；清单版本低于本机记账版本 = 服务端回滚/撤回，客户端跟着退。
 
 import (
 	"bytes"
@@ -57,6 +60,11 @@ type marketEntryIn struct { // 服务器清单条目
 	// 姓名比对只是为了决定显不显示「更新发布 / 删除」按钮（纯 UX，不是安全边界）。
 	// 老条目为空 → 谁的卡片上都没有管理按钮。
 	Owner string `json:"owner,omitempty"`
+	// Changelog / PublishedBy 本版的更新说明与实际发布人（jxai-server 2026-12 随清单下发，
+	// 老服务器没有）。归属 owner 不变时 publishedBy 表示「这一版是谁贡献的」（更新申请
+	// 被管理员批准后发布的包）——卡片上与 owner 不同才显示「最近贡献」。
+	Changelog   string `json:"changelog,omitempty"`
+	PublishedBy string `json:"publishedBy,omitempty"`
 }
 
 type marketManifestIn struct {
@@ -78,6 +86,34 @@ type marketEntryOut struct {
 	// 升级）。前端据此不给「安装/卸载」（市场不该覆盖内置组件），只提示去
 	// 设置 → 组件 关开关。
 	BuiltIn bool `json:"builtin,omitempty"`
+	// Mine 条目归属 owner 等于本机发布者姓名（纯 UX：决定卡片显示「发布更新」还是
+	// 「提交更新」；真正的分流在服务端——它按 用户名+设备 双因子判创建者，不是本人
+	// 的一律转成更新申请，客户端判错了也只是按钮文案不同，服务端消息会说明结果）。
+	Mine bool `json:"mine,omitempty"`
+	// CanRequest 可提交更新申请：已安装、非本人条目、清单带版本号（申请要基于一个市场
+	// 版本提出）。MCP 条目不走客户端上传，恒为 false。
+	CanRequest bool `json:"canRequest,omitempty"`
+	// Downgrade 清单版本低于本机记账版本（服务端回滚/撤回后清单指回旧版）：客户端要
+	// 跟着退，按钮文案显示「回退」而不是「更新」。版本号不是 SemVer 时比不出方向，按升级处理。
+	Downgrade bool `json:"downgrade,omitempty"`
+}
+
+// marketRequestOut 我提交的更新申请（透传服务端 GET /api/market/requests；字段名以
+// jxai-server marketrequest.go 为准，改动需同步）。目标条目 id 的字段名是 item
+// （避免与申请自身的 id 撞名）。status ∈ pending / approved / rejected / merged / superseded。
+type marketRequestOut struct {
+	ID               int    `json:"id"`
+	Type             string `json:"type"`
+	Item             string `json:"item"`
+	Name             string `json:"name"`
+	BaseVersion      string `json:"baseVersion"`
+	ProposedVersion  string `json:"proposedVersion"`
+	Status           string `json:"status"`
+	Message          string `json:"message"`
+	Reason           string `json:"reason"`
+	ResultingVersion string `json:"resultingVersion"`
+	CreatedAt        string `json:"createdAt"`
+	ReviewedAt       string `json:"reviewedAt"`
 }
 
 // marketMe 本机发布者身份（用于前端显隐「更新发布 / 删除」按钮的 UX 比对；
@@ -98,12 +134,18 @@ type marketView struct {
 	Components []marketEntryOut `json:"components"`
 	Plugins    []marketEntryOut `json:"plugins"`
 	Mcps       []marketEntryOut `json:"mcps"`
+	// Requests 本机发布者提交过的更新申请（市场页「我的申请」页签；服务端旁路接口，
+	// 拉不到就是空数组——不拖垮市场页）。
+	Requests []marketRequestOut `json:"requests"`
 }
 
 type marketInstallRec struct {
 	Version     string `json:"version"`
 	Key         string `json:"key,omitempty"` // plugin: name@market；component: 组件目录名；skill: 技能 id
 	InstalledAt string `json:"installedAt"`
+	// SHA256 装时记下清单里的包哈希：后续「本机内容被改过」检测的基线（本期只记账，
+	// 不做检测——技能目录算不出稳定哈希）。
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type marketCacheEntry struct {
@@ -270,7 +312,7 @@ func (a *App) marketMe() *marketMe {
 }
 
 func (a *App) buildMarketView() marketView {
-	v := marketView{Skills: []marketEntryOut{}, Components: []marketEntryOut{}, Plugins: []marketEntryOut{}, Mcps: []marketEntryOut{}, Me: a.marketMe()}
+	v := marketView{Skills: []marketEntryOut{}, Components: []marketEntryOut{}, Plugins: []marketEntryOut{}, Mcps: []marketEntryOut{}, Requests: []marketRequestOut{}, Me: a.marketMe()}
 	raw := strings.TrimSpace(a.Cfg.MarketURL)
 	if raw == "" {
 		if a.Cfg.RemoteAccess.Host != "" && a.Cfg.RemoteAccess.Port > 0 {
@@ -292,11 +334,46 @@ func (a *App) buildMarketView() marketView {
 	v.Components = a.decorateEntries("component", man.Components, recs)
 	v.Plugins = a.decorateEntries("plugin", man.Plugins, recs)
 	v.Mcps = a.decorateEntries("mcp", man.Mcps, recs)
+	v.Requests = a.fetchMyRequests(raw)
 	return v
+}
+
+// fetchMyRequests 拉本机发布者提交过的更新申请（GET /api/market/requests，身份头同
+// 发布）。旁路数据：没设发布者姓名 / 老服务端没这个端点（404）/ 网络失败，一律
+// 静默为空数组——市场页不能因为「我的申请」拉不到就打不开。
+func (a *App) fetchMyRequests(rawURL string) []marketRequestOut {
+	out := []marketRequestOut{}
+	if a.marketUser() == "" {
+		return out
+	}
+	origin, err := marketOrigin(rawURL)
+	if err != nil {
+		return out
+	}
+	req, err := a.marketRequest(context.Background(), http.MethodGet, origin+"/api/market/requests", nil)
+	if err != nil {
+		return out
+	}
+	resp, err := marketHTTPClient.Do(req)
+	if err != nil {
+		return out
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return out
+	}
+	var body struct {
+		Requests []marketRequestOut `json:"requests"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body) == nil && len(body.Requests) > 0 {
+		out = body.Requests
+	}
+	return out
 }
 
 func (a *App) decorateEntries(typ string, in []marketEntryIn, recs map[string]marketInstallRec) []marketEntryOut {
 	out := make([]marketEntryOut, 0, len(in))
+	me := a.marketUser()
 	for _, e := range in {
 		o := marketEntryOut{marketEntryIn: e}
 		rec, hasRec := recs[typ+":"+e.ID]
@@ -341,6 +418,14 @@ func (a *App) decorateEntries(typ string, in []marketEntryIn, recs map[string]ma
 			}
 		}
 		o.Update = o.Installed && hasRec && rec.Version != "" && rec.Version != e.Version
+		if o.Update {
+			// 清单比本机低 = 服务端回滚/撤回了这一版，客户端跟着退（不可比的老版本号按升级处理）
+			if c, ok := compareVersions(e.Version, rec.Version); ok && c < 0 {
+				o.Downgrade = true
+			}
+		}
+		o.Mine = me != "" && e.Owner == me
+		o.CanRequest = typ != "mcp" && o.Installed && !o.Mine && e.Version != ""
 		out = append(out, o)
 	}
 	return out
@@ -414,53 +499,125 @@ func findRootWith(dir, file string) (string, error) {
 
 // installMarketSkillZip 装一个市场技能 zip 到 技能/user/<id>/（手动安装与
 // autoUpdateMarketSkills 共用；zip 由调用方经 marketDownloadZip 过 sha256 校验）。
-// 已有旧版先挪到同目录隐藏备份，新版装失败把备份还原回去——更新失败不掉技能，
-// 无人值守的自动更新尤其不能让技能凭空消失。
+// 更新走「新版先装到旁边、再两次换名」：解压与复制全在 技能/user/.<id>.new 里做完
+// （期间旧版原位可用），然后 旧目录→.<id>.bak、.new→<id>、删 .bak，任一步失败都
+// 把旧目录换回来——「技能不在位」的窗口从整段解压缩缩到两次 rename，无人值守的
+// 自动更新不会让技能在复制途中消失；进程若恰好在两次换名之间被杀，下次 listSkills
+// 发现「<id> 不在、.<id>.bak 在」会自动还原（recoverInterruptedSkillUpdates）。
 func (a *App) installMarketSkillZip(entry marketEntryIn, zipPath string) (*userSkillEntry, error) {
 	skillID := sanitizeSkillID(entry.ID)
+	if skillID == "" || builtinSkillIDs[skillID] {
+		return nil, fmt.Errorf("%s 不能作为市场技能 id（为空或与自带技能重名）", skillID)
+	}
 	userDir, err := a.userSkillsDir()
 	if err != nil {
 		return nil, err
 	}
-	dst := filepath.Join(userDir, skillID)
-	bak := ""
-	if dirExists(dst) { // 更新 = 旧版挪走暂存，装失败还原
-		bak = filepath.Join(userDir, "."+skillID+".bak")
-		_ = os.RemoveAll(bak)
-		if err := os.Rename(dst, bak); err != nil {
-			return nil, fmt.Errorf("挪开旧版本失败: %w", err)
-		}
-	}
-	restore := func() {
-		if bak != "" {
-			_ = os.RemoveAll(dst)
-			_ = os.Rename(bak, dst)
-		}
-	}
 	root, tmp, err := extractSkillZip(zipPath)
 	if err != nil {
-		restore()
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	// addUserSkill 按目录名定技能 id：先包一层以条目 id 命名的目录
-	wrap, err := os.MkdirTemp("", "jxmks-")
-	if err != nil {
-		restore()
+	// 内容体检（与手动安装口 addUserSkill 同一份判定）：空 SKILL.md / 只有 frontmatter
+	// 的包进来「列表没描述、read_skill 读不出」，在落位前拦下
+	if raw, err := os.ReadFile(filepath.Join(root, "SKILL.md")); err != nil {
+		return nil, fmt.Errorf("SKILL.md 读取失败: %w", err)
+	} else if err := checkSkillMDBody("SKILL.md", raw); err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(wrap)
-	if err := copyDir(root, filepath.Join(wrap, skillID)); err != nil {
-		restore()
+	staging := filepath.Join(userDir, "."+skillID+".new")
+	bak := filepath.Join(userDir, "."+skillID+".bak")
+	_ = os.RemoveAll(staging)
+	if err := copyDir(root, staging); err != nil {
+		_ = os.RemoveAll(staging)
+		return nil, fmt.Errorf("安装技能失败: %w", err)
+	}
+	if err := swapDir(staging, filepath.Join(userDir, skillID), bak); err != nil {
 		return nil, err
 	}
-	ent, err := a.addUserSkill(filepath.Join(wrap, skillID))
-	if err != nil {
-		restore()
-		return nil, err
+	fm := skillMeta(filepath.Join(userDir, skillID))
+	return &userSkillEntry{
+		ID: skillID, Name: fm.Name, DisplayName: fm.DisplayName, Version: fm.Version,
+		Description: fm.Description, Enabled: true,
+	}, nil
+}
+
+// swapDir 把暂存目录 staging 换到 dst：dst 已存在时先挪到 bak，再把 staging 改名到位，
+// 最后删 bak；任一步失败都恢复到换名前的状态（旧目录在位、暂存清掉），调用方只需
+// 处理一个 error。技能与用户组件的更新共用。
+func swapDir(staging, dst, bak string) error {
+	hadOld := dirExists(dst)
+	if hadOld {
+		_ = os.RemoveAll(bak)
+		if err := os.Rename(dst, bak); err != nil {
+			_ = os.RemoveAll(staging)
+			return fmt.Errorf("挪开旧版本失败: %w", err)
+		}
+	}
+	if err := os.Rename(staging, dst); err != nil {
+		_ = os.RemoveAll(staging)
+		if hadOld {
+			_ = os.Rename(bak, dst) // 新版没落位：旧版换回来，技能不丢
+		}
+		return fmt.Errorf("新版落位失败（已保留旧版）: %w", err)
 	}
 	_ = os.RemoveAll(bak)
-	return ent, nil
+	return nil
+}
+
+// recoverInterruptedSkillUpdates 启动/扫描时的自愈：市场技能更新在「旧目录已挪到
+// .<id>.bak、新版还没换名到位」之间被打断（断电/被杀），技能目录就空了——发现
+// 「<id> 不在、.<id>.bak 在」就把备份换回去；复制到一半的 .<id>.new 残留直接清掉
+// （没换名就不算装过）。entries 是调用方刚 ReadDir 的结果（省一次目录读）；动过
+// 目录返回 true，调用方需重读。
+func recoverInterruptedSkillUpdates(userDir string, entries []os.DirEntry) bool {
+	changed := false
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, ".") {
+			continue
+		}
+		if strings.HasSuffix(name, ".new") {
+			_ = os.RemoveAll(filepath.Join(userDir, name))
+			changed = true
+			continue
+		}
+		if !strings.HasSuffix(name, ".bak") {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "."), ".bak")
+		if id == "" || dirExists(filepath.Join(userDir, id)) {
+			continue
+		}
+		if err := os.Rename(filepath.Join(userDir, name), filepath.Join(userDir, id)); err == nil {
+			log.Printf("[市场] 技能 %s 更新中断，已从备份还原", id)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// 技能「在用」记账：read_skill 把某个用户技能的正文读进会话时记一笔时间——自动更新
+// 据此延后：模型刚读了技能说明，接下来大概率正按它跑脚本，这时换目录会让脚本跑到
+// 一半文件没了。只拦自动更新，手动点「更新」不拦。
+const skillInUseWindow = 30 * time.Minute
+
+var (
+	skillUseMu sync.Mutex
+	skillUseAt = map[string]time.Time{}
+)
+
+func (a *App) markSkillUsed(id string) {
+	skillUseMu.Lock()
+	skillUseAt[id] = time.Now()
+	skillUseMu.Unlock()
+}
+
+func (a *App) skillRecentlyUsed(id string) bool {
+	skillUseMu.Lock()
+	defer skillUseMu.Unlock()
+	at, ok := skillUseAt[id]
+	return ok && time.Since(at) < skillInUseWindow
 }
 
 // installMarketComponent 把市场组件装进**用户组件区** 组件/user/<id>/ 并重扫；
@@ -488,21 +645,28 @@ func (a *App) installMarketComponent(e marketEntryIn, root string) (marketInstal
 	if a.Bridge != nil {
 		a.Bridge.KillComponent(id)
 	}
+	// 新版先复制到旁边 .<id>.new（期间旧组件目录原位），再两次换名落位——与技能更新
+	// 同一套 swapDir：复制失败旧组件不动，换名失败旧组件换回来（注册表扫目录时跳过
+	// 点开头的目录，暂存目录不会被当成组件）
 	dst := filepath.Join(a.Components.UserDir(), id)
-	if err := os.RemoveAll(dst); err != nil {
-		return marketInstallRec{}, err
-	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return marketInstallRec{}, err
 	}
-	if err := copyDir(root, dst); err != nil {
+	staging := filepath.Join(a.Components.UserDir(), "."+id+".new")
+	bak := filepath.Join(a.Components.UserDir(), "."+id+".bak")
+	_ = os.RemoveAll(staging)
+	if err := copyDir(root, staging); err != nil {
+		_ = os.RemoveAll(staging)
 		return marketInstallRec{}, fmt.Errorf("复制组件文件失败: %w", err)
+	}
+	if err := swapDir(staging, dst, bak); err != nil {
+		return marketInstallRec{}, err
 	}
 	a.Components.Rescan()
 	if _, ok := a.Components.Manifest(id); !ok {
 		return marketInstallRec{}, fmt.Errorf("组件安装后未被识别（manifest.json 异常）")
 	}
-	return marketInstallRec{Version: e.Version, Key: id, InstalledAt: time.Now().Format(time.RFC3339)}, nil
+	return marketInstallRec{Version: e.Version, Key: id, InstalledAt: time.Now().Format(time.RFC3339), SHA256: e.SHA256}, nil
 }
 
 // uninstallMarketComponent 卸载用户组件区里的组件；内置组件不动（市场装不了
@@ -588,7 +752,7 @@ func (a *App) handleMarketInstall(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
-		rec = marketInstallRec{Version: entry.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339)}
+		rec = marketInstallRec{Version: entry.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339), SHA256: entry.SHA256}
 		resp["skill"] = ent
 	case "component":
 		tmp, err := os.MkdirTemp("", "jxmkc-")
@@ -618,7 +782,7 @@ func (a *App) handleMarketInstall(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
-		rec = marketInstallRec{Version: entry.Version, Key: key, InstalledAt: time.Now().Format(time.RFC3339)}
+		rec = marketInstallRec{Version: entry.Version, Key: key, InstalledAt: time.Now().Format(time.RFC3339), SHA256: entry.SHA256}
 		resp["plugin"] = key
 	case "mcp":
 		// 解包读 mcp.json → 按行业三形态解析 → 注册为独立连接器（来源标
@@ -773,6 +937,10 @@ func (a *App) autoUpdateMarketSkills() {
 		if uerr != nil || !dirExists(filepath.Join(userDir, sanitizeSkillID(e.ID))) {
 			continue // 记账在、目录没了（手动删过）：不自动重装，等用户自己决定
 		}
+		if a.skillRecentlyUsed(e.ID) {
+			log.Printf("[市场] 技能 %s 半小时内被用过，本轮不自动更新（下轮再试；手动更新不受限）", e.ID)
+			continue
+		}
 		zipURL, err := marketZipURL(raw, e.Zip)
 		if err != nil {
 			log.Printf("[市场] 技能 %s 新版 %s 地址不合法（忽略）: %v", e.ID, e.Version, err)
@@ -789,10 +957,15 @@ func (a *App) autoUpdateMarketSkills() {
 			log.Printf("[市场] 技能 %s 自动更新失败，已保留旧版 %s（下轮再试）: %v", e.ID, rec.Version, err)
 			continue
 		}
-		if err := a.saveMarketRec("skill", e.ID, marketInstallRec{Version: e.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339)}); err != nil {
+		if err := a.saveMarketRec("skill", e.ID, marketInstallRec{Version: e.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339), SHA256: e.SHA256}); err != nil {
 			log.Printf("[市场] 技能 %s 更新记账落盘失败（更新本身已成功）: %v", e.ID, err)
 		}
 		a.reportMarketInstall(raw, "skill", e)
-		log.Printf("[市场] 技能 %s 已自动更新 %s → %s", e.Name, rec.Version, e.Version)
+		// 清单版本比本机低 = 服务端回滚/撤回了这一版，日志写明是回退而不是升级
+		if c, ok := compareVersions(e.Version, rec.Version); ok && c < 0 {
+			log.Printf("[市场] 技能 %s 已按市场回退 %s → %s", e.Name, rec.Version, e.Version)
+		} else {
+			log.Printf("[市场] 技能 %s 已自动更新 %s → %s", e.Name, rec.Version, e.Version)
+		}
 	}
 }

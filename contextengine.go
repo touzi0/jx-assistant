@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,8 +38,9 @@ import (
 //     组装产出的快照留痕（env 行）与请求材料同源，日志天然对得上线上。
 //  5. 引擎也是记录者与导出门面：组装/调用/请求/事件统一经它落日志
 //     （本文件后段的 Journal/RecordCall/RecordRequest），发给模型的请求
-//     环形缓存最近 keepRequests 轮；前端两类下载（运行日志 / 原始数据）
-//     统一经 ExportTimeline / ExportRawRequests 向引擎申请。
+//     只在内存里环形缓存最近 keepRequests 次（2026-12-04 起不落库，进程
+//     退出即消失）；前端两类下载（运行日志 / 原始数据）统一经
+//     ExportTimeline / ExportRawRequests 向引擎申请。
 //  6. 「每轮发出去的材料（系统提示词 / 环境快照 / 工具定义）相对上一轮变了
 //     什么、模型实际收到的文本是什么」只由引擎比对一次并随行记录：开轮快照行
 //     带 chg（promptChange），env 行带 render（envRender，与组装同一次计算）。
@@ -47,10 +49,17 @@ import (
 //     那条消息文本与形态；前端只接收与显示，不自己比对。两侧各比一次曾让分批
 //     加载的会话在新一轮开头假报「系统提示词变更」（HTTP 下发瘦身、实时推送
 //     不瘦身、前端接力基线丢失，三处口径不一）。
-type ContextEngine struct{ app *App }
+type ContextEngine struct {
+	app *App
+	// reqs 发给模型的请求的内存环形缓冲（每会话最近 keepRequests 次）。
+	// 组装本身无状态（契约 2）；这是引擎唯一的运行期状态，不参与组装、
+	// 不落库——重启即空，「导出原始数据」只反映本次运行期间。
+	reqs requestRing
+}
 
 // ctxEngine 取上下文引擎：NewApp 已装配；测试等直接构造 App 的路径惰性
-// 补一个（引擎无状态，重复装配无害）。
+// 补一个（引擎的组装无状态，重复装配无害；唯一的运行期状态——请求环形
+// 缓冲——随引擎实例走，同一 App 恒取同一实例）。
 func (a *App) ctxEngine() *ContextEngine {
 	if a.Ctx == nil {
 		a.Ctx = &ContextEngine{app: a}
@@ -392,17 +401,15 @@ func (e *ContextEngine) ExportTimeline(m *SessionMeta) string {
 	return e.app.exportTimeline(m)
 }
 
-// ExportRawRequests 生成「导出原始数据」文档：最近 keepRequests 轮真正发给
-// 模型的请求体**原样数组**（旧→新，与线上发送逐字节同源），不带任何导出侧
-// 附加的元数据——用户要看的就是纯原始数据；会话信息与调用统计在运行日志
-// （ExportTimeline）里。没有请求记录时返回错误（与旧版口径一致）。
+// ExportRawRequests 生成「导出原始数据」文档：本次运行期间最近 keepRequests 次
+// 真正发给模型的请求体**原样数组**（旧→新，与线上发送逐字节同源），不带任何
+// 导出侧附加的元数据——用户要看的就是纯原始数据；会话信息与调用统计在运行
+// 日志（ExportTimeline）里。数据源是引擎的内存环形缓冲（不落库）：程序重启
+// 后为空；没有记录时返回错误说明口径。
 func (e *ContextEngine) ExportRawRequests(m *SessionMeta) ([]byte, error) {
-	recs, err := e.RecentRequests(m, keepRequests)
-	if err != nil {
-		return nil, err
-	}
+	recs := e.RecentRequests(m)
 	if len(recs) == 0 {
-		return nil, fmt.Errorf("该会话还没有发给模型的请求记录（发送过一条消息后可用；离线演示模式不产生请求）")
+		return nil, fmt.Errorf("本次运行期间该会话还没有发给模型的请求（请求记录只保留在内存：程序重启后清空，每会话只留最近 %d 次；离线演示模式不产生请求）", keepRequests)
 	}
 	bodies := make([]json.RawMessage, 0, len(recs))
 	for _, r := range recs {
@@ -421,9 +428,11 @@ func (e *ContextEngine) ExportRawRequests(m *SessionMeta) ([]byte, error) {
 // 指纹/返回/用量（缓存命中）、运行中报错（含网关错误响应摘要）、用户停止、
 // 上下文超限重试、规则压缩生效、上下文事件（Notify）；导出日志按时间线呈现。
 //
-// kind=request 行缓存最近 keepRequests=3 次真正发给模型的完整请求体
-// （环形裁剪，Body 与线上逐字节同源），供「导出原始数据」观察相邻请求间
-// 的变化与缓存影响。
+// 发给模型的请求体（RecordRequest）**不落库**（2026-12-04 起；此前是
+// kind=request 行，每会话留最近 3 条——本机实测 2,070 行占 1.3 GB、达 messages
+// 表的 55%，而正文只有「导出原始数据」一处消费，搜索与上下文组装都不碰它），
+// 只在内存里环形缓存最近 keepRequests 次，供「导出原始数据」观察相邻请求间的
+// 变化与缓存影响；进程退出即消失，存量行由库迁移 0017 一次清掉。
 
 // Journal 落一条引擎日志事件行；payload 至少带 type
 // （call|error|stop|compact|overflow|ctx）。
@@ -520,7 +529,7 @@ func toolNamesOf(calls []ToolCall) []string {
 	return names
 }
 
-// lastRequestRec 是 kind=request 行的正文：一次发给模型的请求全量记录。
+// lastRequestRec 是一次发给模型的请求全量记录（只存内存，不落库）。
 // Body 与线上逐字节同源（发送前捕获）；URL/Model 只记元信息，绝不含 API Key。
 // Model 为 provider/model 形式（LLMTarget.AuditModel），与 call 审计行同口径。
 // Sys/Env 指纹与 audit 行同源，导出对比用。
@@ -535,31 +544,59 @@ type lastRequestRec struct {
 	Body      json.RawMessage `json:"body"`
 }
 
-// RecordRequest 在请求发出前捕获并落库（环形保留最近 keepRequests 条）。
+// keepRequests 是每会话在内存里保留的模型请求记录条数：最近三次足够观察
+// 相邻请求间的变化与缓存影响（按「每次模型发送」计——每一步、每次重试、
+// 主备切换各算一次，与此前落库时的语义一致）；超出的顶掉最旧的，由 GC 回收。
+const keepRequests = 3
+
+// requestRing 每会话「最近发给模型的请求」的内存环形缓冲。只在进程内有效：
+// 程序退出即消失；会话删除/清空时整段摘除（不留没有主人的大块内存）。
+type requestRing struct {
+	mu sync.Mutex
+	by map[string][]lastRequestRec // 会话id → 旧→新，最多 keepRequests 条
+}
+
+func (r *requestRing) put(sessID string, rec lastRequestRec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.by == nil {
+		r.by = map[string][]lastRequestRec{}
+	}
+	list := append(r.by[sessID], rec)
+	if len(list) > keepRequests {
+		list = list[len(list)-keepRequests:]
+	}
+	r.by[sessID] = list
+}
+
+// get 返回该会话的记录（旧→新）副本；没有记录给空切片。
+func (r *requestRing) get(sessID string) []lastRequestRec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]lastRequestRec(nil), r.by[sessID]...)
+}
+
+func (r *requestRing) drop(sessID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.by, sessID)
+}
+
+// RecordRequest 在请求发出前捕获，存进内存环形缓冲（每会话保留最近
+// keepRequests 次）。不落库——理由见本节开头。
 func (e *ContextEngine) RecordRequest(sess *SessionMeta, url, model string, step, msgs, est int, sysHash, envHash string, body []byte) {
 	rec := lastRequestRec{URL: url, Model: model, Step: step, MsgCount: msgs, EstTokens: est,
 		SysHash: sysHash, EnvHash: envHash, Body: append(json.RawMessage(nil), body...)}
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return
-	}
-	_ = e.app.Store.AppendRequestRow(sess.ID, &StoredMessage{
-		Message: TextMessage("system", string(b)), Kind: kindRequest, CreatedAt: now(),
-	})
+	e.reqs.put(sess.ID, rec)
 }
 
-// RecentRequests 取最近 n 次发给模型的请求记录（旧→新）；供原始数据导出。
-func (e *ContextEngine) RecentRequests(m *SessionMeta, n int) ([]lastRequestRec, error) {
-	rows, err := e.app.Store.RecentRequestRows(m.ID, n)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]lastRequestRec, 0, len(rows))
-	for _, r := range rows {
-		var rec lastRequestRec
-		if err := json.Unmarshal([]byte(r.Text()), &rec); err == nil && len(rec.Body) > 0 {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
+// RecentRequests 取本次运行期间最近发给模型的请求记录（旧→新，最多
+// keepRequests 条；程序重启后为空）；供原始数据导出。
+func (e *ContextEngine) RecentRequests(m *SessionMeta) []lastRequestRec {
+	return e.reqs.get(m.ID)
+}
+
+// ForgetSession 会话删除/清空时摘掉它的请求缓冲。
+func (e *ContextEngine) ForgetSession(sessID string) {
+	e.reqs.drop(sessID)
 }

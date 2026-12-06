@@ -1,0 +1,12 @@
+{
+  "id": "image-edit",
+  "name": "图片基础编辑",
+  "version": "1.1.0",
+  "description": "图片基础加工：裁剪（含按内容自动裁白边）、缩放（主要缩小）、旋转翻转（可转正后裁齐）、格式转换（PNG/JPG/WebP）、打马赛克、涂鸦画线、箭头、红圈红框、加文字标注、标注引线（抗锯齿/混合模式）、叠加 SVG 矢量图层、多边形套索抠图、按颜色魔棒抠图去背景（相邻扩散/整图同色/填色/只留选区）、多图拼接（横向/纵向/网格长图）、加水印；PDF 侧支持页面渲染成图片、页面裁切、叠加图片图层（盖章/logo）与文字图层（水印）。全部基于随软件分发的便携运行时，客户零安装。",
+  "entry": "scripts/imgtool.py",
+  "python": {
+    "minVersion": "3.9",
+    "modules": ["PIL", "numpy", "cv2", "pypdf", "pypdfium2"],
+    "wheels": ["pillow", "numpy", "opencv-python", "pypdf", "pypdfium2"]
+  }
+}

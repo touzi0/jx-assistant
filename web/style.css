@@ -2261,6 +2261,9 @@ body.rp-open .w-handle { display: none; }
 #btn-sidebar svg, #btn-rpanel svg { width: 15px; height: 15px; }
 #btn-sidebar:hover, #btn-rpanel:hover { color: var(--accent); border-color: rgba(77, 107, 254, .4); background: var(--hover); }
 #btn-sidebar { margin-right: 8px; }
+/* 独立窗口（html.popout）不显示左栏开关：那扇窗口默认就没有左侧栏，顶上也不给
+   「展开左侧栏」的入口（快捷键仍可用，见 app-left.js 的 applySidebarState） */
+html.popout #btn-sidebar { display: none; }
 #btn-rpanel { margin-left: 8px; }
 /* 顶栏中间占位：把右侧按钮推到顶栏最右 */
 .topbar-spacer { flex: 1; }

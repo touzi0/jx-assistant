@@ -3,15 +3,18 @@ package main
 // 「关闭某个会话的浏览器」收口（closeSessionBrowser）的针对性测试：右栏 ✕
 // 与 AI 的 browser_close 走同一个函数，两条路只在「谁发起」的标记与注记上
 // 不同。用假 target 顶替原生面板/有头实例（不碰真浏览器、不开窗口），覆盖：
-//  1. 用户 ✕：打「用户关闭」标记、清面板可见性记账、投一条 report 注记、
-//     广播 browser_nav 复位；
+//  1. 用户 ✕ 关掉的是 AI 打开的页面：打「用户关闭」标记、清面板可见性记账、
+//     投一条 report 注记、广播 browser_nav 复位；
 //  2. 本来就没开：幂等成功（closed=false），不打标记、不投注记；
 //  3. AI 关闭：不打用户标记、不投注记（发起者就是模型自己），另一形态仍在
 //     运行时给出回退目标；
 //  4. 两条路关的目标不同：用户 ✕ 只关内嵌形态（有头窗口不碰），AI 关当前
 //     作用的实例（含回退）；
 //  5. 两个入口（HTTP 端点 / 工具）都不绕过收口——「谁发起」的差别只出现在
-//     收口函数里，不许再有第二份实现。
+//     收口函数里，不许再有第二份实现；
+//  6. 注记按页面归属分来源：用户自己打开（地址栏/聊天链接/只点开浏览器视图）
+//     的页面关了不投注记；AI 打开后用户又在地址栏导航过的也不投；归属由各
+//     打开入口经 browserFor 记账，关闭即清。
 
 import (
 	"encoding/json"
@@ -107,16 +110,79 @@ func sessionTexts(t *testing.T, a *App, sid string) []string {
 	return out
 }
 
-// ① 用户 ✕：标记 + 可见性清理 + 注记 + 复位广播。
+// userCloseNote 该会话落库正文里的【用户关闭浏览器】注记（没有则空串）。
+func userCloseNote(t *testing.T, a *App, sid string) string {
+	t.Helper()
+	for _, s := range sessionTexts(t, a, sid) {
+		if strings.Contains(s, "【用户关闭浏览器】") {
+			return s
+		}
+	}
+	return ""
+}
+
+// ---------- 打开入口（真实入口各走一遍：归属必须由 browserFor 统一记账） ----------
+
+// aiBrowserOpen 走真实的 AI browser_open 工具打开一个地址（能力门控放行）。
+func aiBrowserOpen(t *testing.T, a *App, sid string) {
+	t.Helper()
+	m, err := a.Store.Get(sid)
+	if err != nil || m == nil {
+		t.Fatalf("取会话失败: %v", err)
+	}
+	m.Tools = []string{capBrowser}
+	if _, err := browserOpenTool().Run(&toolContext{app: a, sess: m, toolName: "browser_open"},
+		json.RawMessage(`{"url":"https://example.test/ai"}`)); err != nil {
+		t.Fatalf("browser_open 失败: %v", err)
+	}
+}
+
+// userNavigate 走真实的右栏地址栏端点（POST /api/browser/navigate）。
+func userNavigate(t *testing.T, a *App, sid, u string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/browser/navigate",
+		strings.NewReader(`{"session":"`+sid+`","url":"`+u+`"}`))
+	a.handleBrowserNavigate(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("地址栏导航失败：%d %s", w.Code, w.Body.String())
+	}
+}
+
+// userOpenView 走真实的聊天链接点开端点（POST /api/browser/open-view）。
+func userOpenView(t *testing.T, a *App, sid, u string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/browser/open-view",
+		strings.NewReader(`{"session":"`+sid+`","url":"`+u+`"}`))
+	a.handleBrowserOpenView(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("open-view 打开失败：%d %s", w.Code, w.Body.String())
+	}
+}
+
+// aiBrowserClose 走真实的 AI browser_close 工具。
+func aiBrowserClose(t *testing.T, a *App, sid string) string {
+	t.Helper()
+	m, err := a.Store.Get(sid)
+	if err != nil || m == nil {
+		t.Fatalf("取会话失败: %v", err)
+	}
+	m.Tools = []string{capBrowser}
+	out, err := browserCloseTool().Run(&toolContext{app: a, sess: m, toolName: "browser_close"}, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("browser_close 失败: %v", err)
+	}
+	return out
+}
+
+// ① 用户 ✕ 关掉 AI 打开的页面：标记 + 可见性清理 + 注记 + 复位广播。
 func TestCloseSessionBrowserByUser(t *testing.T) {
 	a, sid, fake := testAppWithFake(t)
 	evs := subscribeEvents(a)
-	// 该会话确实在用浏览器（注记只投给用过的会话）
-	a.browserMu.Lock()
-	a.browserActive = map[string]browserTarget{browserProfileKey(sid): fake}
-	a.browserMu.Unlock()
+	aiBrowserOpen(t, a, sid) // 页面是 AI 用 browser_open 打开的（归属记账走真实入口）
 
-	res := a.closeSessionBrowser(sid, closeByUser)
+	res := a.closeSessionBrowser(sid, actorUser)
 	if !res.Closed || fake.closed != 1 {
 		t.Fatalf("用户关闭未收口：closed=%v 实例关闭次数=%d", res.Closed, fake.closed)
 	}
@@ -126,6 +192,9 @@ func TestCloseSessionBrowserByUser(t *testing.T) {
 	if !a.browserUserClosed(sid) {
 		t.Fatal("用户关闭没打「用户关闭」标记（后续工具会把用户操作报成崩溃）")
 	}
+	if a.browserOpenedByAI(sid) {
+		t.Fatal("实例都关了，页面归属没清（下次用户自己开个空白页关掉会被当成 AI 打开的）")
+	}
 	if a.panelVisibleKey() != "" {
 		t.Fatal("显示中的面板被关掉了，可见性记账没清")
 	}
@@ -133,17 +202,12 @@ func TestCloseSessionBrowserByUser(t *testing.T) {
 	if !ok || ev.SessionID != sid || ev.URL != "" || ev.Title != "" {
 		t.Fatalf("没有广播 browser_nav 复位（或带错了会话）：%+v", ev)
 	}
-	var note string
-	for _, s := range sessionTexts(t, a, sid) {
-		if strings.Contains(s, "【用户关闭浏览器】") {
-			note = s
-		}
-	}
+	note := userCloseNote(t, a, sid)
 	if note == "" {
-		t.Fatal("用户关闭没有给会话投【用户关闭浏览器】注记")
+		t.Fatal("AI 打开的页面被用户关掉，没有给会话投【用户关闭浏览器】注记")
 	}
-	if !strings.Contains(note, "非崩溃") {
-		t.Fatalf("注记没写明「用户主动关闭，非崩溃」，模型分不清用户操作与自身崩盘：%s", note)
+	if !strings.Contains(note, "非崩溃") || !strings.Contains(note, "browser_open") {
+		t.Fatalf("注记没写清「用户主动关闭，非崩溃」与「这是你打开的页面」，模型分不清用户操作与自身崩盘：%s", note)
 	}
 }
 
@@ -153,7 +217,7 @@ func TestCloseSessionBrowserNothingRunning(t *testing.T) {
 	fake.started = false // 面板键在、实例没跑（等价于从未打开）
 	before := len(sessionTexts(t, a, sid))
 
-	res := a.closeSessionBrowser(sid, closeByUser)
+	res := a.closeSessionBrowser(sid, actorUser)
 	if res.Closed || fake.closed != 0 {
 		t.Fatalf("没在运行却报告关闭了：closed=%v 关闭次数=%d", res.Closed, fake.closed)
 	}
@@ -170,12 +234,10 @@ func TestCloseSessionBrowserNothingRunning(t *testing.T) {
 // 由人工验收覆盖：AI 先 browser_open headed 再 browser_close。）
 func TestCloseSessionBrowserByAI(t *testing.T) {
 	a, sid, fake := testAppWithFake(t)
-	a.browserMu.Lock()
-	a.browserActive = map[string]browserTarget{browserProfileKey(sid): fake}
-	a.browserMu.Unlock()
+	aiBrowserOpen(t, a, sid)
 	before := len(sessionTexts(t, a, sid))
 
-	res := a.closeSessionBrowser(sid, closeByAI)
+	res := a.closeSessionBrowser(sid, actorAI)
 	if !res.Closed || fake.closed != 1 {
 		t.Fatalf("AI 关闭未收口：closed=%v 关闭次数=%d", res.Closed, fake.closed)
 	}
@@ -187,6 +249,9 @@ func TestCloseSessionBrowserByAI(t *testing.T) {
 	}
 	if a.browserUserClosed(sid) {
 		t.Fatal("AI 关闭不该打「用户关闭」标记（会把 AI 自己的动作误导成用户操作）")
+	}
+	if a.browserOpenedByAI(sid) {
+		t.Fatal("AI 自己关了实例，页面归属没清")
 	}
 	if after := len(sessionTexts(t, a, sid)); after != before {
 		t.Fatalf("AI 关闭不该投注记（发起者就是模型自己，工具返回值即回执）：消息数 %d → %d", before, after)
@@ -201,7 +266,7 @@ func TestCloseSessionBrowserUserKeepsHeaded(t *testing.T) {
 	a.browserActive = map[string]browserTarget{browserProfileKey(sid): headed}
 	a.browserMu.Unlock()
 
-	a.closeSessionBrowser(sid, closeByUser)
+	a.closeSessionBrowser(sid, actorUser)
 	if fake.closed != 1 {
 		t.Fatal("用户 ✕ 没关内嵌面板")
 	}
@@ -217,8 +282,9 @@ func TestCloseSessionBrowserUserKeepsHeaded(t *testing.T) {
 // 直接打 HTTP 端点、直接跑工具，各自的副作用都要与收口函数一致——「谁发起」
 // 的差别（标记/注记/回执）只允许出现在收口函数里。
 func TestBrowserCloseEntrypointsShareCollector(t *testing.T) {
-	// 入口一：右栏 ✕ 的 HTTP 端点
+	// 入口一：右栏 ✕ 的 HTTP 端点（页面是 AI 打开的 → 要投注记）
 	a, sid, fake := testAppWithFake(t)
+	aiBrowserOpen(t, a, sid)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/browser/close",
 		strings.NewReader(`{"session":"`+sid+`"}`))
@@ -232,19 +298,14 @@ func TestBrowserCloseEntrypointsShareCollector(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"closed":true`) {
 		t.Fatalf("HTTP 入口回执不对：%s", w.Body.String())
 	}
+	if userCloseNote(t, a, sid) == "" {
+		t.Fatal("HTTP 入口没走收口（AI 打开的页面被用户关掉却没投注记）")
+	}
 
 	// 入口二：AI 的 browser_close 工具
 	a2, sid2, fake2 := testAppWithFake(t)
-	m, err := a2.Store.Get(sid2)
-	if err != nil || m == nil {
-		t.Fatalf("取会话失败: %v", err)
-	}
-	m.Tools = []string{capBrowser} // 能力门控放行（工具本身不是被测对象）
-	out, err := browserCloseTool().Run(&toolContext{app: a2, sess: m, toolName: "browser_close"},
-		json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("工具返回错误: %v", err)
-	}
+	aiBrowserOpen(t, a2, sid2)
+	out := aiBrowserClose(t, a2, sid2)
 	if fake2.closed != 1 {
 		t.Fatalf("工具入口没走收口（实例关闭次数=%d）", fake2.closed)
 	}
@@ -253,6 +314,105 @@ func TestBrowserCloseEntrypointsShareCollector(t *testing.T) {
 	}
 	if out != "浏览器已关闭" {
 		t.Fatalf("工具回执文案变了（模型口径会跟着变）：%q", out)
+	}
+	if userCloseNote(t, a2, sid2) != "" {
+		t.Fatal("AI 自己关的，却给会话投了【用户关闭浏览器】注记")
+	}
+}
+
+// ⑥ 注记按页面归属分来源（2026-12-04 用户口径：只有 AI 打开、被用户关掉的
+// 页面才值得告诉模型；用户自己开自己关的是纯噪音）。
+func TestCloseSessionBrowserNoteByPageOwner(t *testing.T) {
+	// a. 用户自己打开的页面（地址栏输网址 / 聊天链接点开 / 只点开浏览器视图的
+	//    空白页）：关了不投注记，但「用户关闭」标记照打（之后工具报错仍说
+	//    「用户主动关闭，非崩溃」）
+	cases := []struct {
+		name string
+		open func(t *testing.T, a *App, sid string)
+	}{
+		{"地址栏输网址", func(t *testing.T, a *App, sid string) { userNavigate(t, a, sid, "https://example.test/user") }},
+		{"聊天链接点开", func(t *testing.T, a *App, sid string) { userOpenView(t, a, sid, "https://example.test/link") }},
+		{"只点开浏览器视图", func(*testing.T, *App, string) {}}, // 面板由矩形上报拉起（不经 browserFor）：什么都不记
+	}
+	for _, c := range cases {
+		a, sid, fake := testAppWithFake(t)
+		c.open(t, a, sid)
+		a.closeSessionBrowser(sid, actorUser)
+		if fake.closed != 1 {
+			t.Fatalf("%s：用户 ✕ 没关内嵌面板", c.name)
+		}
+		if !a.browserUserClosed(sid) {
+			t.Fatalf("%s：用户关闭标记没打", c.name)
+		}
+		if note := userCloseNote(t, a, sid); note != "" {
+			t.Fatalf("%s：用户自己打开的页面，关了却给模型投了注记（纯噪音）：%s", c.name, note)
+		}
+	}
+
+	// b. AI 打开 → 用户又在地址栏导航过（页面已经是用户的了）→ 关掉：不投注记
+	a, sid, _ := testAppWithFake(t)
+	aiBrowserOpen(t, a, sid)
+	userNavigate(t, a, sid, "https://example.test/user")
+	a.closeSessionBrowser(sid, actorUser)
+	if note := userCloseNote(t, a, sid); note != "" {
+		t.Fatalf("用户接管过的页面关了却仍当成 AI 打开的投注记：%s", note)
+	}
+
+	// c. AI 打开 → AI 自己 browser_close → 用户之后只点开浏览器视图又关掉：
+	//    归属已随实例关闭清掉，不投注记
+	a2, sid2, fake2 := testAppWithFake(t)
+	aiBrowserOpen(t, a2, sid2)
+	aiBrowserClose(t, a2, sid2)
+	fake2.started = true // 用户重新点开浏览器视图（空白页，不经 browserFor）
+	a2.closeSessionBrowser(sid2, actorUser)
+	if note := userCloseNote(t, a2, sid2); note != "" {
+		t.Fatalf("AI 早已自己关掉的实例，用户后来开的空白页关了却投注记：%s", note)
+	}
+}
+
+// ⑦ 归属由各打开入口经 browserFor 记账（任何一条路漏记，⑥ 的判据就失灵）：
+// AI browser_open → AI；用户地址栏 / open-view → 用户；AI 开有头窗口不碰归属。
+func TestBrowserOpenPathsRecordAttribution(t *testing.T) {
+	a, sid, _ := testAppWithFake(t)
+	if a.browserOpenedByAI(sid) {
+		t.Fatal("没打开过就有归属")
+	}
+	aiBrowserOpen(t, a, sid)
+	if !a.browserOpenedByAI(sid) {
+		t.Fatal("AI 的 browser_open 没把页面记为 AI 打开")
+	}
+	userNavigate(t, a, sid, "https://example.test/a")
+	if a.browserOpenedByAI(sid) {
+		t.Fatal("用户地址栏导航没把归属改回用户")
+	}
+	aiBrowserOpen(t, a, sid)
+	userOpenView(t, a, sid, "https://example.test/b")
+	if a.browserOpenedByAI(sid) {
+		t.Fatal("聊天链接点开没把归属改回用户")
+	}
+	aiBrowserOpen(t, a, sid)
+	a.browserFor(sid, "headed", actorAI) // 有头窗口不参与归属：内嵌面板仍是 AI 打开的（不走工具：真有头实例会拉起浏览器进程）
+	if !a.browserOpenedByAI(sid) {
+		t.Fatal("AI 开有头窗口把内嵌面板的归属弄丢了")
+	}
+
+	// 有头实例不参与归属的另一半：AI 关掉的是有头实例时，内嵌面板的归属不动
+	a2, sid2, embedded := testAppWithFake(t)
+	headedFake := &fakeBrowserTarget{started: true, where: "独立浏览器窗口（假）"}
+	aiBrowserOpen(t, a2, sid2)
+	a2.browserMu.Lock()
+	a2.browserActive[browserProfileKey(sid2)] = headedFake // 工具当前作用的是有头实例
+	a2.browserMu.Unlock()
+	a2.closeSessionBrowser(sid2, actorAI)
+	if headedFake.closed != 1 || embedded.closed != 0 {
+		t.Fatalf("AI 关闭没关有头实例：有头=%d 内嵌=%d", headedFake.closed, embedded.closed)
+	}
+	if !a2.browserOpenedByAI(sid2) {
+		t.Fatal("AI 关的有头实例，内嵌面板（AI 打开的）归属却被清了")
+	}
+	a2.closeSessionBrowser(sid2, actorUser)
+	if userCloseNote(t, a2, sid2) == "" {
+		t.Fatal("用户关掉 AI 打开的内嵌页面却没投注记（归属在前一步被误清）")
 	}
 }
 

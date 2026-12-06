@@ -70,7 +70,7 @@ func browserOpenTool() Tool {
 			if err := json.Unmarshal(args, &p); err != nil {
 				return "", err
 			}
-			h := t.app.browserFor(sessionBrowserKey(t), p.Mode)
+			h := t.app.browserFor(sessionBrowserKey(t), p.Mode, actorAI)
 			if len(p.Grants) > 0 {
 				if g, ok := h.(interface{ ApplyGrants([]string) error }); ok {
 					if err := g.ApplyGrants(p.Grants); err != nil {
@@ -344,7 +344,7 @@ func browserCloseTool() Tool {
 			// 与右栏 ✕ 同一个收口（closeSessionBrowser）：标记、注记、面板可见性
 			// 清理、browser_nav 复位、另一形态回退都在那里；本工具只多一件——把
 			// 结果说给模型听。
-			res := t.app.closeSessionBrowser(sessionBrowserKey(t), closeByAI)
+			res := t.app.closeSessionBrowser(sessionBrowserKey(t), actorAI)
 			if !res.Closed {
 				return "浏览器未在运行", nil
 			}

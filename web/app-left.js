@@ -1082,7 +1082,11 @@ function setSidebarBtn(collapsed) {
 }
 
 function applySidebarState() {
-  const collapsed = lsGet('jx.sb', '') === '1';
+  // 独立窗口（app-core.js 的 popoutOpenSession 开的那扇）默认不显示左侧栏：两扇窗口
+  // 乍看一模一样，用户分不清哪扇是主窗口，容易把主窗口当副本关掉。它不读本机的
+  // 左栏记忆、恒按收起态起步，顶栏的左栏开关按钮也藏掉（style.css 的 html.popout）；
+  // 快捷键等仍能调出来——不严防，只是默认给个人性化的形态
+  const collapsed = window.JX_POPOUT || lsGet('jx.sb', '') === '1';
   document.body.classList.toggle('sb-collapsed', collapsed);
   setSidebarBtn(collapsed);
   rpApply(); // 左侧栏折叠状态影响右栏可占的剩余宽
@@ -1101,7 +1105,8 @@ function toggleSidebar() {
   const sb = $('sidebar');
   const collapsed = document.body.classList.toggle('sb-collapsed');
   setSidebarBtn(collapsed);
-  lsSet('jx.sb', collapsed ? '1' : '0');
+  // 独立窗口里的开合只管它自己：不写左栏记忆，主窗口下次启动照旧按自己的来
+  if (!window.JX_POPOUT) lsSet('jx.sb', collapsed ? '1' : '0');
   rpApply();
   slidePane(sb, collapsed ? sbWidth() : 0, collapsed ? 0 : sbWidth()); // 收起 w→0，展开 0→w
 }

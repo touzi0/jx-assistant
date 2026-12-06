@@ -1,10 +1,11 @@
 package main
 
 // 模型调用审计行补记模型名的验收测试：主循环每次真实发出的模型请求，落库的
-// call 审计行（type=call）与 request 行（kind=request）都要带本次实际使用的
-// 模型（provider/model 形式）——将来按模型拆账算成本靠它（sessions 表只有
-// 当前 model，中途换模型的会话拆不开）。历史旧行没有该字段、留空不补。
-// 侧路摘要调用（scope=summarize）同一口径，见 CallSummarizer。
+// call 审计行（type=call）与内存里的请求记录（RecordRequest，2026-12-04 起不再
+// 落库为 kind=request 行）都要带本次实际使用的模型（provider/model 形式）——
+// 将来按模型拆账算成本靠它（sessions 表只有当前 model，中途换模型的会话拆不开）。
+// 历史旧行没有该字段、留空不补。侧路摘要调用（scope=summarize）同一口径，
+// 见 CallSummarizer。
 
 import (
 	"context"
@@ -65,12 +66,18 @@ func TestCallAuditRowCarriesModel(t *testing.T) {
 		t.Fatalf("usage 应照常记录（模型名不能挤掉既有字段）: %+v", call.Usage)
 	}
 
-	// request 行（kind=request）同一口径
-	recs, err := a.ctxEngine().RecentRequests(sess, keepRequests)
-	if err != nil || len(recs) == 0 {
-		t.Fatalf("没有找到 request 行: %v", err)
+	// 请求记录（引擎内存环形缓冲，不落库）同一口径
+	recs := a.ctxEngine().RecentRequests(sess)
+	if len(recs) == 0 {
+		t.Fatal("没有找到请求记录")
 	}
 	if last := recs[len(recs)-1]; last.Model != "fakep/fake-m" {
-		t.Fatalf("request 行应记 provider/model，得到 %q", last.Model)
+		t.Fatalf("请求记录应记 provider/model，得到 %q", last.Model)
+	}
+	// 不落库：messages 里不该再出现 kind=request 行（旧的落库口径已退役）
+	for _, m := range raw {
+		if m.Kind == kindRequest {
+			t.Fatalf("请求记录不应再落库，发现 kind=request 行 seq=%d", m.Seq)
+		}
 	}
 }

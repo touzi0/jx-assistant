@@ -68,6 +68,32 @@ body.mk-4col .mk-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .mk-act.ghost { background: transparent; border-color: var(--border); color: var(--text-2); }
 .mk-act.ghost:hover { background: #fbecec; border-color: #e2b4b4; color: var(--danger); }
 
+/* 卡片上的更新说明 / 最近贡献（服务端 2026-12 随清单下发）：各一行、超出省略，
+   不把卡片撑高；说明全文放 title */
+.mk-changelog { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-contrib { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-contrib::before { content: "✎ "; }
+
+/* 「我的申请」页签角标：待审核条数 */
+.mk-badge { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 5px; border-radius: 999px; background: var(--amber); color: #fff; font-size: 10.5px; line-height: 16px; text-align: center; vertical-align: 1px; }
+.mk-badge.hidden { display: none; }
+
+/* 「我的申请」列表：一条申请一行卡（跨满网格整行），主行=条目名·类型·id·版本走向，
+   次行=更新说明，尾行=状态胶囊 + 结论（理由/结果版本）+ 时间 */
+.mk-req { grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; background: var(--bg); }
+.mk-req-main { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.mk-req-main b { font-size: 13.5px; }
+.mk-req-id { font-size: 11px; color: var(--text-3); font-family: ui-monospace, Consolas, monospace; }
+.mk-req-ver { margin-left: auto; font-size: 12px; color: var(--text-2); font-family: ui-monospace, Consolas, monospace; }
+.mk-req-sub { font-size: 12px; color: var(--text-2); line-height: 1.55; white-space: pre-line; }
+.mk-req-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-3); }
+.mk-req-status { padding: 1px 9px; border-radius: 999px; background: var(--chip); color: var(--text-2); font-size: 11.5px; }
+.mk-req-status.pending { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
+.mk-req-status.ok { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
+.mk-req-status.err { background: #fbecec; color: var(--danger); }
+.mk-req-verdict { color: var(--text-2); }
+.mk-req-time { margin-left: auto; }
+
 
 /* 上传到市场（市场 · 技能/组件/插件 tab 的「＋ 上传xx」，三类共用弹层）：
    先装后传——从本机已装清单里选一个发布；选中后元信息表单按后端推导预填。
@@ -90,6 +116,8 @@ body.mk-4col .mk-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .mku-meta label { margin-bottom: 10px; }
 .mku-meta label.mku-wide { grid-column: 1 / -1; }
 .mku-meta input[readonly] { background: var(--hover); color: var(--text-2); cursor: default; }
+.mku-meta textarea { width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; line-height: 1.5; resize: vertical; outline: none; }
+.mku-meta textarea:focus { border-color: var(--accent); }
 .mku-req { color: var(--danger); font-size: 11px; margin-left: 4px; }
 .mku-opt { color: var(--text-3); font-size: 11px; margin-left: 4px; }
 .mku-status { font-size: 12.5px; color: var(--text-2); line-height: 1.7; white-space: pre-line; min-height: 17px; }

@@ -14,7 +14,15 @@
  * 上传（先装后传）覆盖技能/组件/插件三类：本机已装清单里选一个 → 后端从
  * 安装目录现场打包（组件/插件剔除运行时产物）→ 转发市场服务器 /api/market/
  * publish；服务端开审核时弹「等待管理员审核」文案（message 服务器下发）。
- * MCP 条目不走客户端上传（管理员在服务端管理页/CLI 发布）。 */
+ * MCP 条目不走客户端上传（管理员在服务端管理页/CLI 发布）。
+ *
+ * 更新申请（2026-12「人人可发布更新」，服务端 jxai-server 同步改造）：别人发布的条目
+ * 本机装好、改好之后，卡片上多一个「提交更新」——与本人条目的「更新发布」共用上传
+ * 弹层与 /api/market/publish 端点，只多传 base（基于的市场版本）与 message（更新说明，
+ * 申请必填）；是直发还是转成更新申请由服务端按真实身份分流（用户名+设备双因子判
+ * 创建者），响应里的 request / pending / message 原样转达。「我的申请」页签列出本人
+ * 提交过的申请（GET /api/market/view 的 requests，服务端 /api/market/requests 透传），
+ * 审核结果另走市场通知。 */
 (function () {
   if (!window.CX) return;
 
@@ -100,6 +108,7 @@
         '<button data-mk-tab="component" class="mk-tab">标准组件</button>' +
         '<button data-mk-tab="plugin" class="mk-tab">兼容插件</button>' +
         '<button data-mk-tab="mcp" class="mk-tab">MCP</button>' +
+        '<button data-mk-tab="requests" class="mk-tab" title="我提交过的技能/组件/插件更新申请">我的申请<span id="mk-req-count" class="mk-badge hidden"></span></button>' +
         '<span class="mk-tabs-rest">' +
         '<span id="mk-count"></span>' +
         '<button id="mk-upload-btn" class="mk-act hidden" title="把一个已安装的用户技能发布到市场服务器（先装后传）">＋ 上传技能</button>' +
@@ -134,6 +143,9 @@
       '</label>' +
       '<label class="mku-wide">描述' +
       '<input id="mku-desc" placeholder="一句话说明它做什么（显示在市场的卡片上，上限 1024 字）" autocomplete="off">' +
+      '</label>' +
+      '<label class="mku-wide">更新说明 <span id="mku-msg-req" class="mku-req hidden">必填</span> <span class="mku-opt" id="mku-msg-opt">这一版改了什么；批准后显示在卡片上</span>' +
+      '<textarea id="mku-msg" rows="2" placeholder="如：修复了导出 Excel 表头错位；新增按批次号查询"></textarea>' +
       '</label>' +
       '</div>' +
       '<div id="mku-status" class="mku-status"></div>' +
@@ -242,6 +254,13 @@
       }
     }
     if (!mkData) return renderMarketState('清单为空');
+    // 「我的申请」页签角标：待审核条数（审核结果另有市场通知，角标只是进门时一眼可见）
+    const badge = $('mk-req-count');
+    if (badge) {
+      const pending = (mkData.requests || []).filter((r) => r.status === 'pending').length;
+      badge.textContent = pending ? String(pending) : '';
+      badge.classList.toggle('hidden', !pending);
+    }
     const server = $('mk-server');
     if (server) {
       server.textContent = mkData.configured ? (mkData.name || mkData.url || '已配置') : '未配置';
@@ -297,6 +316,7 @@
   function renderTab() {
     const list = $('mk-list');
     if (!list) return;
+    if (mkTab === 'requests') return renderRequests();
     const q = ($('mk-search').value || '').trim().toLowerCase();
     const all = entriesOfTab(mkTab);
     const items = q
@@ -324,16 +344,72 @@
     for (const e of items) list.appendChild(mkCard(e));
   }
 
+  // renderRequests 「我的申请」页签：本人提交过的更新申请（服务端记录，只展示——撤回本期不做）。
+  // status ∈ pending / approved / rejected / merged / superseded（服务端 jxai-server 定义）。
+  const REQ_STATUS = {
+    pending: ['待审核', 'pending'],
+    approved: ['已发布', 'ok'],
+    rejected: ['已拒绝', 'err'],
+    merged: ['已合并', 'ok'],
+    superseded: ['已失效', ''],
+  };
+  const REQ_TYPE = { skill: '技能', component: '组件', plugin: '插件', mcp: 'MCP' };
+
+  function fmtTime(s) {
+    if (!s) return '';
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return String(s);
+    return d.toLocaleDateString('zh-CN') + ' ' + d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function renderRequests() {
+    const list = $('mk-list');
+    if (!list) return;
+    const reqs = (mkData && mkData.requests) || [];
+    const count = $('mk-count');
+    if (count) count.textContent = reqs.length ? `共 ${reqs.length} 条` : '';
+    if (!reqs.length) {
+      list.innerHTML = '<div class="mk-hint">还没有提交过更新申请。<br>装了别人发布的技能 / 组件 / 插件、在自己电脑上改好之后，到对应卡片点「提交更新」：管理员审核通过就发布成新版本（基于谁的版本、谁提交的，服务端都有记录）。</div>';
+      return;
+    }
+    list.innerHTML = '';
+    for (const r of reqs) {
+      const [stLabel, stKind] = REQ_STATUS[r.status] || [r.status || '未知', ''];
+      const row = document.createElement('div');
+      row.className = 'mk-req';
+      // 结论行：拒绝给理由；已发布/已合并给结果版本；待审核给「等管理员审核」
+      let verdict = '';
+      if (r.status === 'rejected') verdict = r.reason ? '理由：' + r.reason : '管理员未填理由';
+      else if (r.status === 'approved' || r.status === 'merged') verdict = r.resultingVersion ? '已发布为 v' + r.resultingVersion : '';
+      else if (r.status === 'pending') verdict = '等管理员审核，结果会通知你';
+      else if (r.status === 'superseded') verdict = r.reason || '市场条目已另有更新，这条申请作废';
+      row.innerHTML =
+        '<div class="mk-req-main"><b>' + esc(r.name || r.item || '?') + '</b>' +
+        '<span class="mk-req-id">' + esc(REQ_TYPE[r.type] || r.type || '') + (r.item ? ' · ' + esc(r.item) : '') + '</span>' +
+        '<span class="mk-req-ver">' + (r.baseVersion ? 'v' + esc(r.baseVersion) + ' → ' : '') + 'v' + esc(r.proposedVersion || '?') + '</span></div>' +
+        (r.message ? '<div class="mk-req-sub">' + esc(r.message) + '</div>' : '') +
+        '<div class="mk-req-foot"><span class="mk-req-status ' + stKind + '">' + esc(stLabel) + '</span>' +
+        '<span class="mk-req-verdict">' + esc(verdict) + '</span>' +
+        '<span class="mk-req-time" title="' + esc(fmtTime(r.reviewedAt || r.createdAt)) + '">' + esc(fmtTime(r.createdAt)) + (r.reviewedAt ? ' · 审于 ' + esc(fmtTime(r.reviewedAt)) : '') + '</span></div>';
+      list.appendChild(row);
+    }
+  }
+
   function mkCard(e) {
     const card = document.createElement('div');
     card.className = 'mk-card' + (e.installed ? ' installed' : '');
     const tags = (e.tags || []).slice(0, 4)
       .map((t) => `<span class="mk-tag">${esc(t)}</span>`).join('');
+    // 更新说明 / 最近贡献：服务端 2026-12 起随清单下发（老服务器没有）；贡献者与归属
+    // 相同时不重复显示
+    const contrib = (e.publishedBy && e.publishedBy !== e.owner) ? `<div class="mk-contrib">最近贡献：${esc(e.publishedBy)}</div>` : '';
+    const changelog = e.changelog ? `<div class="mk-changelog" title="${esc(e.changelog)}">${esc(e.changelog)}</div>` : '';
     card.innerHTML =
       `<div class="mk-card-head"><b title="${esc(e.id)}">${esc(e.name || e.id)}</b>` +
       `<span class="mk-ver" title="${esc(e.id)}">v${esc(e.version || '?')}</span></div>` +
       `<p class="mk-desc">${esc(e.description || '')}</p>` +
       (tags ? `<div class="mk-tags">${tags}</div>` : '') +
+      contrib + changelog +
       `<div class="mk-card-foot"></div>`;
     const foot = card.querySelector('.mk-card-foot');
 
@@ -346,21 +422,27 @@
       st.textContent = '内置（随程序更新）';
       foot.appendChild(st);
     } else if (e.installed) {
+      // 清单版本低于本机（服务端回滚/撤回了某一版）时按钮叫「回退」，让用户知道不是升
       const st = document.createElement('span');
       st.className = 'mk-installed';
-      st.textContent = e.update ? `已装 v${e.installedVersion || '?'}（有新版）` : `已安装 v${e.installedVersion || e.version}`;
+      st.textContent = e.update
+        ? `已装 v${e.installedVersion || '?'}（${e.downgrade ? '市场已回退' : '有新版'}）`
+        : `已安装 v${e.installedVersion || e.version}`;
       foot.appendChild(st);
-      if (e.update) foot.appendChild(mkAction('更新', e, 'install'));
+      if (e.update) foot.appendChild(mkAction(e.downgrade ? '回退' : '更新', e, 'install'));
       foot.appendChild(mkAction('卸载', e, 'uninstall'));
     } else {
       foot.appendChild(mkAction(`安装${typeLabel === '插件' ? '' : typeLabel}`, e, 'install'));
     }
     // 发布者管理（只能管自己发的）：条目 owner 与本机「发布者姓名」一致时，
     // 多出「更新发布 / 删除」——更新=同 id 发新版本，删除=从市场下架。
+    // 别人发布的条目、本机已装：多出「提交更新」（更新申请，管理员审核后发布）。
     const me = (mkData && mkData.me && mkData.me.name) || '';
     if (me && e.owner && e.owner === me) {
       foot.appendChild(mkPublishAction('更新发布', e, 'republish'));
       foot.appendChild(mkPublishAction('删除', e, 'unpublish'));
+    } else if (e.canRequest) {
+      foot.appendChild(mkPublishAction('提交更新', e, 'request'));
     }
     return card;
   }
@@ -396,15 +478,18 @@
     return btn;
   }
 
-  // mkPublishAction 卡片上的「更新发布 / 删除」（只对自己发布的条目渲染）：
-  // 更新=同 id 发新版本（复用上传弹层、预填该条目元信息；包体取自本机已装技能）；
-  // 删除=下架（进服务端回收站，管理员可恢复；归属校验在服务端做）。
+  // mkPublishAction 卡片上的「更新发布 / 提交更新 / 删除」（本人条目显示前两个，别人条目
+  // 已装时显示「提交更新」）：更新=同 id 发新版本（复用上传弹层、预填该条目元信息；包体
+  // 取自本机已装技能）；提交更新=同 id 提更新申请（弹层多一个必填的更新说明）；删除=下架
+  // （进服务端回收站，管理员可恢复；归属校验在服务端做）。
   function mkPublishAction(label, e, action) {
     const btn = document.createElement('button');
     btn.className = 'mk-act' + (action === 'unpublish' ? ' ghost' : '');
     btn.textContent = label;
+    btn.title = action === 'request' ? '把自己电脑上改好的这一版提交给管理员审核，通过后发布成新版本' : '';
     btn.onclick = async () => {
       if (action === 'republish') { mkuOpenForEdit(e); return; }
+      if (action === 'request') { mkuOpenForRequest(e); return; }
       const ok = await confirmCenter('从市场下架「' + (e.name || e.id) + '」v' + (e.version || '?') +
         '？条目会进服务端回收站（管理员可恢复）；其他同事将无法再安装，已安装的不受影响。');
       if (!ok) return;
@@ -470,10 +555,13 @@
          「内容有变化必须升号」的落点就在清单文件里，弹层只读展示。
 
      提交契约：POST /api/market/publish JSON {type, skillId|componentId|
-     pluginKey, id, name, version, description, tags}，成功回 {ok:1, id,
-     version, sha256, size, message?}；服务端开了发布审核时回 pending:true +
-     message（「已上传成功，等待管理员审核…」）——文案服务器说了算，有
-     message 就原样弹（2026-11-15 口径），三类一致；失败非 2xx + {error}。 */
+     pluginKey, id, name, version, description, tags, base?, message?}，成功回
+     {ok:1, id, version, sha256, size, message?, pending?, request?}；服务端开了
+     发布审核时回 pending:true + message（「已上传成功，等待管理员审核…」），
+     非本人条目回 request:{id,status,baseVersion,proposedVersion} + message
+     （「已提交更新申请…」）——文案服务器说了算，有 message 就原样弹
+     （2026-11-15 口径），三类一致；失败非 2xx + {error, code?}（code 是版本冲突
+     的具体原因，文案已写明，前端只展示 error）。 */
 
   // MKU_TYPES 三类上传的类型差异（见节注释）
   const MKU_TYPES = {
@@ -530,7 +618,8 @@
   let mkuBusy = false;    // 发布在途
   let mkuErr = '';        // 提交失败的提示（优先于「就绪」）
   let mkuExcluded = [];   // 打包时后端剔除的运行时产物（提示「包里少了什么」）
-  let mkuEditOf = null;   // 「更新发布」时正在编辑的市场条目（{id,version}）；普通上传为 null
+  let mkuTarget = null;   // 「更新发布」/「提交更新」对应的市场条目（在架 version 作为 base 一并提交）；普通上传为 null
+  let mkuMode = '';       // '' 普通上传 | 'republish' 本人条目发新版（直发）| 'request' 别人条目提更新申请（管理员审核后发布）
 
   function mkuOpen() {
     const m = $('mk-upload-modal');
@@ -556,13 +645,48 @@
   // 做，弹层会提示）。仍需选中本机已装的条目作为包体来源；没装就装一份再回来。
   async function mkuOpenForEdit(e) {
     await mkuShow();
-    mkuEditOf = { id: e.id, version: e.version };
+    mkuMode = 'republish';
+    mkuTarget = e;
     $('mku-id').value = e.id || '';
     $('mku-name').value = e.name || '';
     $('mku-desc').value = e.description || '';
     $('mku-tags').value = (e.tags || []).join(', ');
     if (!MKU_TYPES[mkuType].lockIdVer) $('mku-version').value = '';
     mkuRender();
+  }
+
+  // mkuOpenForRequest 「提交更新」入口（别人发布的条目、本机已装）：与「更新发布」同一
+  // 个弹层，差别在 ① ID 锁死为条目 id（申请必须是同一 条目）② 技能版本预填为市场版本
+  // +patch（组件/插件仍锁定为包内清单值）③ 更新说明必填（管理员审核时看，批准后显示
+  // 在卡片上）④ 提交时带 base=市场在架版本，服务端据此判断「基于哪一版」、条目已被
+  // 别人更新过时提示重新基于。
+  async function mkuOpenForRequest(e) {
+    await mkuShow();
+    mkuMode = 'request';
+    mkuTarget = e;
+    const T = MKU_TYPES[mkuType] || MKU_TYPES.skill;
+    const title = $('mku-title');
+    if (title) title.textContent = '提交更新申请：' + (e.name || e.id);
+    const sub = $('mku-sub');
+    if (sub) sub.innerHTML = '把<b>自己电脑上改好的</b>「' + esc(e.name || e.id) + '」提交给管理员审核（市场在架 v' + esc(e.version || '?') +
+      '）：通过后以你的名义发布成新版本，更新说明会显示在卡片上；若条目在你之后又被更新过，服务端会提示重新基于最新版。';
+    const idEl = $('mku-id');
+    if (idEl) { idEl.readOnly = true; idEl.title = '更新申请必须是同一个条目，ID 不可改'; }
+    idEl.value = e.id || '';
+    $('mku-name').value = e.name || '';
+    $('mku-desc').value = e.description || '';
+    $('mku-tags').value = (e.tags || []).join(', ');
+    if (!T.lockIdVer) $('mku-version').value = bumpPatchVer(e.version); // 解析不了留空让用户填
+    const req = $('mku-msg-req');
+    if (req) req.classList.remove('hidden');
+    mkuRender();
+  }
+
+  // bumpPatchVer 市场版本 +patch 作为新版本预填（与后端 semver.go 的 bumpPatch 同规则）；
+  // 不是 SemVer 形状返回空串。
+  function bumpPatchVer(v) {
+    const m = /^\s*v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$/.exec(String(v || ''));
+    return m ? (m[1] + '.' + m[2] + '.' + (Number(m[3]) + 1)) : '';
   }
 
   // mkuApplyType 按当前类型改写弹层文案与只读态（打开弹层时调一次）
@@ -591,15 +715,18 @@
     mkuSuggested = false;
     mkuErr = '';
     mkuExcluded = [];
-    mkuEditOf = null;
-    ['mku-id', 'mku-name', 'mku-version', 'mku-desc', 'mku-tags'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
+    mkuTarget = null;
+    mkuMode = '';
+    ['mku-id', 'mku-name', 'mku-version', 'mku-desc', 'mku-tags', 'mku-msg'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
+    const req = $('mku-msg-req');
+    if (req) req.classList.add('hidden');
+    mkuApplyType(); // 标题/说明/ID 只读态回到「普通上传」形态（「提交更新」改过它们）
     mkuRenderSkills();
     mkuRender();
   }
 
   function mkuReset() {
     mkuSkills = [];
-    mkuApplyType();
     mkuClearForm();
   }
 
@@ -711,9 +838,12 @@
     const name = ($('mku-name').value || '').trim();
     const desc = ($('mku-desc').value || '').trim();
     const ver = ($('mku-version').value || '').trim();
+    const note = ($('mku-msg').value || '').trim();
+    const isReq = mkuMode === 'request';
     const meName = (mkData && mkData.me && mkData.me.name) || '';
     const mktVer = mkuMarketVersion(id);
-    const sameVer = T.lockIdVer && id && mktVer !== null && mktVer === ver;
+    // 同版本拦截：组件/插件（清单锁定）一直有；「提交更新」的技能也不允许与在架同版本
+    const sameVer = (T.lockIdVer || isReq) && id && mktVer !== null && mktVer === ver;
     let msg = '';
     let kind = '';
     if (!mkuSel) {
@@ -727,7 +857,7 @@
       msg = T.idBad;
       kind = 'warn';
     } else if (sameVer) {
-      msg = '市场里 ' + id + ' 已是 v' + ver + '：内容有变化请先升 ' + T.verSrc + ' 的版本号（同版本重传会被拒）；未变过内容就不用再传。';
+      msg = '市场里 ' + id + ' 已是 v' + ver + '：' + (T.lockIdVer ? '内容有变化请先升 ' + T.verSrc + ' 的版本号' : '内容有变化请把版本号升一号（如 ' + bumpPatchVer(ver) + '）') + '（同版本重传会被拒）；未变过内容就不用再传。';
       kind = 'warn';
     } else if ([...name].length > 64) {
       msg = '显示名称超过 64 字（行业规范上限），请缩短。';
@@ -735,21 +865,31 @@
     } else if ([...desc].length > 1024) {
       msg = '描述超过 1024 字（行业规范上限）：请精简，详细内容写进包内说明。';
       kind = 'warn';
+    } else if (isReq && !note) {
+      msg = '请写一句更新说明：这一版改了什么（管理员审核时看，批准后显示在卡片上）。';
+      kind = 'warn';
     } else {
-      msg = '将发布 ' + id + (ver ? ' v' + ver : '') + '：包体取自本机已装的「' + esc(mkuSel) + '」。';
+      const base = mkuTarget && mkuTarget.version ? mkuTarget.version : mktVer;
+      msg = isReq
+        ? '将提交更新申请 ' + id + (ver ? ' v' + ver : '') + (base ? '（基于市场 v' + base + '）' : '') + '：包体取自本机已装的「' + esc(mkuSel) + '」，管理员批准后发布。'
+        : '将发布 ' + id + (ver ? ' v' + ver : '') + '：包体取自本机已装的「' + esc(mkuSel) + '」。';
       kind = 'ok';
       if (T.lockIdVer && mktVer) msg += '（市场在架 v' + mktVer + ' → 本次 v' + ver + '）';
       if (mkuSuggested) msg += '（ID 是按中文词表建议的，可改）';
       if (!($('mku-desc').value || '').trim()) msg += '（没写描述：市场卡片上会没有说明文字，建议补一行）';
+      if (!isReq && note) msg += '\n更新说明将随本版显示在卡片上。';
       if (mkuExcluded.length) msg += '\n打包已剔除运行时文件：' + mkuExcluded.slice(0, 8).join('、') + (mkuExcluded.length > 8 ? ' 等' : '');
       if (!meName) msg += '（未设置发布者姓名：市场服务器记不了归属，发布会失败——去 设置 · 网络访问 · 企业技能包 / 工作流 填一个）';
     }
-    if (mkuBusy) { msg = '正在发布…'; kind = ''; }
+    if (mkuBusy) { msg = isReq ? '正在提交…' : '正在发布…'; kind = ''; }
     else if (mkuErr) { msg = mkuErr; kind = 'err'; } // 提交/推导失败的提示盖过「就绪」
-    else if (mkuEditOf) { msg = '【更新发布】' + mkuEditOf.id + ' v' + (mkuEditOf.version || '?') + ' → ' + msg; }
+    else if (mkuMode === 'republish' && mkuTarget) { msg = '【更新发布】' + mkuTarget.id + ' v' + (mkuTarget.version || '?') + ' → ' + msg; }
     mkuSetStatus(msg, kind);
     const sub = $('mku-submit');
-    if (sub) sub.disabled = mkuBusy || !mkuSel || !id || !idOk || sameVer;
+    if (sub) {
+      sub.textContent = mkuBusy ? (isReq ? '提交中…' : '发布中…') : (isReq ? '提交申请' : '发布到市场');
+      sub.disabled = mkuBusy || !mkuSel || !id || !idOk || sameVer || (isReq && !note);
+    }
   }
 
   /* ---- 绑定（bindMarket 里调一次） ---- */
@@ -757,7 +897,7 @@
   function mkuBind() {
     const modal = $('mk-upload-modal');
     if (!modal) return;
-    ['mku-id', 'mku-name', 'mku-version', 'mku-desc', 'mku-tags'].forEach((id) => {
+    ['mku-id', 'mku-name', 'mku-version', 'mku-desc', 'mku-tags', 'mku-msg'].forEach((id) => {
       const el = $(id);
       if (el) el.oninput = () => mkuRender();
     });
@@ -793,19 +933,23 @@
     if (mkuType === 'component') body.componentId = mkuSel;
     else if (mkuType === 'plugin') body.pluginKey = mkuSel;
     else body.skillId = mkuSel;
+    // 「更新发布」/「提交更新」：带上基于的市场版本（服务端判基线是否过期）与更新说明
+    //（申请必填；直发可选，有则随本版显示在卡片上）
+    if (mkuTarget && mkuTarget.version) body.base = mkuTarget.version;
+    if (($('mku-msg').value || '').trim()) body.message = $('mku-msg').value.trim();
+    const isReq = mkuMode === 'request';
+    if (isReq && !body.message) { mkuSetStatus('请写一句更新说明：这一版改了什么（管理员审核时看）。', 'warn'); return; } // 按钮已禁用，兜住回车/快捷触发
     mkuErr = '';
     mkuBusy = true;
-    const btn = $('mku-submit');
-    btn.disabled = true;
-    btn.textContent = '发布中…';
     mkuRender();
     try {
       const r = await api('/api/market/publish', { method: 'POST', body: JSON.stringify(body) });
       mkuBusy = false;
-      btn.textContent = '发布到市场';
-      // 成功文案服务器说了算（审核中是「已上传成功，等待管理员审核…」）；
-      // 老服务器没带 message 时回落本地拼的文案
-      const fallback = '已发布到市场：' + (r.id || id) + (r.version ? ' v' + r.version : '') +
+      // 成功文案服务器说了算（审核中是「已上传成功，等待管理员审核…」、更新申请是
+      // 「已提交更新申请，审核结果会通知你」）；老服务器没带 message 时回落本地拼的文案
+      const fallback = r.request
+        ? '已提交更新申请：' + (r.id || id) + (r.version ? ' v' + r.version : '') + '，管理员审核通过后发布，结果会通知你。'
+        : '已发布到市场：' + (r.id || id) + (r.version ? ' v' + r.version : '') +
         (r.size ? '（' + mkuSize(r.size) + '，sha256 ' + String(r.sha256 || '').slice(0, 12) + '…）' : '');
       alert(r.message || fallback);
       $('mk-upload-modal').classList.add('hidden');
@@ -813,8 +957,8 @@
       await loadMarket(true);
     } catch (e) {
       mkuBusy = false;
-      btn.textContent = '发布到市场';
-      mkuErr = '发布失败：' + e.message;
+      // 409 版本冲突等：服务端 error 文案已经写明原因（同版本要升号 / 版本号倒退 / 基线过期）
+      mkuErr = (isReq ? '提交失败：' : '发布失败：') + e.message;
       mkuRender();
     }
   }
@@ -857,7 +1001,7 @@
       '<div class="set-field">' +
       '<div class="sf-label">发布者姓名</div>' +
       '<input id="set-publisher-name" class="pf-input" placeholder="如 张三" autocomplete="off" spellcheck="false">' +
-      '<p class="sf-desc">发布技能时随包上报的市场条目归属名：市场卡片上只有「发布者 = 这个姓名」的条目才显示「更新发布 / 删除」（即只能管自己发的）。首次接入向导中填的姓名会自动写入这里；留空则不带归属，发布后自己也删不了。</p>' +
+      '<p class="sf-desc">发布技能时随包上报的市场条目归属名：市场卡片上只有「发布者 = 这个姓名」的条目才显示「更新发布 / 删除」（即只能管自己发的）；别人发布的条目装好、改好后点「提交更新」提更新申请（管理员审核后发布），申请也记在这个姓名下。首次接入向导中填的姓名会自动写入这里；留空则不带归属，发布后自己也删不了。</p>' +
       '</div>';
     let c = null;
     try { c = await api('/api/config'); } catch (e) { /* 配置拉取失败：字段留着空着可填，保存时再报 */ }
@@ -920,7 +1064,8 @@
     mkData = null;
     mkLoading = false;
     mkuBusy = false;
-    mkuEditOf = null;
+    mkuTarget = null;
+    mkuMode = '';
   }
 
   CX.register({ id: ID, init, dispose });

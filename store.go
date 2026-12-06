@@ -396,6 +396,21 @@ var storeMigrations = []migration{
 			`ALTER TABLE messages ADD COLUMN covers_from INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
+	{
+		// request 行（发给模型的完整请求体快照）退役：2026-12-04 起改为引擎
+		// 内存环形缓冲（每会话最近 3 次，进程退出即消失，见 contextengine.go
+		// RecordRequest），不再落库。存量行一次清掉回收空间——本机实测 2,070 行
+		// / 1.3 GB，占 messages 表的 55%，而正文只有「导出原始数据」一处消费，
+		// 搜索与上下文组装都不碰它。只删这一 kind，其余行（prompt/env 快照、
+		// audit 审计行、对话）一律不动；删后各会话 seq 出现空洞属正常（seq 只
+		// 要求会话内单调递增，不要求连续）。kind 无索引，大库上这一条要全表
+		// 扫（大行要读溢出链才够得着 kind 列），几十秒、升级首跑付一次；
+		// 文件不会自动变小，需要时手动 VACUUM（不在迁移里做：大库上会卡启动）。
+		id: "0017_drop_request_rows",
+		sql: []string{
+			`DELETE FROM messages WHERE kind='request'`,
+		},
+	},
 }
 
 // createSchema 用迁移账本驱动建库：账本表自举，逐条执行未应用的迁移，
@@ -1010,7 +1025,7 @@ func (s *Store) Delete(id string) error {
 }
 
 // ClearSession 清空一个会话的全部历史：消息表整表清掉（含摘要、环境快照、
-// 请求环形缓存、审计行），随消息产生的工件（文件快照、交付登记、上传登记、
+// 审计行），随消息产生的工件（文件快照、交付登记、上传登记、
 // 待执行交付作业）一并清掉，会话附属 meta（laststop / sessdata:*）也删掉；
 // 会话自身运行态计数归零（status=idle、未读=0、用量=0）。
 // 会话本体保留（id、标题、工作目录、权限、模型、thinking、工具开关都不动），
@@ -1119,51 +1134,6 @@ func (s *Store) AppendRow(id string, sm *StoredMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.appendRowLocked(id, sm)
-}
-
-// keepRequests 是每会话保留的模型请求快照行（kind=request）条数：最近
-// 三轮足够观察相邻请求间的变化与缓存影响；全量上下文体积大，逐条留档会
-// 让库无界增长。
-const keepRequests = 3
-
-// AppendRequestRow 追加一条模型输入快照行（kind=request），写入后裁掉
-// 更早的行，每会话只保留最近 keepRequests 条（环形）。
-func (s *Store) AppendRequestRow(id string, sm *StoredMessage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.appendRowLocked(id, sm); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(`DELETE FROM messages WHERE session_id=? AND kind='request' AND seq NOT IN
-		(SELECT seq FROM messages WHERE session_id=? AND kind='request' ORDER BY seq DESC LIMIT ?)`,
-		id, id, keepRequests)
-	return err
-}
-
-// RecentRequestRows 取最近 n 条模型输入快照行（旧→新返回）；不足 n 条给实际数量。
-func (s *Store) RecentRequestRows(id string, n int) ([]*StoredMessage, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT `+messageCols+` FROM messages WHERE session_id=? AND kind='request' ORDER BY seq DESC LIMIT ?`, id, n)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*StoredMessage
-	for rows.Next() {
-		sm, err := scanMessage(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, sm)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
 }
 
 // touchesActivity 判断一条刚落库的消息算不算「会话活动」，即是否刷新

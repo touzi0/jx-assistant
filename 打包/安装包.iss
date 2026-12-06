@@ -67,7 +67,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "stage\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-; 技能：只装内置技能（pdf/ocr/office/downloader/apkinfo）与共享运行时；技能\user\ 是
+; 技能：只装内置技能（pdf/ocr/office/downloader/apkinfo/web-search-local/image-edit）与共享运行时；技能\user\ 是
 ; **用户/市场装的技能**，绝不随包——Excludes 必须留着，否则开发机上的内部技能（含服务器
 ; 地址、部署命令）会跟着装到客户机器上。口径与静默更新块一致（发布静默更新.ps1 白名单）。
 Source: "stage\技能\*"; DestDir: "{app}\技能"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "user\*,user"

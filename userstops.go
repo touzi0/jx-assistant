@@ -11,6 +11,10 @@ package main
 //
 // 关浏览器的收口只此一处：closeSessionBrowser（下方）同时服务右栏 ✕ 与 AI 的
 // browser_close——两条路不再是两份近似实现，差异只在「谁发起」的标记与文案。
+// 注记按**页面是谁打开的**分来源（browserOpenedByAI）：只有 AI 用 browser_open
+// 打开的页面被用户关掉才投——AI 依赖的页面没了，它得知道；用户自己在地址栏
+// 输网址/点聊天链接打开的页面，关了也不关 AI 的事，投了只是噪音（2026-12-04
+// 用户口径）。
 
 import (
 	"encoding/json"
@@ -30,18 +34,27 @@ func (a *App) browserUserClosed(sid string) bool {
 	return !a.browserUserClosedAt[browserProfileKey(sid)].IsZero()
 }
 
-// browserCloseBy 关闭发起方。只影响「用户关闭」标记与注记文案，不影响收口
-// 动作本身——两条路必须共用同一套收尾：面板可见性记账、browser_nav 复位、
-// 另一形态回退各写一份的话，迟早走样。
-type browserCloseBy int
+// browserOpenedByAI 该会话内嵌实例里当前的页面是否是 AI 用 browser_open
+// 打开的（此后用户没有再自己打开/导航过）。右栏 ✕ 据此决定要不要投注记。
+func (a *App) browserOpenedByAI(sid string) bool {
+	a.browserMu.Lock()
+	defer a.browserMu.Unlock()
+	return a.browserAIOpened[browserProfileKey(sid)]
+}
+
+// browserActor 浏览器实例上「打开 / 关闭」动作的发起方：右栏用户，或 AI 工具。
+// 打开时决定页面归属（只有 AI 打开的页面被用户关掉才投注记）；关闭时只影响
+// 「用户关闭」标记与注记文案。两条路必须共用同一套收尾：面板可见性记账、
+// browser_nav 复位，另写一份的话迟早走样。
+type browserActor int
 
 const (
-	closeByUser browserCloseBy = iota // 右栏浏览器视图 ✕
-	closeByAI                         // AI 的 browser_close 工具
+	actorUser browserActor = iota // 右栏浏览器视图的地址栏/工具栏/✕、聊天链接点开
+	actorAI                       // AI 的 browser_open / browser_close 工具
 )
 
-func (b browserCloseBy) String() string {
-	if b == closeByAI {
+func (b browserActor) String() string {
+	if b == actorAI {
 		return "AI"
 	}
 	return "用户"
@@ -61,34 +74,39 @@ type browserCloseResult struct {
 // 路只有两处不同——
 //   - 关哪个目标：用户 ✕ 只关内嵌形态（有头独立窗口自带关闭按钮，用户自己
 //     管）；AI 关工具当前作用的实例（activeBrowser 的口径，含另一形态回退）；
-//   - 谁发起：用户发起要打「用户关闭」标记 + 投一条 report 注记（模型的错误
-//     口径靠它区分「用户主动关闭」与「自身崩溃」）；AI 发起不打标记、不投
-//     注记——发起者就是模型自己，工具返回值即回执，再投一条等于让它自说自话。
+//   - 谁发起：用户发起要打「用户关闭」标记，且**只有被关的页面是 AI 打开的**
+//     才投 report 注记（browserOpenedByAI；用户自己打开的页面关了就关了，
+//     投注记只是噪音）；AI 发起不打标记、不投注记——发起者就是模型自己，
+//     工具返回值即回执，再投一条等于让它自说自话。
 //
 // 其余全部共用：锁外取目标、面板可见性记账清理、browser_nav 复位广播、另一
 // 形态实例的存活判定与回退。
-func (a *App) closeSessionBrowser(sid string, by browserCloseBy) browserCloseResult {
+func (a *App) closeSessionBrowser(sid string, by browserActor) browserCloseResult {
 	var res browserCloseResult
 	key := browserProfileKey(sid)
 	sid = strings.TrimSpace(sid)
+	embedded := a.embeddedTarget(sid) // 锁外取：panelFor/Browser 内部拿锁，持锁调用会死锁
 	var target browserTarget
-	if by == closeByAI {
+	if by == actorAI {
 		target = a.activeBrowser(sid)
 	} else {
-		target = a.embeddedTarget(sid) // 锁外取：panelFor/Browser 内部拿锁，持锁调用会死锁
+		target = embedded
 	}
 	if target == nil || !target.Started() {
 		return res // 本来就没开：幂等成功（不打标记、不投注记）
 	}
 	res.Closed, res.Where = true, target.Where()
+	aiOpened := a.browserOpenedByAI(sid) // 先读再清：关的就是这个 AI 打开的页面
 	a.browserMu.Lock()
-	if by == closeByUser {
+	if by == actorUser {
 		if a.browserUserClosedAt == nil {
 			a.browserUserClosedAt = map[string]time.Time{}
 		}
 		a.browserUserClosedAt[key] = time.Now()
 	}
-	_, used := a.browserActive[key] // 注记只投给真正在用浏览器的会话（没开过的对话收到只会一头雾水）
+	if target == embedded { // 内嵌实例关了，页面归属随之作废（下次打开重新记）；AI 关的若是另一形态，归属不动
+		delete(a.browserAIOpened, key)
+	}
 	a.browserMu.Unlock()
 	// 面板形态可把「谁发起」写进关闭各阶段日志（[browser-panel] 关闭: …）；
 	// 其余形态（有头/无头）没有关闭阶段日志，按接口 Close 即可。
@@ -102,14 +120,14 @@ func (a *App) closeSessionBrowser(sid string, by browserCloseBy) browserCloseRes
 	}
 	a.broadcast(Event{Type: "browser_nav", URL: "", Title: "", SessionID: sid}) // 工具栏地址/标题复位（面板形态 Close 自带广播，无头/有头形态这里统一补）
 	a.frameForget(sid) // 远程帧镜像缓存一并清掉：关闭后远程端不该再轮询到旧画面
-	log.Printf("[browser-close] 发起=%s 会话=%q 目标=%s", by, sid, res.Where)
-	if by == closeByAI {
+	log.Printf("[browser-close] 发起=%s 会话=%q 目标=%s AI打开的页面=%v", by, sid, res.Where, aiOpened)
+	if by == actorAI {
 		res.Fallback = a.activeBrowser(sid) // 显式关闭：回退到另一形态仍在运行的实例
 		return res
 	}
-	if sid != "" && used {
+	if sid != "" && aiOpened {
 		if m, err := a.Store.Get(sid); err == nil {
-			a.deliverToSessionNoKick(m, "【用户关闭浏览器】用户在右栏浏览器面板点 ✕ 关闭了页面（用户主动关闭，非崩溃）。"+
+			a.deliverToSessionNoKick(m, "【用户关闭浏览器】用户在右栏浏览器面板点 ✕ 关闭了你（browser_open）打开的页面（用户主动关闭，非崩溃）。"+
 				"浏览器页面已关闭；下次 browser_open 会重新打开，各实例保留的地址与登录态仍在。若你正在依赖该页面的内容，请与用户确认后续。",
 				kindReport, "webview")
 		}
@@ -125,7 +143,7 @@ func (a *App) handleBrowserClose(w http.ResponseWriter, r *http.Request) {
 		Session string `json:"session"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&p) // body 可省：没有会话上下文就只关实例
-	res := a.closeSessionBrowser(p.Session, closeByUser)
+	res := a.closeSessionBrowser(p.Session, actorUser)
 	writeJSON(w, http.StatusOK, map[string]any{"closed": res.Closed})
 }
 

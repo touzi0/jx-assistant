@@ -512,8 +512,9 @@ async function newAuxChat() {
 }
 $('rp-close').onclick = () => {
   // 浏览器视图的 ✕ 是「真关闭」：先关掉页面（后端销毁实例，并向本会话投
-  // 【用户关闭浏览器】注记——AI 不被触发对话，下次醒来自然看到），再收起
-  // 面板。其他视图照旧只收起；顶栏 btn-rpanel 任何视图都只是收起（浏览器
+  // 【用户关闭浏览器】注记——只在页面是 AI 用 browser_open 打开的时才投，用户
+  // 自己在地址栏/聊天链接打开的关了不投；AI 不被触发对话，下次醒来自然看到），
+  // 再收起面板。其他视图照旧只收起；顶栏 btn-rpanel 任何视图都只是收起（浏览器
   // 后台保留），两条路各管各的。
   if (rpActive === 'browser') {
     api('/api/browser/close', { method: 'POST', body: JSON.stringify({ session: (state.cur && state.cur.id) || '' }) }).catch(() => {});

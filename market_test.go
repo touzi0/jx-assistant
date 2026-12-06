@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // zipDirForTest 把目录打成 zip 字节（与服务端仓库 jxai-server 的 zipTree 等价的最小实现）。
@@ -50,11 +51,13 @@ func zipDirForTest(t *testing.T, src string) []byte {
 	return buf.Bytes()
 }
 
-// fakeMarket 起一个假市场服务器：按注册表下发清单与 zip。
+// fakeMarket 起一个假市场服务器：按注册表下发清单与 zip；requests 是「我的更新申请」
+// 的假数据（GET /api/market/requests，带 X-Jxai-User 才给，缺头 403——与服务端口径一致）。
 type fakeMarket struct {
-	srv     *httptest.Server
-	entries map[string]map[string]marketEntryIn // typ → id → 清单条目
-	bodies  map[string][]byte                   // "typ/id" → zip 字节
+	srv      *httptest.Server
+	entries  map[string]map[string]marketEntryIn // typ → id → 清单条目
+	bodies   map[string][]byte                   // "typ/id" → zip 字节
+	requests []marketRequestOut
 }
 
 func newFakeMarket(t *testing.T) *fakeMarket {
@@ -63,6 +66,14 @@ func newFakeMarket(t *testing.T) *fakeMarket {
 		bodies:  map[string][]byte{},
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/market/requests", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(marketUserHeader) == "" {
+			http.Error(w, "missing user", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"requests": fm.requests})
+	})
 	mux.HandleFunc("GET /market/manifest.json", func(w http.ResponseWriter, r *http.Request) {
 		m := map[string]any{"name": "测试市场", "updatedAt": "2026-10-07T00:00:00Z"}
 		for _, typ := range []string{"skill", "component", "plugin"} {
@@ -366,5 +377,176 @@ func TestMarketSkillAutoUpdate(t *testing.T) {
 	}
 	if raw2, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw2), "1.1.0") {
 		t.Fatalf("无新版时技能内容不应变化: %s", raw2)
+	}
+}
+
+/* ---------- 更新申请（2026-12「人人可发布更新」）客户端半边 ---------- */
+
+// TestMarketDowngradeFlag 服务端回滚/撤回后清单指回旧版：视图仍标 update 且 downgrade=true，
+// 自动更新跟着退并改记账；非 SemVer 的老版本号比不出方向，按升级处理（不带 downgrade）。
+func TestMarketDowngradeFlag(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.1.0", writeVersionedSkillSrc(t, "1.1.0"), false)
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	if code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`); code != 200 {
+		t.Fatalf("首装失败: %d %v", code, resp)
+	}
+	// 记账带清单里的包哈希
+	if sha := a.loadMarketRecs()["skill:mk-skill"].SHA256; sha != fm.entries["skill"]["mk-skill"].SHA256 {
+		t.Fatalf("记账应带包哈希: %q", sha)
+	}
+	userDir, _ := a.userSkillsDir()
+	fm.publish(t, "skill", "mk-skill", "1.0.9", writeVersionedSkillSrc(t, "1.0.9"), false)
+	a.marketCache = marketCacheEntry{}
+	_, out := callHandler(t, a.handleMarketView, "GET", "/api/market", "")
+	e := out["skills"].([]any)[0].(map[string]any)
+	if e["update"] != true || e["downgrade"] != true {
+		t.Fatalf("清单低于本机应标 update+downgrade: %#v", e)
+	}
+	a.autoUpdateMarketSkills()
+	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.0.9") {
+		t.Fatalf("应跟着市场回退到 1.0.9: %s", raw)
+	}
+	if recs := a.loadMarketRecs(); recs["skill:mk-skill"].Version != "1.0.9" {
+		t.Fatalf("回退后记账应为 1.0.9: %#v", recs["skill:mk-skill"])
+	}
+	// 老式版本号（不可比）：仍 update，但不判方向
+	fm.publish(t, "skill", "mk-skill", "20261026-1", writeVersionedSkillSrc(t, "20261026-1"), false)
+	a.marketCache = marketCacheEntry{}
+	_, out = callHandler(t, a.handleMarketView, "GET", "/api/market", "")
+	e = out["skills"].([]any)[0].(map[string]any)
+	if e["update"] != true || e["downgrade"] != nil {
+		t.Fatalf("非 SemVer 应按升级处理（不带 downgrade）: %#v", e)
+	}
+}
+
+// TestMarketMineAndCanRequest 卡片分流口径：已安装且非本人条目 canRequest=true；
+// owner 等于本机发布者姓名 mine=true 且不可提申请；未安装不可提。
+func TestMarketMineAndCanRequest(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.0.0", writeVersionedSkillSrc(t, "1.0.0"), false)
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	a.Cfg.PublisherName = "张三"
+	view := func() map[string]any {
+		a.marketCache = marketCacheEntry{}
+		_, out := callHandler(t, a.handleMarketView, "GET", "/api/market", "")
+		return out["skills"].([]any)[0].(map[string]any)
+	}
+	if e := view(); e["canRequest"] != nil || e["mine"] != nil {
+		t.Fatalf("未安装不应可提申请: %#v", e)
+	}
+	if code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`); code != 200 {
+		t.Fatalf("首装失败: %d %v", code, resp)
+	}
+	if e := view(); e["canRequest"] != true || e["mine"] != nil {
+		t.Fatalf("已安装的他人条目应可提更新申请: %#v", e)
+	}
+	ent := fm.entries["skill"]["mk-skill"]
+	ent.Owner = "张三"
+	fm.entries["skill"]["mk-skill"] = ent
+	if e := view(); e["mine"] != true || e["canRequest"] != nil {
+		t.Fatalf("本人条目应 mine 且不可提申请: %#v", e)
+	}
+}
+
+// TestMarketRequestsPassthrough 「我的申请」随市场视图透传：没设发布者姓名 / 服务端不给
+// 都是空数组，不拖垮市场页。
+func TestMarketRequestsPassthrough(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.0.0", writeVersionedSkillSrc(t, "1.0.0"), false)
+	fm.requests = []marketRequestOut{{ID: 7, Type: "skill", Item: "mk-skill", Name: "市场技能", BaseVersion: "1.0.0", ProposedVersion: "1.0.1", Status: "pending"}}
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	_, out := callHandler(t, a.handleMarketView, "GET", "/api/market", "")
+	if reqs := out["requests"].([]any); len(reqs) != 0 {
+		t.Fatalf("没设发布者姓名应为空数组: %#v", reqs)
+	}
+	a.Cfg.PublisherName = "张三"
+	a.marketCache = marketCacheEntry{}
+	_, out = callHandler(t, a.handleMarketView, "GET", "/api/market", "")
+	reqs := out["requests"].([]any)
+	if len(reqs) != 1 || reqs[0].(map[string]any)["status"] != "pending" || reqs[0].(map[string]any)["item"] != "mk-skill" {
+		t.Fatalf("申请应透传（item 字段）: %#v", reqs)
+	}
+}
+
+// TestMarketSkillAutoUpdateInUseDeferral 技能刚被 read_skill 读过（半小时内）本轮不自动更新；
+// 过了窗口照常更新。手动更新不受限。
+func TestMarketSkillAutoUpdateInUseDeferral(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.0.0", writeVersionedSkillSrc(t, "1.0.0"), false)
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	if code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`); code != 200 {
+		t.Fatalf("首装失败: %d %v", code, resp)
+	}
+	userDir, _ := a.userSkillsDir()
+	fm.publish(t, "skill", "mk-skill", "1.1.0", writeVersionedSkillSrc(t, "1.1.0"), false)
+	a.markSkillUsed("mk-skill")
+	a.autoUpdateMarketSkills()
+	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.0.0") {
+		t.Fatalf("在用技能本轮不应被自动更新: %s", raw)
+	}
+	skillUseMu.Lock()
+	skillUseAt["mk-skill"] = time.Now().Add(-skillInUseWindow - time.Minute)
+	skillUseMu.Unlock()
+	a.autoUpdateMarketSkills()
+	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.1.0") {
+		t.Fatalf("过了在用窗口应自动更新: %s", raw)
+	}
+}
+
+// TestMarketSkillUpdateKeepsOldOnFailure 市场发了个坏包（SKILL.md 只有 frontmatter）：更新
+// 失败、旧版原位保留、不留 .bak/.new 残留——更新失败不掉技能。
+func TestMarketSkillUpdateKeepsOldOnFailure(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.0.0", writeVersionedSkillSrc(t, "1.0.0"), false)
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	if code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`); code != 200 {
+		t.Fatalf("首装失败: %d %v", code, resp)
+	}
+	userDir, _ := a.userSkillsDir()
+	broken := t.TempDir()
+	os.WriteFile(filepath.Join(broken, "SKILL.md"), []byte("---\nname: 坏包\ndescription: 只有 frontmatter\n---\n"), 0644)
+	fm.publish(t, "skill", "mk-skill", "1.1.0", broken, false)
+	code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`)
+	if code == 200 {
+		t.Fatalf("坏包应被拒: %v", resp)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.0.0") {
+		t.Fatalf("更新失败旧版应原位保留: %s", raw)
+	}
+	for _, left := range []string{".mk-skill.bak", ".mk-skill.new"} {
+		if dirExists(filepath.Join(userDir, left)) {
+			t.Fatalf("不应残留 %s", left)
+		}
+	}
+}
+
+// TestMarketSkillUpdateInterruptedRecovery 更新在两次换名之间被打断（<id> 不在、.<id>.bak
+// 在）：listSkills 自动还原；复制到一半的 .<id>.new 残留清掉；点开头的目录不列为技能。
+func TestMarketSkillUpdateInterruptedRecovery(t *testing.T) {
+	fm := newFakeMarket(t)
+	fm.publish(t, "skill", "mk-skill", "1.0.0", writeVersionedSkillSrc(t, "1.0.0"), false)
+	a := newMarketTestApp(t, fm.srv.URL+"/market/manifest.json")
+	if code, resp := callHandler(t, a.handleMarketInstall, "POST", "/api/market/install", `{"type":"skill","id":"mk-skill"}`); code != 200 {
+		t.Fatalf("首装失败: %d %v", code, resp)
+	}
+	userDir, _ := a.userSkillsDir()
+	dst := filepath.Join(userDir, "mk-skill")
+	if err := os.Rename(dst, filepath.Join(userDir, ".mk-skill.bak")); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(userDir, ".other.new")
+	os.MkdirAll(stale, 0755)
+	os.WriteFile(filepath.Join(stale, "SKILL.md"), []byte("---\nname: 残留\ndescription: x\n---\n正文"), 0644)
+
+	list, err := a.listSkills()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.User) != 1 || list.User[0].ID != "mk-skill" {
+		t.Fatalf("应从备份还原且只列出 mk-skill: %#v", list.User)
+	}
+	if !dirExists(dst) || dirExists(filepath.Join(userDir, ".mk-skill.bak")) || dirExists(stale) {
+		t.Fatalf("还原/清理不彻底: dst=%v bak=%v stale=%v", dirExists(dst), dirExists(filepath.Join(userDir, ".mk-skill.bak")), dirExists(stale))
 	}
 }

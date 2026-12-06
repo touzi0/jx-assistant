@@ -935,22 +935,32 @@ func (a *App) handleMarketPublishMeta(w http.ResponseWriter, r *http.Request) {
 
 // handleMarketPublish 把一个**已安装的**技能/组件/插件发布到市场服务器。
 // POST /api/market/publish {type, skillId|componentId|pluginKey, id, name,
-// version, description, tags}。type 缺省 skill（老前端不带 type 只传 skillId）。
+// version, description, tags, base?, message?}。type 缺省 skill（老前端不带 type 只传 skillId）。
 // 组件/插件的 id 与版本锁定为包内清单值（body 里的 id/version 不生效——
 // 前端也是只读展示），且与市场在架版本相同时拒收：内容有变化必须先在
 // manifest.json / plugin.json 里升版本号。
+//
+// 创建者直发与他人「提交更新」走的是同一个端点：客户端只多传 base（本机内容基于的
+// 市场版本）与 message（更新说明），是直发还是转成更新申请由服务端按真实身份分流
+// （2026-12「人人可发布更新」），响应里的 request / pending / message / code 原样透传
+// 给前端——文案与结果都服务器说了算。
 func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Type string `json:"type"` // skill（缺省）/ component / plugin
 		// 三类各自的「已装来源」引用（先装后传）
-		SkillID     string `json:"skillId"`
-		ComponentID string `json:"componentId"`
-		PluginKey   string `json:"pluginKey"`
+		SkillID     string   `json:"skillId"`
+		ComponentID string   `json:"componentId"`
+		PluginKey   string   `json:"pluginKey"`
 		ID          string   `json:"id"`
 		Name        string   `json:"name"`
 		Version     string   `json:"version"`
 		Description string   `json:"description"`
 		Tags        []string `json:"tags"`
+		// Base 本机这份内容基于的市场版本（清单里该条目的 version；条目不在市场里就不传）；
+		// Message 更新说明（走「更新申请」时服务端要求必填）。两个字段原样转给服务端，
+		// 分流（创建者直发 / 其他人转更新申请）与基线校验都在服务端做。
+		Base    string `json:"base"`
+		Message string `json:"message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeErr(w, 400, "请求体不是合法 JSON")
@@ -1082,6 +1092,13 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 		if len(tags) > 0 {
 			_ = mw.WriteField("tags", strings.Join(tags, ","))
 		}
+		// 更新申请相关（服务端 2026-12 起；老服务端忽略未知字段）
+		if base := strings.TrimSpace(body.Base); base != "" {
+			_ = mw.WriteField("base", base)
+		}
+		if msg := strings.TrimSpace(body.Message); msg != "" {
+			_ = mw.WriteField("message", msg)
+		}
 		if fw, err := mw.CreateFormFile("file", id+"-"+version+".zip"); err == nil {
 			if f, err := os.Open(zipPath); err == nil {
 				_, _ = io.Copy(fw, f)
@@ -1107,10 +1124,12 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var srv struct {
-		Entry   map[string]any `json:"entry"`
-		Error   string         `json:"error"`
-		Pending bool           `json:"pending"` // 服务端开了发布审核：进待审区，管理员批准后才上架
-		Message string         `json:"message"` // 成功/待审文案服务器说了算（2026-11-15 口径），客户端原样转达
+		Entry   map[string]any  `json:"entry"`
+		Error   string          `json:"error"`
+		Code    string          `json:"code"`    // 版本冲突的具体原因（same_version / version_lower / base_mismatch / version_format），前端按需分辨
+		Pending bool            `json:"pending"` // 服务端开了发布审核：进待审区，管理员批准后才上架
+		Message string          `json:"message"` // 成功/待审文案服务器说了算（2026-11-15 口径），客户端原样转达
+		Request json.RawMessage `json:"request"` // 非本人条目：服务端转成了更新申请（对象 {id,status,baseVersion,proposedVersion}）
 	}
 	_ = json.Unmarshal(respBody, &srv)
 	if resp.StatusCode >= 400 {
@@ -1118,7 +1137,11 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		writeErr(w, resp.StatusCode, "市场服务器拒绝发布: "+msg)
+		out := map[string]string{"error": "市场服务器拒绝发布: " + msg}
+		if srv.Code != "" {
+			out["code"] = srv.Code
+		}
+		writeJSON(w, resp.StatusCode, out)
 		return
 	}
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
@@ -1144,6 +1167,9 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 	}
 	if srv.Pending {
 		out["pending"] = true
+	}
+	if len(srv.Request) > 0 && string(srv.Request) != "null" && string(srv.Request) != "false" {
+		out["request"] = srv.Request // 原样透传：true 或 {id,status,baseVersion,proposedVersion}
 	}
 	if srv.Message != "" {
 		out["message"] = srv.Message

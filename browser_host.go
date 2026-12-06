@@ -418,7 +418,13 @@ func elapsedStr(t time.Time) string {
 // browserFor 按 browser_open 的 mode 取目标（headless 缺省=内嵌形态），并记为
 // 该会话工具作用的当前实例（active）——其余工具（click/type/…）都作用于
 // 本会话的 active，会话之间互不串目标。sid 为会话 id（空=非会话入口共用）。
-func (a *App) browserFor(sid, mode string) browserTarget {
+//
+// by 是这次打开的发起方，决定内嵌实例的**页面归属**（browserOpenedByAI）：
+// AI 的 browser_open 记为 AI 打开；用户路径（右栏地址栏/工具栏、聊天链接点开）
+// 记为用户打开。右栏 ✕ 只在「AI 打开的页面被用户关掉」时才投注记，归属就是
+// 那里的判据。所有打开入口都必须经过这里，归属才不会漏记。有头独立窗口不
+// 参与归属：右栏 ✕ 关不到它，记了反而会让别的页面被当成 AI 打开的。
+func (a *App) browserFor(sid, mode string, by browserActor) browserTarget {
 	var t browserTarget
 	if mode == "headed" {
 		t = a.headedBrowser(sid)
@@ -432,6 +438,16 @@ func (a *App) browserFor(sid, mode string) browserTarget {
 		a.browserUserClosedAt = map[string]time.Time{}
 	}
 	delete(a.browserUserClosedAt, key) // 重新打开：用户关闭标记作废（此后的「未在运行」另有原因）
+	if mode != "headed" {
+		if by == actorAI {
+			if a.browserAIOpened == nil {
+				a.browserAIOpened = map[string]bool{}
+			}
+			a.browserAIOpened[key] = true
+		} else {
+			delete(a.browserAIOpened, key)
+		}
+	}
 	a.browserMu.Unlock()
 	return t
 }
@@ -1132,7 +1148,7 @@ func (a *App) handleBrowserNavigate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 		return
 	}
-	h := a.browserFor(p.Session, "") // 面板地址栏也是用户发起：该会话的内嵌形态随之成为工具作用目标
+	h := a.browserFor(p.Session, "", actorUser) // 面板地址栏/工具栏都是用户发起：内嵌形态成为工具作用目标，页面归属也归用户（此后 ✕ 不投注记）
 	if p.Action != "" {
 		if err := h.NavAction(p.Action); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1500,7 +1516,7 @@ func (a *App) handleBrowserOpenView(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "需要 url 或 path")
 		return
 	}
-	h := a.browserFor(p.Session, "") // 用户发起的打开：内嵌形态成为该会话的工具作用目标
+	h := a.browserFor(p.Session, "", actorUser) // 用户发起的打开：内嵌形态成为该会话的工具作用目标，页面归属归用户
 	if _, _, err := h.Navigate(target); err != nil {
 		writeErr(w, http.StatusBadGateway, "打开失败: "+err.Error())
 		return

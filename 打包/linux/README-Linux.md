@@ -17,7 +17,7 @@
 | 成分 | 内容 |
 |---|---|
 | jx-assistant-linux-amd64 | Go 主程序（静态链接，内嵌前端与沙箱 helper） |
-| 技能/（内置技能 + _runtime/linux） | 便携 Python 3.14 运行时 + pdf / ocr / office / downloader / apkinfo / web-search-local 技能 |
+| 技能/（内置技能 + _runtime/linux） | 便携 Python 3.14 运行时 + pdf / ocr / office / downloader / apkinfo / web-search-local / image-edit 技能 |
 
 **刻意不带**（相对 Windows 全量安装包）：语音组件（本地 ASR 模型 xasr /
 sherpa-onnx / 独立语音输入法）、「操作电脑」内置组件（cua-driver /

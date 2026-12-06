@@ -36,7 +36,7 @@ import (
 // （2026-10-30 事故排查：旧引擎 exe 内嵌了 11 个内部技能，jx-assistant.exe.old
 // 二进制里仍有它们的名字）。user 永不入包、永不入 exe。
 //
-//go:embed 技能/pdf 技能/ocr 技能/office 技能/downloader 技能/apkinfo 技能/web-search-local
+//go:embed 技能/pdf 技能/ocr 技能/office 技能/downloader 技能/apkinfo 技能/web-search-local 技能/image-edit
 var skillsFS embed.FS
 
 // SkillManifest 是技能目录里 manifest.json 的结构：声明运行依赖。

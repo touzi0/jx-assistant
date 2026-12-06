@@ -109,6 +109,7 @@ type App struct {
 	browsersHeaded      map[string]*BrowserHost  // 有头独立窗口宿主：按会话隔离（""=共享；browser_host.go，惰性创建）
 	browserActive       map[string]browserTarget // 工具作用目标：每会话最近一次 browser_open 选定的实例（键=browserProfileKey）
 	browserUserClosedAt map[string]time.Time     // 用户在右栏 ✕ 关闭浏览器页面的时刻，按会话记账（键=browserProfileKey，browserMu 保护）：browser_* 报「未在运行」时据此区分为用户主动关闭（非崩溃）；browserFor 重新打开时清零
+	browserAIOpened    map[string]bool           // 该会话内嵌实例里当前的页面是 AI 用 browser_open 打开的（键=browserProfileKey，只有 AI 打开的会话在表里）：右栏 ✕ 只在此时向模型投【用户关闭浏览器】注记——用户自己打开/导航过的页面，关了也不关 AI 的事（userstops.go）；用户路径打开或任一方关闭内嵌实例即清
 
 	// 原生桌面壳的会话面板集合：右栏浏览器每个会话
 	// 一个独立 WebView2 实例与 profile（登录态/页面互不串台，与有头独立
@@ -2718,6 +2719,7 @@ func (a *App) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	a.ctxEngine().ForgetSession(id) // 内存里的请求缓冲一并摘掉（会话没了，不留死数据）
 	a.SessionCX.forget(id) // 会话没了：它的组件/插件覆盖记录一并摘除
 	// 上传登记与待执行交付一并清掉：用户删会话即放弃这些（done/failed 的
 	// 历史作业行留着无妨，量小且可追溯）
@@ -3009,6 +3011,7 @@ func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	a.ctxEngine().ForgetSession(m.ID) // 内存里的请求缓冲一并摘掉（历史清空，它也该清）
 	if len(ids) > 0 { // .jxai/snapshots/<会话id>/ 下的正文文件随行删除，不留孤儿
 		(&toolContext{app: a, sess: m}).deleteSnapshotFiles(ids)
 	}
@@ -3068,11 +3071,13 @@ func (a *App) handleAssistantCompact(w http.ResponseWriter, r *http.Request) {
 //	?format=md（默认）——运行日志：从会话创建起的完整时间线（上下文组装、
 //	  环境快照更新、用户消息、每次模型调用的前缀指纹/用量/缓存命中、模型逐步
 //	  输出、报错/停止/压缩/上下文事件等未发给模型的事件）；
-//	?format=json ——原始数据：引擎缓存的最近三轮真正发给模型的完整请求体
-//	  （与线上发送逐字节同源）+ 相邻两两对比（消息条数/token 估算/工具目录
-//	  指纹/首条变化消息位置），用于核对到底给模型发了什么、缓存为何变化。
+//	?format=json ——原始数据：引擎在内存里缓存的本次运行期间最近三次真正发给
+//	  模型的完整请求体（与线上发送逐字节同源）+ 相邻两两对比（消息条数/token
+//	  估算/工具目录指纹/首条变化消息位置），用于核对到底给模型发了什么、缓存
+//	  为何变化。不落库：程序重启后为空（2026-12-04 起）。
 //
-// 两者都取自 messages 表原始历史，只导出当前会话（子会话各自单独导出）。
+// 运行日志取自 messages 表原始历史；原始数据取自引擎内存。都只导出当前会话
+// （子会话各自单独导出）。
 func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 	m := a.sessionFromPath(w, r)
 	if m == nil {

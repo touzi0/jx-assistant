@@ -24,7 +24,7 @@ import (
 // 删除。分块更新（skills 块）的白名单（isBuiltinSkillName）、设置页自带
 // 技能清单（listSkills）、启动迁移（migrateBuiltinFromUser）共用这一份。
 // 打包脚本 打包\发布静默更新.ps1 的 $builtin 与此保持一致，改动需双侧同步。
-var builtinSkillOrder = []string{"pdf", "ocr", "office", "downloader", "apkinfo", "web-search-local"}
+var builtinSkillOrder = []string{"pdf", "ocr", "office", "downloader", "apkinfo", "web-search-local", "image-edit"}
 
 // 内置技能 id 集合（由 builtinSkillOrder 派生，查重 O(1)）。
 var builtinSkillIDs = func() map[string]bool {
@@ -238,14 +238,21 @@ func (a *App) listSkills() (*SkillLists, error) {
 			ID: m.ID, Name: m.Name, Description: m.Description, Enabled: true, BuiltIn: true,
 		})
 	}
-	// 用户技能：扫描 技能/user/
+	// 用户技能：扫描 技能/user/。点开头的目录是市场更新的暂存/备份（.<id>.new /
+	// .<id>.bak），不是技能；「备份在、技能目录不在」说明上次更新在两次换名之间被打断，
+	// 先从备份还原再列（recoverInterruptedSkillUpdates，动过目录就重读一次）
 	userDir := filepath.Join(dir, "user")
 	entries, err := os.ReadDir(userDir)
 	if err != nil {
 		return out, nil
 	}
+	if recoverInterruptedSkillUpdates(userDir, entries) {
+		if again, aerr := os.ReadDir(userDir); aerr == nil {
+			entries = again
+		}
+	}
 	for _, e := range entries {
-		if !e.IsDir() || builtinSkillIDs[e.Name()] {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || builtinSkillIDs[e.Name()] {
 			continue
 		}
 		skillDir := filepath.Join(userDir, e.Name())
@@ -614,6 +621,7 @@ func runReadUserSkill(t *toolContext, args json.RawMessage) (string, error) {
 		}
 		return "", fmt.Errorf("技能 %s 不在当前清单里（不存在或已停用），请用清单里给出的 id", id)
 	}
+	t.app.markSkillUsed(id) // 市场自动更新「在用延后」的判据（market.go）
 	return readSkillBodyAt(filepath.Join(skillRoot, "user", id), id)
 }
 
