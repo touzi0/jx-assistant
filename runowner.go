@@ -173,9 +173,9 @@ func (a *App) sweepOrphanSessions() {
 //
 // 中断原因分两种口径（这就是本函数比「一律按服务重启」更准的地方）：
 //   - 人为停止过、且这一轮尚未收口（StopRecord.Manual，落库读回；人工点按钮与
-//     数字助理用 stop_session 按用户指示代停都记在这里，Actor 分得开是谁停的）：
+//     长期助理用 stop_session 按用户指示代停都记在这里，Actor 分得开是谁停的）：
 //     按「用户手动停止」认。人点了停止紧接着服务重启时，绝不能报成
-//     「因服务重启被中断」——那会让数字助理以为任务是意外打断的而重新派发。
+//     「因服务重启被中断」——那会让长期助理以为任务是意外打断的而重新派发。
 //   - 其余：系统异常中断（服务重启 / 进程崩溃），文案与原来一致，只补上
 //     中断时间、触发者与进度。
 func (a *App) reapInterruptedSession(s *SessionMeta) {
@@ -196,7 +196,7 @@ func (a *App) reapInterruptedSession(s *SessionMeta) {
 	reportText := "【派发回报】任务会话「" + s.Title + "」（" + s.ID + "）因服务重启被中断，未完成（中断时间 " +
 		at + "｜触发者：系统（服务重启）｜进度：已完成 " + itoa(rounds) + " 轮 / " + itoa(steps) + " 步）。"
 	if userStop {
-		// 人先叫了停（人工点按钮 / 数字助理按用户指示代停）、随后服务重启：以人为停止为准。
+		// 人先叫了停（人工点按钮 / 长期助理按用户指示代停）、随后服务重启：以人为停止为准。
 		// 触发者口径照落库的停止记录写（Actor 是 user 还是 assistant 分得开）
 		note := strings.TrimSpace(rec.Note)
 		if note == "" {

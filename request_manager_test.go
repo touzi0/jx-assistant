@@ -1,13 +1,13 @@
 package main
 
 // 「任务找经理协调」通道（requestmgr.go 的 request_manager）的测试：
-//   - 工具目录：任务类五个执行模式都有它，数字助理（被找的那个）与 aux 没有；
+//   - 工具目录：任务类五个执行模式都有它，长期助理（被找的那个）与 aux 没有；
 //   - 求助落到经理会话：kind=aiuser、origin=help、【任务求助】前缀与四个字段；
 //   - 语义是「发完就走」：工具立即返回、返回值里写明不用等（不阻塞）；
 //   - 经理空闲 → 占住它这一轮并唤醒；经理正忙 → 进它的排队队列（同一套队列）；
 //   - 边界：子对话调用被硬拦、计划模式暂停、topic/detail 必填、
 //     求助不改动任何会话的权限档（这条通道不构成提权路径）；
-//   - 提示词成对到位：执行模式拿「找经理帮忙」、数字助理拿「任务来找你协调」。
+//   - 提示词成对到位：执行模式拿「找经理帮忙」、长期助理拿「任务来找你协调」。
 // 刻意不配模型提供方：被唤醒的那一轮会在后台立刻失败收尾，不影响断言。
 
 import (
@@ -39,7 +39,7 @@ func newRequestMgrTestApp(t *testing.T) (*App, *SessionMeta) {
 	return a, task
 }
 
-// managerOf 从库里取数字助理主对话（没建出来就返回 nil）。
+// managerOf 从库里取长期助理主对话（没建出来就返回 nil）。
 func managerOf(t *testing.T, a *App) *SessionMeta {
 	t.Helper()
 	list, err := a.Store.List()
@@ -54,7 +54,7 @@ func managerOf(t *testing.T, a *App) *SessionMeta {
 	return nil
 }
 
-// 工具按模式分发：任务类五个执行模式都有 request_manager；被找的数字助理与
+// 工具按模式分发：任务类五个执行模式都有 request_manager；被找的长期助理与
 // 只读的 aux 都不该有（它是发起方的能力，不是接收方的）。
 func TestRequestManagerToolVisibility(t *testing.T) {
 	a, _ := newRequestMgrTestApp(t)
@@ -86,7 +86,7 @@ func TestRequestManagerSuspendedInPlan(t *testing.T) {
 func TestRequestManagerDeliversToManager(t *testing.T) {
 	a, task := newRequestMgrTestApp(t)
 	if m := managerOf(t, a); m != nil {
-		t.Fatal("前置条件：此时还没有数字助理主对话，应由求助通道自己建")
+		t.Fatal("前置条件：此时还没有长期助理主对话，应由求助通道自己建")
 	}
 	out, err := runRequestManager(dispatchCtx(a, task), mustArgs(t, map[string]any{
 		"topic":       "仓库 X 该跑测试了",
@@ -102,7 +102,7 @@ func TestRequestManagerDeliversToManager(t *testing.T) {
 	}
 	mgr := managerOf(t, a)
 	if mgr == nil {
-		t.Fatal("求助通道应自己建出数字助理主对话")
+		t.Fatal("求助通道应自己建出长期助理主对话")
 	}
 	rows, err := a.Store.RawMessagesAll(mgr.ID)
 	if err != nil {
@@ -137,7 +137,7 @@ func TestRequestManagerDeliversToManager(t *testing.T) {
 // 经理正忙：求助插话注入它正在执行的那一轮（AI 发话一律插话，不排队）。
 func TestRequestManagerQueuesWhenManagerBusy(t *testing.T) {
 	a, task := newRequestMgrTestApp(t)
-	mgr := &SessionMeta{ID: "mgr", Title: "数字助理主对话", Mode: "assistant",
+	mgr := &SessionMeta{ID: "mgr", Title: "长期助理主对话", Mode: "assistant",
 		Workspace: a.Cfg.Workspace, Permission: permWorkspace, CreatedAt: now(), UpdatedAt: now()}
 	if err := a.Store.Create(mgr); err != nil {
 		t.Fatal(err)
@@ -207,7 +207,7 @@ func TestRequestManagerGuards(t *testing.T) {
 	}
 }
 
-// 提示词成对到位：执行模式拿「找经理帮忙」，数字助理拿定稿第五节「任务来找你、审批来找你」，aux 都没有。
+// 提示词成对到位：执行模式拿「找经理帮忙」，长期助理拿定稿第五节「任务来找你、审批来找你」，aux 都没有。
 func TestManagerPromptWiring(t *testing.T) {
 	a, _ := newRequestMgrTestApp(t)
 	for _, mode := range []string{"task", "office", "coding", "beginner-coding", "skill-create"} {
@@ -219,16 +219,16 @@ func TestManagerPromptWiring(t *testing.T) {
 			t.Fatalf("模式 %s 的提示词应带一句「不要滥用」", mode)
 		}
 		if strings.Contains(sys, "任务来找你、审批来找你") {
-			t.Fatalf("模式 %s 不该拿到数字助理的处理准则", mode)
+			t.Fatalf("模式 %s 不该拿到长期助理的处理准则", mode)
 		}
 	}
 	as := a.systemPrompt(&SessionMeta{Mode: "assistant", Workspace: a.Cfg.Workspace})
 	// 2026-11-15 定稿：原独立拼接段 managerCoordPrompt 并入 assistantPrompt 第五节
 	if !strings.Contains(as, "任务来找你、审批来找你") || !strings.Contains(as, "不等你") {
-		t.Fatalf("数字助理的系统提示词缺少「任务来找你、审批来找你」节：%.400s", as)
+		t.Fatalf("长期助理的系统提示词缺少「任务来找你、审批来找你」节：%.400s", as)
 	}
 	if strings.Contains(as, "## 找经理帮忙") {
-		t.Fatal("数字助理不该拿到发起侧的「找经理帮忙」段")
+		t.Fatal("长期助理不该拿到发起侧的「找经理帮忙」段")
 	}
 	aux := a.systemPrompt(&SessionMeta{Mode: "aux", Workspace: a.Cfg.Workspace})
 	if strings.Contains(aux, "## 找经理帮忙") || strings.Contains(aux, "任务来找你、审批来找你") {
@@ -262,7 +262,7 @@ func TestRequestManagerToolSchema(t *testing.T) {
 // 按请求里带的工具分流，把整条链路跑通：
 //   - 带 request_manager 的（任务会话）：第一次先调 request_manager 求助，
 //     拿到工具结果后收尾；
-//   - 带 send_to_session 的（数字助理）：第一次调 send_to_session 把话插回任务
+//   - 带 send_to_session 的（长期助理）：第一次调 send_to_session 把话插回任务
 //     会话（**用既有工具**，本功能不新增经理侧工具），之后收尾。
 //
 // requests 记下每个请求的形态，断言失败时好排查。
@@ -380,7 +380,7 @@ func TestRequestManagerEndToEndWithFakeModel(t *testing.T) {
 	// ② 经理会话收到求助（没经理会话就自动建出来），身份是 aiuser/origin=help
 	mgr := managerOf(t, a)
 	if mgr == nil {
-		t.Fatal("这轮跑完应已自动建出数字助理主对话")
+		t.Fatal("这轮跑完应已自动建出长期助理主对话")
 	}
 	waitFor(t, "经理收到【任务求助】", func() bool {
 		return msgHas(t, a, mgr.ID, "【任务求助】", "仓库 X 该跑测试了")
@@ -403,7 +403,7 @@ func TestRequestManagerEndToEndWithFakeModel(t *testing.T) {
 	}
 	// ③ 经理被唤醒后用既有工具把话插回任务会话（本功能没有新增经理侧工具）
 	waitFor(t, "经理回话到任务会话", func() bool {
-		return msgHas(t, a, task.ID, "【数字助理转达】", "先别动，等 B 完事")
+		return msgHas(t, a, task.ID, "【长期助理转达】", "先别动，等 B 完事")
 	})
 	// ④ 任务没有被求助卡住：这一轮照常收尾
 	waitFor(t, "任务本轮正常收尾", func() bool {

@@ -95,7 +95,7 @@ func (t *toolContext) resolve(p string) (string, error) {
 	return filepath.Abs(p)
 }
 
-// toolsFor 按会话模式返回可用工具。数字助理总控拥有编排类工具 + 只读
+// toolsFor 按会话模式返回可用工具。长期助理总控拥有编排类工具 + 只读
 // 四件套与 web_fetch（答小问题用——十步内的查看自己看，写文件、执行
 // 命令仍然没有，使用纪律见 agent.go 的 assistantPrompt；deliver_result
 // 是唯一例外——核对路径登记交付卡片，必要时连搬运回上传原件位置也走它）；任务会话拥有全部
@@ -121,7 +121,7 @@ func (a *App) toolsFor(mode string) []Tool {
 	// 告知——组件增删能力不动工具目录，请求形状与前缀缓存稳定。
 	var tools []Tool
 	if mode == "assistant" {
-		// 数字助理总控只有「派发工作任务」这一条派发路径：dispatch_sub（派子对话）
+		// 长期助理总控只有「派发工作任务」这一条派发路径：dispatch_sub（派子对话）
 		// 与 list_experts（子对话专家名单）不在这里——子对话归任务会话（见 toolsFor
 		// 的另一个分支），总控的编排手段是 dispatch_task / send_to_session。
 		// 只读四件套 + web_fetch：小问题（十步内的查看）总控自己看文件回答，

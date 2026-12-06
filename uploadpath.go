@@ -1,7 +1,7 @@
 package main
 
 // 桌面端「按本机路径登记上传」的公共实现。/api/upload 的 JSON {path} 路径
-// （handleUploadByPath）与数字助理派发的附件（dispatch_task 的 attachments）
+// （handleUploadByPath）与长期助理派发的附件（dispatch_task 的 attachments）
 // 走的是同一套动作——校验路径 → 判重去重或复制进 .jxai/uploads → 写 uploads
 // 表（deliver_file 的交付目标来源）→ 返回【文件上传】注记文本，由调用方拼进
 // 用户消息开头的「用户附件：」块，让模型知道文件在哪、能当交付目标。两个入口

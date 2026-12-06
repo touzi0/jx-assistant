@@ -472,7 +472,7 @@ func (a *App) bridgeDispatch(r *http.Request, m *SessionMeta, tok *bridgeToken, 
 		tok: tok, ready: make(chan struct{}), started: time.Now()}
 	a.bridgeMu.Unlock()
 
-	d := a.deliverToSession(sub, "【数字助理派发】\n"+task, kindAiUser, "task")
+	d := a.deliverToSession(sub, dispatchMsgHead+"\n"+task, kindAiUser, "task")
 	if !d.Started {
 		// 新建会话必空闲；理论竞态兜底——插话路径下子任务也会跑起来，回报照常归集
 		return map[string]any{"ok": true, "result": map[string]any{

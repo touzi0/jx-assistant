@@ -711,7 +711,7 @@ async function restoreSession(s) {
 // 彻底删除工作目录：删除其名下全部会话记录、注销登记并拉黑（不碰磁盘文件夹）
 async function deleteWorkspace(ws) {
   const name = lsGet('jx.wsalias', {})[ws] || baseName(ws) || '默认工作区';
-  // 与回收站同口径：排除的只有「数字助理主对话本体」；子对话（含从长期助理克隆
+  // 与回收站同口径：排除的只有「长期助理主对话本体」；子对话（含从长期助理克隆
   // 出来的 assistant 子对话）是这个目录里真实发生过的活动，随目录一起删。
   const targets = (state.sessions || []).filter((s) => !(s.mode === 'assistant' && !s.parentId) && wsOf(s) === ws);
   if (!(await confirmCenter(`彻底删除工作目录「${name}」及其 ${targets.length} 个对话？\n只从应用中移除记录，不会删除磁盘上的文件夹。默认工作区路径来自配置，删除后也不会再显示空目录，直到你重新添加它。\n此操作不可恢复。`))) return;
@@ -785,7 +785,7 @@ function renderBin(box) {
   // 随父整组恢复与清空（collectEmptyTargets 的连坐删除同口径）
   const keep = new Set(lsGet('jx.wskeep', []));
   const archivedIds = new Set((state.sessions || []).filter((x) => x.archived).map((x) => x.id));
-  // 排除的只有「数字助理主对话本体」（mode=assistant 且没有父）：按 mode 一刀切会
+  // 排除的只有「长期助理主对话本体」（mode=assistant 且没有父）：按 mode 一刀切会
   // 把子对话也滤掉，而子对话会继承父会话的 mode——从长期助理克隆出来的子对话
   // mode 也是 assistant，归档后既不在右栏下拉、又不进回收站，就彻底没了入口
   // （2026-11-16 事故：4 条会话因此失踪）。
@@ -906,7 +906,7 @@ function sessionSortStamp(s) {
 
 // 计入排序键的会话：属于该目录的全部会话，含子对话 / 派生子任务——子会话创建时
 // 继承父会话的工作目录（assistant.go 的 dispatch_sub：ws := t.workspace()），它就是
-// 那个目录里真实发生过的活动，所以计。两类不计：数字助理主对话（全局总控会话，
+// 那个目录里真实发生过的活动，所以计。两类不计：长期助理主对话（全局总控会话，
 // workspace 为空会折进默认工作区，它不隶属任何分组，计它等于让默认工作区凭一个列表里
 // 看不见的会话长期占顶）；已归档会话（用户已把它移出视线，同理不计）。
 function sessionCountsForWsOrder(s) {
@@ -1146,7 +1146,7 @@ JX.slot('sidebar.foot').add({
 });
 
 /* ---------- 左上角入口按钮：图标 hover 随机轻扭（三个按钮共用一套） ----------
-   鼠标进入任一入口按钮（新工作任务 / 数字助理主对话 / 待办与定时任务）时，图标朝随机
+   鼠标进入任一入口按钮（新工作任务 / 长期助理主对话 / 待办与定时任务）时，图标朝随机
    一侧轻扭一下再回正（幅度 5°~7°，末尾带一点反向回弹），动画结束自动回到直立；再次
    hover 能再扭一次，方向和幅度都重新随机。动画本身在 style.css 的 side-btn-wig。
    用事件委托挂在 .actions 上而不是逐个按钮绑：第三个按钮「待办与定时任务」是组件

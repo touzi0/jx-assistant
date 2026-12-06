@@ -153,7 +153,9 @@ func TestResolvePersistedPlanReject(t *testing.T) {
 	}
 }
 
-// 取消：计划不撤销——它仍在待审批，只是这一轮停下来
+// 取消（重启遗留的计划）：计划作废——记录清掉、卡收掉、回执只落库不起轮。
+// （2026-12-07 前是「保留，继续等待审批」：卡一直挂着，用户以为没生效。
+// 完整的四组合验证见 plan_void_test.go。）
 func TestResolvePersistedPlanIgnore(t *testing.T) {
 	st := testPlanStore(t)
 	createPlanSession(t, st, "s1", "会话一", true)
@@ -165,24 +167,23 @@ func TestResolvePersistedPlanIgnore(t *testing.T) {
 	if err := a.resolveQuestion("q-4", "__ignore__"); err != nil {
 		t.Fatalf("取消应成功: %v", err)
 	}
-	pp, ok := st.PendingPlanOf("s1")
-	if !ok || pp.ID != "q-4" {
-		t.Fatal("取消后计划必须还在（仍等用户处置）")
+	if _, ok := st.PendingPlanOf("s1"); ok {
+		t.Fatal("取消后这份计划应作废（不再挂着等审批）")
 	}
 	m, _ := st.Get("s1")
 	if !m.PlanMode {
 		t.Fatal("取消不该改变计划模式状态")
 	}
-	if q := a.pendingOf("s1"); len(q.Queue) != 0 {
-		t.Fatalf("取消不该往会话里投任何消息，实际 %+v", q.Queue)
+	if q := a.pendingOf("s1"); len(q.Queue) != 0 || len(q.Steer) != 0 {
+		t.Fatalf("取消不该往会话的插话/排队里投任何消息，实际 %+v", q)
 	}
-	if qs := a.pendingQuestions(); len(qs) != 1 || qs[0].ID != "q-4" {
-		t.Fatalf("取消后它仍应挂在待办清单里，实际 %+v", qs)
+	if qs := a.pendingQuestions(); len(qs) != 0 {
+		t.Fatalf("取消后它不该再挂在待办清单里，实际 %+v", qs)
 	}
 }
 
 // 停止连带取消待审批（2026-11-08 修复）：等待审批中本轮被停止（ctx 取消，
-// 即用户点「停止」/数字助理代停）——库里那份无时限的待审批计划随之**作废**
+// 即用户点「停止」/长期助理代停）——库里那份无时限的待审批计划随之**作废**
 // （拒绝/撤销语义，不是批准），广播 question_resolved 让前端收卡，兜底轮询
 // （/api/questions → pendingQuestions）也不再把它挂回来；迟到的批准请求只会
 // 得到「不存在或已处理」。重启遗留（不走这条收尾）的保留语义不受影响。

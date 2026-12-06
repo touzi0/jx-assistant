@@ -70,7 +70,7 @@ function resetEmpty() {
       '<p class="home-sub">描述你想做的事，或直接在左上角点「跟长期助理对话」。</p>' +
       '<div id="home-composer"></div>' +
     '</div>';
-  $('sess-title').textContent = '数字助理';
+  $('sess-title').textContent = '长期助理';
   $('mode-badge').classList.add('hidden');
   rpClose();
   rpRestoreSession(''); // 回首页：右栏各视图的会话态统一清空（Git 仓库跟随、子对话、计划）
@@ -225,17 +225,17 @@ function applySessionChrome(view) {
   restoreQuoteLS(view); // 引用胶囊跟输入草稿一起换到目标会话（不残留上一个的）
 }
 
-// 「数字助理主对话」在界面上的显示名：会话标题是创建主对话时写进会话 meta 的
-// 「数字助理主对话」（老会话里存的也是它），界面统一显示「跟长期助理对话」（纯
+// 长期助理主对话在界面上的显示名：会话标题是创建主对话时写进会话 meta 的
+// 「长期助理主对话」（2026-12-06 前的旧会话里存的是旧名「数字助理主对话」），界面统一显示「跟长期助理对话」（纯
 // 文本，与侧栏入口同款口径）。这里只做显示层映射——内部标识（mode=assistant）、
 // 库里存的标题、以及所有按 mode/parentId 分流的功能逻辑都不动，所以旧会话不必重
 // 开、不用改数据，打开即显示新名。
 const ASSISTANT_MAIN_TITLE = '跟长期助理对话';
-// 是否「数字助理主对话」本体（它名下的子对话有自己的标题，不套用这个名字）
+// 是否「长期助理主对话」本体（它名下的子对话有自己的标题，不套用这个名字）
 function isAssistantMainSession(s) {
   return !!s && s.mode === 'assistant' && !s.parentId;
 }
-// 顶栏会话标题：数字助理主对话恒显示新名（纯文本，与侧栏入口同款），其余会话照
+// 顶栏会话标题：长期助理主对话恒显示新名（纯文本，与侧栏入口同款），其余会话照
 // 原样显示自己的标题。空标题 = 刚建、还没发出第一条消息的新会话
 // （服务端起标题后就换成真标题）
 function applySessTitle(s) {
@@ -246,11 +246,11 @@ function applySessTitle(s) {
 
 // 顶栏标题与模式徽标（主对话区；乐观阶段与数据落地共用）
 function applyTopbar() {
-  // 标题：数字助理主对话恒显示新名，其余会话显示自己的标题（见 applySessTitle）
+  // 标题：长期助理主对话恒显示新名，其余会话显示自己的标题（见 applySessTitle）
   applySessTitle(state.cur);
   const badge = $('mode-badge');
   // 模式徽标；挂在主对话下的子对话再标出来历（它可能是 task/office/coding/aux 任一模式）
-  const modeLabel = state.cur.mode === 'assistant' ? '数字助理'
+  const modeLabel = state.cur.mode === 'assistant' ? '长期助理'
     : state.cur.mode === 'aux' ? '辅助对话'
     : CHAT_MODES.some((m) => m.v === state.cur.mode) ? chatModeOf(state.cur.mode).label : '';
   const badgeLabel = state.cur.parentId ? (modeLabel ? modeLabel + ' · 子对话' : '子对话') : modeLabel;
@@ -652,7 +652,8 @@ const LONG_TEXT_CHARS = 100;
 function isSysNote(txt) {
   return txt.startsWith('【派发回报】') || txt.startsWith('【系统中断】') || txt.startsWith('【执行中断】') ||
     txt.startsWith('【文件上传】') || txt.startsWith('【演示记录】') || txt.startsWith('【文件回退】') || txt.startsWith('【目标续跑】') ||
-    txt.startsWith('【派发子对话】') || txt.startsWith('【数字助理派发】') || txt.startsWith('【数字助理转达】') ||
+    txt.startsWith('【派发子对话】') || txt.startsWith('【长期助理派发】') || txt.startsWith('【长期助理转达】') ||
+    txt.startsWith('【数字助理派发】') || txt.startsWith('【数字助理转达】') || // 2026-12-06 前缀改名前的旧库行
     txt.startsWith('【待办任务派发｜') || txt.startsWith('<goal_round>') || txt.startsWith('【交付完成】') || txt.startsWith('【交付结果】');
 }
 
@@ -1350,7 +1351,7 @@ const ROW_ITEM_BUILDERS = {
       });
     }
   },
-  // AI 发出的用户消息（数字助理派发的指令/派发回报/子对话派发/待办转交）：
+  // AI 发出的用户消息（长期助理派发的指令/派发回报/子对话派发/待办转交）：
   // 与用户消息完全同权——开新回合，上一回合随之收口（最终输出带出复制/压缩
   // 等回合按钮）；后面同样跟一条时间提示词；气泡由 userBubble 渲染为左对齐
   // 灰底的「AI 用户」变体（.msg.user.ai，正文按 Markdown 渲染），不可编辑重发
@@ -1515,11 +1516,11 @@ function actTime(iso, side) {
 
 // 用户消息气泡：气泡上方悬停操作（时间 / 复制 / 编辑重发）。编辑只对真实用户消息
 // 开放（kind=chat）；系统注入的回报/上传/目标续跑/继承标记不参与。AI 发出的
-// 用户消息（kind=aiuser，数字助理派发的指令/回报）同款气泡但灰底（.ai），
+// 用户消息（kind=aiuser，长期助理派发的指令/回报）同款气泡但灰底（.ai），
 // 操作行有时间与复制、没有编辑——它是 AI 说的，不能编辑重发。
 // aiuser 正文按 Markdown 渲染（2026-11-05 用户在三档预览页拍板方向 A）：派发
 // 回报里的「最终答复全文」是任务模型按正文习惯写的，纯文本显示时表格/井号/
-// 星号全裸露；渲染器与数字助理正文同款（md()）。复制按钮仍复制原文，不受影响。
+// 星号全裸露；渲染器与长期助理正文同款（md()）。复制按钮仍复制原文，不受影响。
 function userBubble(m, view) {
   const wrap = document.createElement('div');
   wrap.className = 'msg user' + (m.kind === 'aiuser' ? ' ai' : '');
@@ -1817,7 +1818,7 @@ function subTaskCard(tc, result) {
 /* ---------- 长消息折叠（作用于**所有会话、所有视图**的用户位气泡：
    主对话、工作任务会话、右栏子对话抽屉里的用户气泡，以及 AI 发出的用户消息
    气泡（.msg.user.ai，偏白）——同一套 6 行规则、同一套交互。
-   **系统通知气泡（.msg.sysnote）与数字助理的正文回复（.msg.assistant 的 .md）
+   **系统通知气泡（.msg.sysnote）与长期助理的正文回复（.msg.assistant 的 .md）
    都不在折叠目标里**：通知内容直接全量显示，不裁剪、不出「展开 / 收起」控件
    （见 foldTargets）；模型回复多长都完整展开显示。 ----------
    需求：渲染高度超过 6 行就默认只显示前 6 行，底部渐隐 + 「展开 / 收起」按钮；
@@ -1867,7 +1868,7 @@ function foldKeyOf(el, view) {
   return seq && sid ? sid + ':' + seq : null;
 }
 
-// 是否需要折叠：**所有会话、所有视图一律生效**（此前只做数字助理主对话
+// 是否需要折叠：**所有会话、所有视图一律生效**（此前只做长期助理主对话
 // mode=assistant，与《消息类型规范.md》§7「用户与 AI 消息同一套 6 行折叠」不符；
 // 放开后工作任务会话、右栏子对话抽屉与主对话同一套规则，保留本函数作为唯一开关）
 function foldEnabled() {
@@ -1876,7 +1877,7 @@ function foldEnabled() {
 
 // 折叠目标（按视图取：主对话列与右栏子对话列各算各的）：该视图里已定稿的
 // 用户气泡与 AI 用户气泡（kind=aiuser，同样可能是长任务描述）。
-// **数字助理的正文（.msg.assistant > .md）刻意不在目标里**：那是模型给出的
+// **长期助理的正文（.msg.assistant > .md）刻意不在目标里**：那是模型给出的
 // 正常回复，多长都完整显示，不裁剪、不出折叠控件（用户气泡的折叠效果保持不变）。
 // **系统通知气泡（.msg.sysnote > .bubble）同样不在目标里**（2026-10-21 移出）：
 // 通知是给用户看的提示（中断/上传/交付/转达），内容直接全量显示——超 6 行的
@@ -3434,7 +3435,7 @@ function renderMessages(msgs, view, opts) {
   }
   // 已插话、等下一次调用模型生效的消息：直接落在对话最底下（与已发送的用户消息
   // 同一套气泡外观，只多一个「插话中」角标），落库后由 message 事件替换成正常气泡。
-  // 数字助理派发注入的插话（kind=aiuser）按「AI 用户」气泡渲染（右对齐偏白，
+  // 长期助理派发注入的插话（kind=aiuser）按「AI 用户」气泡渲染（右对齐偏白，
   // 落库后形态一致）；report 类系统通知仍走 sysnote 那套左对齐通知。
   (st.pendingSteer || []).forEach((pm) => {
     if (pm.toolName) {
@@ -3897,7 +3898,7 @@ function handleGlobalEvent(ev) {
       if (viewing && !state.streaming) refreshCurrentSoon();
       break;
     case 'done':
-      // 一轮执行结束（含数字助理的自动汇报轮）：没正看着这个会话就点亮绿点，
+      // 一轮执行结束（含长期助理的自动汇报轮）：没正看着这个会话就点亮绿点，
       // 打开会话即清；正看着则就地翻新出最终结果。完成的是子对话且右栏没看着
       // → 所属主对话侧栏行同样亮绿点（与 sub_end 同口径，两条事件幂等互备）
       if (!viewing) {
@@ -3911,7 +3912,7 @@ function handleGlobalEvent(ev) {
       if ((state.sessions.find((s) => s.id === ev.sessionId) || {}).mode === 'assistant') setFace('done', viewing ? 4000 : 0); // 没看着＝方案C常驻：举纸+微笑+徽章，点开才清；正看着＝4秒回待机
       break;
     case 'report_ready':
-      // 子智能体/派发任务的回报已落库（数字助理与普通任务派发同走这里）：
+      // 子智能体/派发任务的回报已落库（长期助理与普通任务派发同走这里）：
       // 没正看着父会话就点亮「完成未查看」绿点；正看着则整体翻新，
       // 并自动接上服务端随回报启动的汇报轮，实时看到汇报输出
       if (!viewing) dotDone[ev.sessionId] = true;
@@ -4220,12 +4221,14 @@ function askFreeRow(id, placeholder, btnText, onSend) {
    这条卡跟着提交它的那一轮常显（不会被折进过程段），点一下就再打开右栏「计划」
    视图看全文——刷新、切走、关掉软件重开，它都还在（正文从会话历史里读回）。 */
 
-// 这份计划还在等审批吗：按正文与 /api/questions 里 kind=plan 的提问配对
-// （审批卡与计划卡拿的是同一份正文），配得上就给「待审批」徽章。
+// 这份计划还在等审批吗：按正文与 /api/questions 里 kind=plan / async-plan 的
+// 提问配对（审批卡与计划卡拿的是同一份正文；后台计划 2026-12-07 起一并认——
+// 此前只认同步的 kind=plan，后台计划挂起时配不上、被下面的结论词误判成
+// 「计划未通过」），配得上就给「待审批」徽章。
 function planPendingIdOf(plan) {
   const head = String(plan || '').trim().replace(/…$/, '');
   if (!head) return '';
-  const q = (state.questions || []).find((x) => x.kind === 'plan'
+  const q = (state.questions || []).find((x) => (x.kind === 'plan' || x.kind === 'async-plan')
     && (x.plan === plan || String(x.plan || '').startsWith(head)));
   return q ? q.id : '';
 }
@@ -4390,11 +4393,12 @@ async function loadQuestions() {
 
 async function decideQuestion(id, answer) {
   const q = state.questions.find((x) => x.id === id);
-  if (q && q.kind === 'plan') stashPlanDoc(q); // 先留一份副本，批/驳之后右栏仍看得到
-  // 「取消计划」：后端要保留这份计划（它仍在等处置），所以这里不做乐观移除
-  // ——移除早了会让用户以为计划没了；批/驳才移除（后端也会确认）。
-  // 提交值仍是 __ignore__（后端语义不变，只改了给人看的文案）。
-  if (answer !== '__ignore__') removeQuestion(id); // 先乐观移除，避免双击
+  if (q && q.kind === 'plan') stashPlanDoc(q); // 先留一份副本，批/驳/取消之后右栏仍看得到
+  // 三种决定（批准 / 修改 / 取消计划）后端都会把这张卡收掉（取消＝计划作废，
+  // 2026-12-07 起同步计划也明确停下本轮；此前同步计划的「取消」实际按「未批准」
+  // 处理——本轮不停，重启遗留的则连卡都不收，看着像没生效），所以一律先乐观
+  // 移除，避免双击。取消的提交值仍是 __ignore__。
+  removeQuestion(id);
   try {
     await api('/api/questions/' + id, { method: 'POST', body: JSON.stringify({ answer }) });
   } catch (e) {
@@ -4882,11 +4886,11 @@ function buildQuestionCard(e, own) {
       (v) => decideQuestion(q.id, v || '（未填写具体意见）')));
     const acts = document.createElement('div');
     acts.className = 'ap-actions';
-    // 三个动作：修改（带反馈文本）、取消计划（本轮就此停下、计划仍留着）、批准执行。
+    // 三个动作：修改（带反馈文本）、取消计划（计划作废、本轮停下）、批准执行。
     const ig = document.createElement('button');
     ig.className = 'ghost';
     ig.textContent = '取消计划';
-    ig.title = '取消这份计划：本轮对话到此结束（等同点「停止」），计划仍留在这里，随时可以再批准或修改';
+    ig.title = '取消这份计划：计划作废（不是批准），本轮对话到此结束（等同点「停止」）；计划正文仍留在对话记录里可查看。用户直接发消息也会自动取消待审批的计划';
     ig.onclick = (e) => { e.stopPropagation(); decideQuestion(q.id, '__ignore__'); };
     // 整张卡可点 → 打开这份计划（输入框与按钮自己拦下冒泡，不误触）
     card.classList.add('clickable');
@@ -6424,7 +6428,7 @@ function renderQueueDock(view) {
     txt.title = pm.content;
     li.appendChild(txt);
     li.appendChild(qdAction('steer', view, pm, '插话发送：模型输出中立即打断生效；工具执行中等下一步调用模型', '', '立即插话'));
-    // 编辑只给自己发的排队项（kind 空/chat）；数字助理派发注入的与后台回执对不参与
+    // 编辑只给自己发的排队项（kind 空/chat）；长期助理派发注入的与后台回执对不参与
     if ((!pm.kind || pm.kind === 'chat') && !pm.toolName) {
       li.appendChild(qdAction('edit', view, pm, '退回输入框编辑', '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'));
     }
@@ -6747,7 +6751,7 @@ async function prepareSend(forceContent, view) {
   const staged = attachmentsOf(view);
   // 只挂了附件、没写字：不替用户编消息，提示补齐再发（附件留在输入框上方）
   if (fromInput && !input.value.trim()) {
-    if (staged.length) attachHint(view, '写一句要让数字助理做什么，' + staged.length + ' 个附件会随这条消息一起上传');
+    if (staged.length) attachHint(view, '写一句要让长期助理做什么，' + staged.length + ' 个附件会随这条消息一起上传');
     if (armed) runHintOff(view);
     return;
   }
@@ -7787,7 +7791,7 @@ function appendQuotedBody(b, raw, mdBody) {
 
 // 正文渲染分流：mdBody=true（aiuser：任务书/派发回报/待办转交）时整段按
 // Markdown 渲染——这些消息天然带 MD 结构（模型正文习惯：列表/表格/路径），
-// 渲染器与数字助理正文同款（md()，见 app-core.js）；否则走「引用N/文件标记→
+// 渲染器与长期助理正文同款（md()，见 app-core.js）；否则走「引用N/文件标记→
 // 灰胶囊」的用户消息切段（那是用户输入语法，aiuser 正文不依赖，两分支不交叉）
 function appendBodyText(b, text, quotes, attNotes, mdBody) {
   if (mdBody) {
@@ -8710,7 +8714,7 @@ const skillCreateModeUI = {
 // 新对话可选的工作模式（后端 systemPrompt/toolsFor 按 mode 分流）。
 // **清单的唯一数据源在后端**（chatmodes.go 的 chatModes → GET /api/modes）：
 // 值、中文名与一句话说明都由后端下发，启动时 loadChatModes() 重建本数组——
-// 与数字助理 dispatch_task 的 mode 参数是同一份清单，加模式只改后端一处，
+// 与长期助理 dispatch_task 的 mode 参数是同一份清单，加模式只改后端一处，
 // 下拉与派发自然一致（与子对话专家清单同一取舍，见后端 experts.go 文件头）。
 // 下面这份内置兜底只为接口不可达时页面仍能渲染（取名与后端保持一致）。
 let CHAT_MODES = [

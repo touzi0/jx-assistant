@@ -8,7 +8,7 @@ package main
 //     拉取本清单重建（值/名/说明由后端下发，前端只按值挂自己的「模式前端
 //     定制」ui 钩子，见 CHAT_MODES 上方注释）——与子对话专家清单同一取舍
 //     （experts.go 文件头：前端没有第二份抄写）；
-//  2. dispatch_task 的 mode 参数：取值校验与工具说明都用本清单（数字助理
+//  2. dispatch_task 的 mode 参数：取值校验与工具说明都用本清单（长期助理
 //     按任务性质选模式，选出来的就是人工能选的那几个）；
 //  3. 建会话校验（handleCreateSession 的 modeKnown → sessionModes）：本清单
 //     的值必须都在 sessionModes 全集里，启动自检 assertChatModes 看护。
@@ -16,7 +16,7 @@ package main
 // 加新模式 = 这里加一项 + 后端加对应提示词分支（systemPrompt/toolsFor 按
 // mode 分流）+ sessionModes 加值；前端零改动即出现在下拉里（要界面定制再在
 // 前端 MODE_UI 里按值挂 ui）。注意：内部的 task（通用工作任务，dispatch_task
-// 不传 mode 时的默认）与 assistant（数字助理主对话）/aux（辅助答疑）都不是
+// 不传 mode 时的默认）与 assistant（长期助理主对话）/aux（辅助答疑）都不是
 // 「人工新建会话」的可选工作模式，因此不在本清单里。
 type chatModeDef struct {
 	Value string `json:"value"`

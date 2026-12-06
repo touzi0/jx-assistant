@@ -218,7 +218,7 @@ func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
 	// 是已知会话模式——前端下拉与 dispatch_task 的 mode 取值都照这份清单，
 	// 出现建不出来的模式即拒绝启动（见 chatmodes.go 的 assertChatModes）
 	assertChatModes()
-	// 求助通道自检：request_manager 只挂执行模式，数字助理/aux 不得有（见
+	// 求助通道自检：request_manager 只挂执行模式，长期助理/aux 不得有（见
 	// requestmgr.go 的 assertManagerChannel）
 	a.assertManagerChannel()
 	// 迁移任务（Flyway 式账本）：一次性清理/搬家在这里跑，执行过记账不再跑
@@ -285,7 +285,7 @@ func modeKnown(m string) bool {
 }
 
 // sessLock 保证同一会话同一时刻只有一轮主循环在运行；
-// 不同会话（含数字助理派发的子会话）互不阻塞。
+// 不同会话（含长期助理派发的子会话）互不阻塞。
 func (a *App) sessLock(id string) *sync.Mutex {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -354,14 +354,14 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	// 右键上下文菜单「提前自动压缩」：对当前会话手动点火一次自动压缩线路
 	//（autoCompactKick），与上面的手动全量压缩是并存的两条线路。
 	a.apiRoute(mux, "POST /api/sessions/{id}/autocompact", a.handleAutoCompact, apiMeta{Summary: "提前自动压缩：不等阈值到点，按设置的保留字数手动点火一次自动压缩线路", Perm: permWorkspace})
-	// 设置 · 对话历史与压缩：数字助理主对话按「版本」管理（见 assistant_versions.go）。
+	// 设置 · 对话历史与压缩：长期助理主对话按「版本」管理（见 assistant_versions.go）。
 	// 当前是哪一版由库里的指针决定，前端只照版本清单显示与切换；压缩固定走
 	// 模型摘要；清空只作用于当前这一版（设置页已换成「新建一版」，接口留着）。
-	a.apiRoute(mux, "GET /api/assistant/versions", a.handleAssistantVersions, apiMeta{Summary: "数字助理主对话的版本清单（当前版本/消息数/最后更新）", Perm: permReadOnly})
-	a.apiRoute(mux, "POST /api/assistant/versions/new", a.handleAssistantVersionNew, apiMeta{Summary: "新建一版数字助理主对话（从零开始，老版本保留）", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/versions/switch", a.handleAssistantVersionSwitch, apiMeta{Summary: "切换数字助理主对话的当前版本", Params: "sessionId", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/compact", a.handleAssistantCompact, apiMeta{Summary: "压缩数字助理主对话当前版本的历史", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/clear", a.handleAssistantClear, apiMeta{Summary: "清空数字助理主对话当前版本的历史", Perm: permFull, Danger: "清空当前版本总控主对话的全部历史，不可恢复"})
+	a.apiRoute(mux, "GET /api/assistant/versions", a.handleAssistantVersions, apiMeta{Summary: "长期助理主对话的版本清单（当前版本/消息数/最后更新）", Perm: permReadOnly})
+	a.apiRoute(mux, "POST /api/assistant/versions/new", a.handleAssistantVersionNew, apiMeta{Summary: "新建一版长期助理主对话（从零开始，老版本保留）", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/versions/switch", a.handleAssistantVersionSwitch, apiMeta{Summary: "切换长期助理主对话的当前版本", Params: "sessionId", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/compact", a.handleAssistantCompact, apiMeta{Summary: "压缩长期助理主对话当前版本的历史", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/clear", a.handleAssistantClear, apiMeta{Summary: "清空长期助理主对话当前版本的历史", Perm: permFull, Danger: "清空当前版本总控主对话的全部历史，不可恢复"})
 	a.apiRoute(mux, "GET /api/sessions/{id}/progress", a.handleGetProgress, apiMeta{Summary: "会话进度清单", Perm: permReadOnly})
 	a.apiRoute(mux, "POST /api/sessions/{id}/stop-child", a.handleStopChild, apiMeta{Summary: "停止会话的一个运行中程序（进度面板停止按钮）", Params: "id=程序 id（job-*/child-*）", Perm: permWorkspace})
 	a.apiRoute(mux, "GET /api/sessions/{id}/plans", a.handleListPlans, apiMeta{Summary: "会话提交过的计划清单", Perm: permReadOnly})
@@ -851,7 +851,7 @@ func likePattern(q string) string {
 	return "%" + r.Replace(q) + "%"
 }
 
-// searchableBaseSQL 生成「可搜索的会话范围」基座：只排除**数字助理主对话本体**
+// searchableBaseSQL 生成「可搜索的会话范围」基座：只排除**长期助理主对话本体**
 // （mode=assistant 且没有父）。不能按 mode 一刀切——子对话会继承父会话的 mode，
 // 从长期助理克隆出来的子对话 mode 也是 assistant，那样它们归档后连回收站都搜
 // 不到（2026-11-16 事故：4 条归档子对话既不在下拉、也不在回收站、还搜不到）。
@@ -2896,7 +2896,7 @@ func (a *App) summarizeAsync(sess *SessionMeta, origin string, keepTail int, upT
 // **自动压缩线路**（autoCompactKick）——按设置的保留字数从最新一轮往前数、
 // 装得下的整轮保留，更早的压缩；规则折叠还是模型摘要按当前配置选路。与
 // 消息操作条上的「压缩」（handleCompact 手动全量：从指定轮往上全压）和设置页
-// 「压缩数字助理主对话」（固定模型摘要）是三个并存、各自明确的入口。
+// 「压缩长期助理主对话」（固定模型摘要）是三个并存、各自明确的入口。
 // 执行中拒绝（409）；PreCompact 插件 hook 与其他压缩入口同一口径（可被阻断）。
 func (a *App) handleAutoCompact(w http.ResponseWriter, r *http.Request) {
 	m := a.sessionFromPath(w, r)
@@ -2959,8 +2959,8 @@ func (a *App) autoCompactKick(m *SessionMeta) (folded int, async bool, err error
 	return 0, true, nil
 }
 
-// 数字助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
-// 数字助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
+// 长期助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
+// 长期助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
 // 由库里的指针说了算——a.currentAssistant()，见 assistant_versions.go。
 // 以前这里是「会话列表按更新时间倒序取第一个」，多版本下会错位（切回老版本
 // 聊一句，它就成了「最近更新的那个」），已彻底收敛到那个唯一口径。
@@ -2982,7 +2982,7 @@ func (a *App) lastManualSummaryCover(sessionID string) int64 {
 	return cover
 }
 
-// handleAssistantClear 清空数字助理主对话**当前这一版**的历史（接口保留，
+// handleAssistantClear 清空长期助理主对话**当前这一版**的历史（接口保留，
 // 设置页已不再提供按钮——那里换成了「新建一版」，见 assistant_versions.go）。
 // 服务端只做真活：消息与随消息产生的工件（文件快照登记与正文文件、交付登记、
 // 上传登记、待执行交付作业）全部清掉、会话运行态归零（status=idle/未读/用量），
@@ -2993,11 +2993,11 @@ func (a *App) lastManualSummaryCover(sessionID string) int64 {
 func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 	m := a.currentAssistant()
 	if m == nil {
-		writeErr(w, 404, "还没有数字助理主对话，无需清空")
+		writeErr(w, 404, "还没有长期助理主对话，无需清空")
 		return
 	}
 	if a.IsRunning(m.ID) {
-		writeErr(w, 409, "数字助理主对话正在执行，等这一轮跑完再清空")
+		writeErr(w, 409, "长期助理主对话正在执行，等这一轮跑完再清空")
 		return
 	}
 	// 快照正文文件要按 id 删（行删掉后就查不到 id 了），先取清单
@@ -3018,16 +3018,16 @@ func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 	a.dropPending(m.ID)   // 待生效的插话/排队一并丢弃（界面上的排队坞随之清空）
 	a.clearRunError(m.ID) // 输入框上方的报错条也随历史一起消失
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 已清空数字助理主对话 %s（%d 条消息）", m.ID, n)
+	log.Printf("[设置] 已清空长期助理主对话 %s（%d 条消息）", m.ID, n)
 	writeJSON(w, 200, map[string]any{"ok": 1, "sessionId": m.ID, "cleared": n})
 }
 
-// handleAssistantCompact 立即压缩数字助理主对话**当前这一版**（设置 · 对话历史
+// handleAssistantCompact 立即压缩长期助理主对话**当前这一版**（设置 · 对话历史
 // 与压缩 · 压缩按钮）。固定走上下文压缩里「AI 模型压缩」那条路（doSummarize）：无视
 // Cfg.CompactMode（规则/关闭都不看），保留窗口与区间划分原样沿用现有实现
 // （keepRoundsByBudget：从最近一轮往上数，保留「保留字数」预算内装得下的
 // 完整轮；最近一轮自身超预算时摘要覆盖全部历史，不硬保这一轮）。
-// 设计目的：数字助理主对话平时也会自动压缩，默认走规则引擎（规则折叠）；等
+// 设计目的：长期助理主对话平时也会自动压缩，默认走规则引擎（规则折叠）；等
 // 规则引擎也压不动、上下文仍然过长时，用户才会来点这个按钮——所以这里到点
 // 一定是模型压缩。origin=manual 与对话里消息级「压缩」按钮的 llm 分支同款
 // （独立叠加、永不重压）；没东西可压时透传现有错误文案，不另造话术。
@@ -3038,11 +3038,11 @@ func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleAssistantCompact(w http.ResponseWriter, r *http.Request) {
 	m := a.currentAssistant()
 	if m == nil {
-		writeErr(w, 404, "还没有数字助理主对话，没有可压缩的历史")
+		writeErr(w, 404, "还没有长期助理主对话，没有可压缩的历史")
 		return
 	}
 	if a.IsRunning(m.ID) {
-		writeErr(w, 409, "数字助理主对话正在执行，等这一轮跑完再压缩")
+		writeErr(w, 409, "长期助理主对话正在执行，等这一轮跑完再压缩")
 		return
 	}
 	if a.CCPlugins != nil && a.CCPlugins.hasAnyHooks() {
@@ -3057,11 +3057,11 @@ func (a *App) handleAssistantCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.landUserSide(m, fmt.Sprintf(
-		"【已压缩】数字助理主对话已用模型摘要压缩：覆盖至第 %d 条历史，摘要 %d 字。摘要开头：%s",
+		"【已压缩】长期助理主对话已用模型摘要压缩：覆盖至第 %d 条历史，摘要 %d 字。摘要开头：%s",
 		a.lastManualSummaryCover(m.ID), len([]rune(summary)), clipText(summary, 200)),
 		kindReport, "compact", nil)
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 已压缩数字助理主对话 %s（模型摘要 %d 字）", m.ID, len([]rune(summary)))
+	log.Printf("[设置] 已压缩长期助理主对话 %s（模型摘要 %d 字）", m.ID, len([]rune(summary)))
 	writeJSON(w, 200, map[string]any{"ok": 1, "sessionId": m.ID, "strategy": "llm",
 		"summary": truncateRunes(summary, 300)})
 }
@@ -3202,7 +3202,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 // 路径后送到这里。与 multipart 不同的是原件路径被登记进 uploads 表——
 // 它是 deliver_file 的交付目标来源，注记里会向模型说明这一点。
 // 原件就在工作区内时不做复制（避免自己覆盖自己），只登记。
-// 具体动作在 registerUploadPath（uploadpath.go）：数字助理派发的附件
+// 具体动作在 registerUploadPath（uploadpath.go）：长期助理派发的附件
 // （dispatch_task 的 attachments）复用同一份实现，人工上传与派发附件效果
 // 完全一致。
 func (a *App) handleUploadByPath(w http.ResponseWriter, r *http.Request, m *SessionMeta) {
@@ -3303,6 +3303,9 @@ func (a *App) handlePickFile(w http.ResponseWriter, r *http.Request) {
 // 主循环下一次调用模型前注入生效；
 // mode=queue（排队）：排进排队队列，本轮结束后作为独立一轮自动发送。
 // 会话没在执行时一律按排队处理并顺手把执行拉起来，消息不会卡在队列里。
+// 无论哪种 mode：用户亲口发话＝该会话挂着的待审批计划（普通/后台/重启遗留）
+// 一律作废，模型接下来直接处理这条消息（见 interact.go 的 voidPendingPlans）；
+// 普通计划卡拦着本轮时，排队的消息也按插话注入（本轮卡在审批上，排队到不了）。
 func (a *App) handleInterject(w http.ResponseWriter, r *http.Request) {
 	m := a.sessionFromPath(w, r)
 	if m == nil {
@@ -3322,19 +3325,51 @@ func (a *App) handleInterject(w http.ResponseWriter, r *http.Request) {
 		m.VoiceUsed = true
 		_ = a.Store.MarkVoiceUsed(m.ID)
 	}
+	// 普通计划卡拦着本轮时（同步计划在等审批——模型已经输出完，用户眼里这一轮
+	// 早就"结束了"），用户的话按插话注入：排队的消息要等本轮结束，而本轮正卡在
+	// 审批等待上。下面作废计划后本轮会走到下一步，插话在那一步到达模型。
+	running := a.IsRunning(m.ID)
+	blockedByPlan := running && a.planWaiterOf(m.ID) != ""
 	mode := "queue"
-	if body.Mode == "steer" && a.IsRunning(m.ID) {
+	if (body.Mode == "steer" || blockedByPlan) && running {
 		mode = "steer"
 	}
 	origin := ""
 	if mode == "steer" {
 		origin = "interject" // 插话来源标记：随消息落库，AI 自动标题等场景据此把插话与正常轮次区分开
 	}
-	pm := a.pushPending(m.ID, mode, strings.TrimSpace(body.Content), kindChat, origin)
+	userMsg := &PendingMsg{Content: strings.TrimSpace(body.Content), Kind: kindChat, Origin: origin}
 	// 用户亲发消息＝接管：插话注入的正是经理正在跑的那一轮，经理代批资格立即
 	// 撤销（mgrnotify.go，轮次级授权）；排队（本轮结束后发）也照撤——用户已
 	// 表态接管，经理在当前轮剩余时间里不再代决。
 	a.revokeManagerTurn(m.ID)
+	// 用户亲口发话＝挂着的待审批计划一律作废（interact.go 的 voidPendingPlans；
+	// 普通/后台/重启遗留一起收）。两条路只差入队与作废的先后：
+	//   - 普通计划卡拦着本轮：用户的话**先**入队再唤醒等待者——此刻没有模型流
+	//     可 kick，工具一返回主循环就排水，话必须已经在队里；
+	//   - 其余（后台计划 / 重启遗留）：**先**作废拿到回执，再与用户的话一起入队、
+	//     只 kick 一次——反过来第一次 push 的 kick 会在作废完成前就叫醒主循环排水，
+	//     用户的话先到、回执没到，模型白跑一轮再被打断。
+	// 回执对跟用户的话走同一条道：排队的用户不希望打断输出，回执就不能替它插话；
+	// 会话空闲就直接落库。
+	var pm *PendingMsg
+	if blockedByPlan {
+		pm = a.pushPendingMsg(m.ID, mode, userMsg)
+		for _, rp := range a.voidPendingPlans(m, planVoidByMessage) {
+			a.deliverPlanVoidReceipt(m, rp, mode)
+		}
+	} else {
+		receipts := a.voidPendingPlans(m, planVoidByMessage)
+		if mode == "steer" {
+			a.pushPendingBatch(m.ID, mode, append(receipts, userMsg))
+			pm = userMsg
+		} else {
+			for _, rp := range receipts {
+				a.deliverPlanVoidReceipt(m, rp, "queue")
+			}
+			pm = a.pushPendingMsg(m.ID, mode, userMsg)
+		}
+	}
 	if !a.IsRunning(m.ID) && !a.queuePausedOf(m.ID) {
 		a.kickQueue(m) // 本轮已经结束：排队消息自己开一轮，不依赖用户再点一次（暂停时只排队不拉起）
 	}
@@ -3343,6 +3378,21 @@ func (a *App) handleInterject(w http.ResponseWriter, r *http.Request) {
 	// 且摘框事件早已发过、无人再收——慢链路/远程中继下必现幽灵框。快照是真值：
 	// 已排走就不画，还在队里就照画。
 	writeJSON(w, 200, map[string]any{"accepted": true, "id": pm.ID, "mode": mode, "pending": a.pendingOf(m.ID)})
+}
+
+// deliverPlanVoidReceipt 把「待审批计划已取消」的回执对按用户那条话的走法投递：
+// 插话就跟插话，排队就跟排队（排队的用户不希望打断输出，回执不能替它插话），
+// 会话空闲就直接落库。多条回执要和用户的话一起进插话队列时不走这里，用
+// pushPendingBatch 一次入队只 kick 一次（见 handleInterject）。
+func (a *App) deliverPlanVoidReceipt(m *SessionMeta, rp *PendingMsg, mode string) {
+	switch {
+	case mode == "steer":
+		a.pushPendingMsg(m.ID, "steer", rp)
+	case a.IsRunning(m.ID):
+		a.pushPendingMsg(m.ID, "queue", rp)
+	default:
+		a.landToolPair(m, rp, nil)
+	}
 }
 
 // handlePending 处理排队坞上的操作：删除（remove）、提前为插话（steer）、
@@ -4428,6 +4478,13 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	um := TextMessage("user", body.Content)
 	sm := a.appendMessage(m, um)
 	opening := []Event{{Type: "message", Message: &sm.Message, Seq: sm.Seq, Kind: kindChat}}
+	// 用户亲口发话＝挂着的待审批计划一律作废（interact.go 的 voidPendingPlans）：
+	// 空闲时会话上挂着的只会是后台计划与重启遗留的那份（普通计划的等待者意味着
+	// 本轮在跑、走不到这里）。回执对紧跟在用户消息后面落库，模型这一轮就看到
+	// 「计划已取消 + 用户的新话」，不必用户先手动点「取消计划」。
+	for _, rp := range a.voidPendingPlans(m, planVoidByMessage) {
+		a.landToolPair(m, rp, func(ev Event) { opening = append(opening, ev) })
+	}
 	// 组件钩子的 additionalContext：用户消息后落一条系统注入行（先于 CC hook）
 	if compExtraContext != "" {
 		rm := a.landUserSide(m, compExtraContext, kindReport, "component-hook", func(ev Event) {

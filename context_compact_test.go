@@ -296,7 +296,7 @@ func TestAutoCompactThresholdAndOverflow(t *testing.T) {
 	}
 }
 
-// 自动压缩保留窗口按轮对齐的另一半：轮首可以是数字助理转发的消息（aiuser/
+// 自动压缩保留窗口按轮对齐的另一半：轮首可以是长期助理转发的消息（aiuser/
 // report）——主对话里大部分回合由转发消息开启，若只认用户亲发的消息开轮，
 // 几十个回合会被算成一个超长轮、窗口形同虚设；命中轮整轮保留的语义下，
 // 边界落在转发消息上即可。
@@ -347,7 +347,7 @@ func TestAutoCompactRoundStartsAtForwardedMessage(t *testing.T) {
 		}
 		return
 	}
-	// 只有第一回合是真人用户消息开轮，其余都由数字助理的转发消息开启
+	// 只有第一回合是真人用户消息开轮，其余都由长期助理的转发消息开启
 	_, _, _, final1 := round("甲", kindChat)
 	r2open, r2call, r2tool, r2final := round("乙", kindAiUser)
 	r3open, _, _, _ := round("丙", kindReport)

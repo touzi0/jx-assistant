@@ -1,6 +1,6 @@
 package main
 
-// 任务侧「找经理帮忙」通道（request_manager）：把一条求助/协调消息投给数字助理
+// 任务侧「找经理帮忙」通道（request_manager）：把一条求助/协调消息投给长期助理
 // 主对话，**立即返回**——任务不等答复，经理按自己的判断用自己的老办法处理
 //（send_to_session 插话/追加需求、dispatch_task 派新任务，或者先不动，等资源
 // 空出来再安排）。
@@ -43,7 +43,7 @@ const (
 // requestManagerTool 构造任务侧的求助工具（desc 见下，静态文案：不随环境变化，
 // 保证工具目录逐字节稳定）。
 func requestManagerTool() Tool {
-	desc := "给长期助理（数字助理主对话）发一条求助/协调消息。它管着全局：别的会话在干什么、谁改了哪些文件，它知道；“同一时间只能一个人用”的东西（跑测试、编译、发布、占端口或设备），由它排先后。这两类事你自己看不到，找它就对了。\n" +
+	desc := "给长期助理（主对话）发一条求助/协调消息。它管着全局：别的会话在干什么、谁改了哪些文件，它知道；“同一时间只能一个人用”的东西（跑测试、编译、发布、占端口或设备），由它排先后。这两类事你自己看不到，找它就对了。\n" +
 		"用得着的场合：\n" +
 		"- 想知道自己看不到的情况：别的会话正在改哪些文件、改到哪一步了、现在合不合适轮到你动手——比如代码最后要统一做测试，而你不知道别的会话改完没有；\n" +
 		"- 要用一个“同时只能一个人用”的资源：跑测试、编译、发布、占端口或设备——几个会话要一起排先后时，找它排。\n" +
@@ -97,10 +97,10 @@ func runRequestManager(t *toolContext, args json.RawMessage) (string, error) {
 	}
 	mgr, err := t.app.assistantSession()
 	if err != nil {
-		return "", fmt.Errorf("找不到/建不出数字助理主对话，没法转达：%w", err)
+		return "", fmt.Errorf("找不到/建不出长期助理主对话，没法转达：%w", err)
 	}
 	if mgr.ID == t.sess.ID {
-		return "", fmt.Errorf("本会话就是数字助理主对话，不用找自己")
+		return "", fmt.Errorf("本会话就是长期助理主对话，不用找自己")
 	}
 	text := formatManagerRequest(t.sess, topic, detail,
 		strings.TrimSpace(p.Resource), strings.TrimSpace(p.Expectation))
@@ -142,7 +142,7 @@ func formatManagerRequest(sess *SessionMeta, topic, detail, resource, expectatio
 // 不发 run_start/done），合并留待专门的重构，本次只服务求助通道。
 // assertManagerChannel 启动自检（NewApp 调用）：request_manager 的在场/缺席必须
 // 与模式定位一致——五个执行模式必须有（发起方），assistant / aux 必须没有
-//（数字助理是接收方，它用既有的 send_to_session / dispatch_task 处理）。漏挂或
+//（长期助理是接收方，它用既有的 send_to_session / dispatch_task 处理）。漏挂或
 // 错挂都直接拒绝启动：比模型运行期撞上「工具不存在」早得多，也明确得多。
 func (a *App) assertManagerChannel() {
 	shouldHave := map[string]bool{

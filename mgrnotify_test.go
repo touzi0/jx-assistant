@@ -230,7 +230,7 @@ func TestMgrNotifyWindowClosesAtRoundEnd(t *testing.T) {
 	}
 }
 
-// 时机二：派发后用户停止 → 失效。stopRunBy（用户点停止/数字助理代停同一入口）
+// 时机二：派发后用户停止 → 失效。stopRunBy（用户点停止/长期助理代停同一入口）
 // 后执行体收口，授权撤销，之后的卡不再通知。
 func TestMgrNotifyStopRevokesGrant(t *testing.T) {
 	a, mgr, task, _ := newMgrNotifyTestApp(t)

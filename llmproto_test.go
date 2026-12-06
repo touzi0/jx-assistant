@@ -20,7 +20,7 @@ import (
 func TestMarshalAnthropicRequestConversion(t *testing.T) {
 	req := ChatRequest{
 		Messages: []Message{
-			TextMessage("system", "你是数字助理"),
+			TextMessage("system", "你是长期助理"),
 			TextMessage("system", "工具优先"),
 			TextMessage("user", "深圳天气"),
 			{Role: "user", Content: []ContentPart{
@@ -49,7 +49,7 @@ func TestMarshalAnthropicRequestConversion(t *testing.T) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("报文不是合法 JSON: %v\n%s", err, body)
 	}
-	if raw["system"] != "你是数字助理\n\n工具优先" {
+	if raw["system"] != "你是长期助理\n\n工具优先" {
 		t.Errorf("system 提取错误: %v", raw["system"])
 	}
 	if raw["model"] != "claude-sonnet-4-5" || raw["stream"] != true {
@@ -310,7 +310,7 @@ func TestParseAnthropicSSEErrorEvent(t *testing.T) {
 func TestMarshalResponsesRequestConversion(t *testing.T) {
 	req := ChatRequest{
 		Messages: []Message{
-			TextMessage("system", "你是数字助理"),
+			TextMessage("system", "你是长期助理"),
 			TextMessage("user", "深圳天气"),
 			{Role: "user", Content: []ContentPart{
 				{Type: "text", Text: "看图"},
@@ -357,7 +357,7 @@ func TestMarshalResponsesRequestConversion(t *testing.T) {
 	if raw.Model != "gpt-5.2" || !raw.Stream {
 		t.Errorf("model/stream 错误: %v %v", raw.Model, raw.Stream)
 	}
-	if raw.Instructions != "你是数字助理" {
+	if raw.Instructions != "你是长期助理" {
 		t.Errorf("system 应合并为 instructions: %q", raw.Instructions)
 	}
 	if len(raw.Input) != 5 {

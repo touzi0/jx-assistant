@@ -26,7 +26,7 @@ func modeLabelOf(mode string) string {
 	case "task":
 		return "任务"
 	case "assistant":
-		return "数字助理"
+		return "长期助理"
 	case "aux":
 		return "辅助对话"
 	case "office":
@@ -64,7 +64,8 @@ func expText(s string) string {
 // 历史系统注入通知的前缀清单。
 func isSysNote(text string) bool {
 	for _, p := range []string{"【派发回报】", "【系统中断】", "【执行中断】", "【文件上传】", "【文件回退】",
-		"【目标续跑】", "【派发子对话】", "【数字助理派发】", "【数字助理转达】", "【待办任务派发｜", "【网页查看】", "<goal_round>"} {
+		"【目标续跑】", "【派发子对话】", "【长期助理派发】", "【长期助理转达】",
+		"【数字助理派发】", "【数字助理转达】", "【待办任务派发｜", "【网页查看】", "<goal_round>"} {
 		if strings.HasPrefix(text, p) {
 			return true
 		}

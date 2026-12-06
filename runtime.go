@@ -54,8 +54,8 @@ type sessionRun struct {
 // PendingMsg 是执行中的一条待生效用户消息：插话（下一步调用模型前注入）
 // 或排队（本轮结束后作为独立一轮发送）。放在服务端，刷新页面不丢。
 // Kind/Origin 是它落库时的类型与来源（空 = chat，即用户自己发的）；
-// 数字助理派发注入的需求带 report/task——排队或插话后排到落库，
-// 界面照旧按「数字助理说的」渲染成左对齐通知，不会变成用户气泡。
+// 长期助理派发注入的需求带 report/task——排队或插话后排到落库，
+// 界面照旧按「长期助理说的」渲染成左对齐通知，不会变成用户气泡。
 // ToolName 非空 = 这是一条**合成工具回执对**（后台作业/后台询问等的异步
 // 结果）：Content 是回执正文（落库为 tool 行），ToolName/ToolArgs 是回显的
 // 调用名与参数（落库为 assistant+tool_calls 行），落库收口在 landToolPair。
@@ -223,13 +223,13 @@ func (a *App) runOf(id string) *sessionRun {
 // 区别只在落库说明与回报首句里怎么称呼触发者。
 const (
 	stopActorUser      = "user"      // 用户亲自点界面上的停止按钮（POST /stop → App.stopRun）
-	stopActorAssistant = "assistant" // 数字助理按用户指示代停（stop_session 工具 → App.stopRunBy）
+	stopActorAssistant = "assistant" // 长期助理按用户指示代停（stop_session 工具 → App.stopRunBy）
 )
 
 // stopActorLabel 停止触发者的中文称呼（回报首句用）。
 func stopActorLabel(actor string) string {
 	if actor == stopActorAssistant {
-		return "数字助理（受用户指示）"
+		return "长期助理（受用户指示）"
 	}
 	return "用户"
 }
@@ -238,7 +238,7 @@ func stopActorLabel(actor string) string {
 // 同一份文案，两处口径不会漂。
 func stopTriggerNote(actor string) string {
 	if actor == stopActorAssistant {
-		return "数字助理按用户指示代停（等效用户点停止按钮）"
+		return "长期助理按用户指示代停（等效用户点停止按钮）"
 	}
 	return "用户点击停止按钮"
 }
@@ -248,24 +248,59 @@ func stopTriggerNote(actor string) string {
 // 3 秒仍未收口由停止看门狗强制终结（见 watchStop/forceStopRun）；并连带终止该
 // 会话全部后台作业——停止要彻底：作业的 ctx 独立挂 Background()（跨轮存活是它的
 // 常态），不在这里一并取消的话，停止后会话看着空闲、作业还在后台跑（见 jobs.go
-// 的 stopSessionJobs）。
+// 的 stopSessionJobs）。同理连带作废挂着的待审批计划（后台计划归属会话不归属轮，
+// 见 voidPlansOnStop）。
 // 同时把「人为停止」这件事落库（见 store.go 的 StopRecord）：只记内存的话，
 // 服务一重启意图就丢了，启动恢复把「用户主动叫停」误报成「服务重启中断」，
-// 数字助理据此还会重新派发/续跑用户已经叫停的任务。
+// 长期助理据此还会重新派发/续跑用户已经叫停的任务。
 func (a *App) stopRun(id string) bool {
 	return a.stopRunBy(id, stopActorUser, stopTriggerNote(stopActorUser))
 }
 
+// voidPlansOnStop 是停止的连带动作（stopRunBy 调用，用户点停止 / 长期助理代停 /
+// 「取消计划」都走这里）：作废该会话挂着的待审批计划（interact.go 的
+// voidPendingPlans——后台计划与重启遗留的那份在这里收；普通计划在等的由本轮
+// ctx 取消收口，工具结果自带说明）。回执只落库不叫醒：停止之后不该再为一句
+// 「已取消」拉起一轮，也不往暂停后余下的排队里塞东西，模型下次被调时看到即可。
+// 本轮正在收尾时（工具结果等行还在写）等它收口再落，不插进它正在写的工具配对
+// 中间。返回是否真有计划被作废（空闲会话的停止据此也算成功）。
+func (a *App) voidPlansOnStop(id string) bool {
+	m, err := a.Store.Get(id)
+	if err != nil {
+		return false
+	}
+	pairs := a.voidPendingPlans(m, planVoidByStop)
+	if len(pairs) == 0 {
+		return false
+	}
+	land := func() {
+		for _, pm := range pairs {
+			a.landToolPair(m, pm, nil)
+		}
+	}
+	if r := a.runOf(id); r != nil {
+		go func() {
+			<-r.done
+			land()
+		}()
+		return true
+	}
+	land()
+	return true
+}
+
 // stopRunBy 是带**触发者**的停止入口：停止动作与 stopRun 完全一致（同一套协作式
 // 取消 + 终止该会话后台作业 + 停止原因落库），只有落库的 Actor/Note 不同——人工点
-// 按钮走 stopActorUser，数字助理的 stop_session 工具按用户指示代停走
+// 按钮走 stopActorUser，长期助理的 stop_session 工具按用户指示代停走
 // stopActorAssistant。这样「谁把任务停了」在停止记录、重启恢复与派发回报里都分得开
 // （两者都算人为叫停：Kind 都是 stopByUser，不会被当成故障而重新派发）。
 func (a *App) stopRunBy(id, actor, note string) bool {
 	jobsKilled := a.stopSessionJobs(id)
+	plansVoided := a.voidPlansOnStop(id)
 	r := a.runOf(id)
 	if r == nil {
-		return jobsKilled > 0 // 执行体不在跑但作业还在：终止了作业也算停止成功
+		// 执行体不在跑但作业 / 待审批计划还在：终止了作业、收掉了计划也算停止成功
+		return jobsKilled > 0 || plansVoided
 	}
 	r.mu.Lock()
 	first := !r.stopped // 连点停止只记一次，不把计数打花
@@ -591,7 +626,7 @@ func (a *App) applyRetract(sess *SessionMeta, run *sessionRun, emit func(Event))
 }
 
 // stopReportHead 组织「这一轮被停掉」的派发回报首句（见 runSubAgent 的 stopped
-// 分支）：触发者与触发方式分开写（人工点按钮 / 数字助理按用户指示代停），但
+// 分支）：触发者与触发方式分开写（人工点按钮 / 长期助理按用户指示代停），但
 // 「已由用户手动停止」这个说法必须原样保留——上游提示词（agent.go 的
 // assistantPrompt「回报里的中断原因必须照着认」）与重启恢复（runowner.go 的
 // reapInterruptedSession）都按这句话认「人为叫停」，措辞一漂就会有人把它当成
@@ -617,7 +652,7 @@ func stopReportHead(sub *SessionMeta, rec StopRecord, at string, rounds, steps i
 const interruptCardTail = "本轮在执行中途被打断，不是任务完成：上方最后的助手输出可能是被中止的半截，被中止或未执行的工具调用已带「会话被中断」标注。"
 
 // stopCardText 用户停止卡片全文：首句照停止记录写触发者与停止原因（人工点按钮与
-// 数字助理代停分得开，与派发回报首句同一份口径），后半段是共用的中断交代。
+// 长期助理代停分得开，与派发回报首句同一份口径），后半段是共用的中断交代。
 func stopCardText(rec StopRecord, at string) string {
 	actor := strings.TrimSpace(rec.Actor)
 	if actor == "" {
@@ -718,7 +753,7 @@ func (a *App) broadcast(ev Event) {
 
 // pushPending 记下一条待生效消息：mode=steer 插话（下一步调用模型前注入），
 // 其他按排队（本轮结束后作为独立一轮发送）。kind/origin 决定它落库后的身份
-// （空 = chat，即用户自己发的；数字助理派发注入的传 report/task）。
+// （空 = chat，即用户自己发的；长期助理派发注入的传 report/task）。
 // steer 入队后顺手 kick 当前模型调用：模型正在思考/吐正文就立即掐断，主循环
 // 下一步带着插话重组重调（工具执行段 kick 无效，照旧等下一步注入）——所有
 // 插话入口（用户 interject、排队坞提前、AI 派发投递）在此统一生效。
@@ -730,6 +765,18 @@ func (a *App) pushPending(sessionID, mode, content, kind, origin string) *Pendin
 // （合成工具回执对带 ToolName/ToolArgs，见 PendingMsg），入队与 kick 行为
 // 与 pushPending 完全一致——回执对与普通插话共用同一套时机语义。
 func (a *App) pushPendingMsg(sessionID, mode string, pm *PendingMsg) *PendingMsg {
+	a.enqueuePending(sessionID, mode, pm)
+	if mode == "steer" {
+		a.kickModelStream(sessionID)
+	}
+	a.broadcastPending(sessionID)
+	return pm
+}
+
+// enqueuePending 是 pushPendingMsg 的「只入队、不 kick、不广播」那一半：登记待
+// 生效项并抬版本号。多条要一起进插话队列时用 pushPendingBatch（入队完再统一
+// kick + 广播），避免第一条的 kick 把主循环提前叫醒排水、后面的还没进队。
+func (a *App) enqueuePending(sessionID, mode string, pm *PendingMsg) {
 	pm.ID = newID()
 	pm.CreatedAt = now()
 	a.pendMu.Lock()
@@ -740,11 +787,23 @@ func (a *App) pushPendingMsg(sessionID, mode string, pm *PendingMsg) *PendingMsg
 	}
 	a.bumpPendingLocked(sessionID)
 	a.pendMu.Unlock()
+}
+
+// pushPendingBatch 一次入队多条待生效项（保持顺序），插话模式只在最后 kick 一次：
+// 用户的话与「计划已取消」的回执对必须同一步到达模型——分两次 push 的话，第一次
+// 的 kick 会在作废完成之前就叫醒主循环排水，用户的话先到、回执没到，模型白跑
+// 一轮再被打断（handleInterject 的后台计划路径）。
+func (a *App) pushPendingBatch(sessionID, mode string, pms []*PendingMsg) {
+	if len(pms) == 0 {
+		return
+	}
+	for _, pm := range pms {
+		a.enqueuePending(sessionID, mode, pm)
+	}
 	if mode == "steer" {
 		a.kickModelStream(sessionID)
 	}
 	a.broadcastPending(sessionID)
-	return pm
 }
 
 // delivery 是一次投递的结果：Started=true 表示消息已落库并已占住执行权
@@ -757,7 +816,7 @@ type delivery struct {
 }
 
 // deliverToSession 是「往会话里投递一条用户侧消息」的统一收口：前端发消息
-// （handleChat / handleInterject）与数字助理派发注入共用同一套语义——空闲就
+// （handleChat / handleInterject）与长期助理派发注入共用同一套语义——空闲就
 // 落库并占住执行权，执行中一律**插话**：AI 发话（派发回报、求助、待办转达、
 // 转达需求）要的是对方立刻看到，排队等下一轮既滞后也传不上话。用户自己在
 // 执行中发消息才按其「对话中途发送行为」设置选排队/插话（handleInterject）。
@@ -784,7 +843,7 @@ func (a *App) deliverToSession(m *SessionMeta, content, kind, origin string) *de
 // deliverToSessionNoKick 是「投递但绝不拉起执行」的变体（人为叫停的回报专用）：
 // 目标会话忙则照常插话进它正在执行的那一轮（那是它自己已在跑的一轮，下一次
 // 调用模型前注入——不是我们拉起的）；空闲则**只落库**，不占执行权、不起汇报轮。
-// 为什么叫停要走它：用户刚把任务停掉，数字助理不该被这条回报自动叫醒——那是
+// 为什么叫停要走它：用户刚把任务停掉，长期助理不该被这条回报自动叫醒——那是
 // 它自作主张（重新派发/续跑）的来源；用户下次与它对话时自然看到回报（见
 // stop_session_test.go 的验收：回报必须落库、但主对话不得自动起轮）。投递路径
 // 仍然唯一（同一把会话锁、同一个 landUserSide/pushPending），与 deliverToSession
@@ -1583,13 +1642,13 @@ func (a *App) runSubAgent(parent *SessionMeta, sub *SessionMeta, run *sessionRun
 		return
 	}
 	// 用户手动停止（POST /stop → stopRun 取消 ctx）与真实的执行失败要分开交代：
-	// 停止不是异常——别把 "context canceled" 当错误抛给用户/模型，也别让数字助理
+	// 停止不是异常——别把 "context canceled" 当错误抛给用户/模型，也别让长期助理
 	// 以为任务是被意外打断的（那正是它自作主张重新派发/续跑的来源）。
 	stopped := a.isStopped(run) || run.ctx.Err() != nil
 	if err != nil {
 		if stopped {
 			// 触发者照落库的停止记录写：人工点按钮＝「用户点击停止按钮」，
-			// 数字助理按用户指示代停＝「数字助理按用户指示代停…」（见 stopRunBy）
+			// 长期助理按用户指示代停＝「长期助理按用户指示代停…」（见 stopRunBy）
 			rec := a.Store.GetStopRecord(sub.ID)
 			a.broadcast(Event{Type: "sub_end", SessionID: sub.ID, Error: "已由用户手动停止"})
 			_ = a.Store.AppendRow(sub.ID, &StoredMessage{
@@ -1612,7 +1671,7 @@ func (a *App) runSubAgent(parent *SessionMeta, sub *SessionMeta, run *sessionRun
 	}
 	rows, _ := a.Store.MessagesWithSeq(sub.ID)
 	summary := renderSummary(a, sub, rows, stopped || err != nil) // 回报体例：完整最终答复 + 结尾消息 + 折叠过程 + 核对过的改动文件
-	// 回报指令按父会话形态分流：数字助理向用户汇报；工作任务带着结果继续推进
+	// 回报指令按父会话形态分流：长期助理向用户汇报；工作任务带着结果继续推进
 	followUp := "请用用户听得懂的话汇报这件事的结果。"
 	if parent.Mode != "assistant" {
 		followUp = "请结合这个结果继续推进当前任务；若已全部完成，给出最终答复。"
@@ -1627,7 +1686,7 @@ func (a *App) runSubAgent(parent *SessionMeta, sub *SessionMeta, run *sessionRun
 			at = now()
 		}
 		// 进度与下方摘要同口径（同一批消息算出来的），所以两处数字必然一致。
-		// 首句措辞（含触发者口径）由 stopReportHead 统一组织：人工点按钮与数字助理
+		// 首句措辞（含触发者口径）由 stopReportHead 统一组织：人工点按钮与长期助理
 		// 按用户指示代停都要写成「已由用户手动停止」——上游提示词与重启恢复都按这句
 		// 话认「人为叫停」，不能被当成意外中断。
 		rounds, steps := a.sessionProgress(sub.ID)
@@ -1651,7 +1710,7 @@ func (a *App) runSubAgent(parent *SessionMeta, sub *SessionMeta, run *sessionRun
 	// running、能接上这轮流；叫停路径本轮不拉起，前端只会看到未读绿点）。
 
 	// 投递方式按收尾形态分：人为叫停（stopped）走 deliverToSessionNoKick——回报
-	// 落库/插话，但绝不自动拉起父会话那一轮（用户刚叫停，数字助理被自动叫醒正是
+	// 落库/插话，但绝不自动拉起父会话那一轮（用户刚叫停，长期助理被自动叫醒正是
 	// 它自作主张的来源）；正常完成/失败仍走 deliverToSession，父空闲即起汇报轮。
 	var d *delivery
 	if stopped {

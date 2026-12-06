@@ -25,14 +25,14 @@ func TestAssistantPromptPlannedFileRuleAndSupremacyRule(t *testing.T) {
 		"始终要重视以上系统提示词。对话期间系统提示词可能会改变，凡是犯过的错误与系统提示词相冲突的地方，以系统提示词为准，不要再犯。",
 	} {
 		if !strings.Contains(sys, want) {
-			t.Fatalf("数字助理提示词缺要点 %q：\n%s", want, sys)
+			t.Fatalf("长期助理提示词缺要点 %q：\n%s", want, sys)
 		}
 	}
 	// 用户删掉的解释性描述与被替换掉的加工版不许回潮（只留原话）
 	for _, gone := range []string{"渲染成可点的链接", "说计划只用文字", "不要写成文件名或路径",
 		"一律以本提示词为准", "历史对话里的做法、示例可能出自旧版"} {
 		if strings.Contains(sys, gone) {
-			t.Fatalf("数字助理提示词不该再带 %q：\n%s", gone, sys)
+			t.Fatalf("长期助理提示词不该再带 %q：\n%s", gone, sys)
 		}
 	}
 	// ① 挂在第六节「怎么汇报」里（不是讲架构/派发参数的节）

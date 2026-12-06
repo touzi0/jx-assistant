@@ -306,7 +306,7 @@ func todoTaskCreateTool() Tool {
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{targetManager, targetTask},
-					"description": "AI 任务与钩子的执行目标——manager=长期助理（默认，转交数字助理主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰长期助理）。与界面「执行目标」选框同一取值。",
+					"description": "AI 任务与钩子的执行目标——manager=长期助理（默认，转交长期助理主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰长期助理）。与界面「执行目标」选框同一取值。",
 				},
 				"hook_condition": strProp("仅 executor=hook：触发条件，多个关键词用逗号分隔，事件标题/正文包含任一才唤起 AI；留空=有新增就唤起。"),
 				"command":        strProp("程序任务与自动化钩子：要运行的命令行（如 “git pull”；钩子的命令须把事件 JSON 打到 stdout）。"),
@@ -556,7 +556,7 @@ func runTodoTaskRun(t *toolContext, args json.RawMessage) (string, error) {
 		}
 		where = "未知"
 	}
-	return fmt.Sprintf("已执行任务「%s」（id=%s）：已转交数字助理（会话 %s）。", v.Title, id, where), nil
+	return fmt.Sprintf("已执行任务「%s」（id=%s）：已转交长期助理（会话 %s）。", v.Title, id, where), nil
 }
 
 func todoWorkspaceListTool() Tool {

@@ -4,7 +4,7 @@ package main
 //
 // 一条持久化的任务清单 + 一个 20 秒一拍的调度循环。任务分两类：
 //   - assistant（AI 任务）：到点按**执行目标**（Target）分发——
-//     manager=长期助理（默认，现状）：把描述作为一条用户消息投给数字助理主对话，
+//     manager=长期助理（默认，现状）：把描述作为一条用户消息投给长期助理主对话，
 //       由它按自己的编排能力安排执行（派子会话、选工作区、汇报结果都是它的事）。
 //       这里不做任何模型/模式设置，也【不】等它跑完——记录落「已转交」即完成。
 //     task=新的工作任务：走 createSession 单源（sessioncreate.go，与 dispatch_task
@@ -81,7 +81,7 @@ const (
 )
 
 // AI 任务（executor=assistant）的执行目标：到点把任务描述发给谁。
-//   - manager：长期助理（数字助理主对话）——既有行为，默认值；
+//   - manager：长期助理（主对话）——既有行为，默认值；
 //   - task：新的工作任务——建独立工作任务会话直接执行（见 handToTaskSession）。
 const (
 	targetManager = "manager"
@@ -653,7 +653,7 @@ func seedTodoData() *TodoData {
 		Version: todoDataVersion,
 		Tasks: []*TaskItem{{
 			ID:    "task-sample-dispatch",
-			Title: "示例任务：点「立即执行」看看它怎么转交给数字助理",
+			Title: "示例任务：点「立即执行」看看它怎么转交给长期助理",
 			Description: strings.Join([]string{
 				"这是一条示例待办，本身没有任何实际工作要做，只用来演示效果：",
 				"",
@@ -661,7 +661,7 @@ func seedTodoData() *TodoData {
 				"- 点卡片上的「立即执行」，任务描述会原样转交给长期助理，长期助理那边像收到一条新消息一样开始处理；",
 				"- 想看定时/循环定时的效果，可以编辑它把执行方式改成「每天 21:00」之类，或者直接新建一条。",
 				"",
-				"（给数字助理的说明：收到本条时不要执行任何实际操作、不要读写文件、不要派人干活，只回一句「示例任务已收到，转交链路正常」即可。看完可以删掉这条示例。）",
+				"（给长期助理的说明：收到本条时不要执行任何实际操作、不要读写文件、不要派人干活，只回一句「示例任务已收到，转交链路正常」即可。看完可以删掉这条示例。）",
 			}, "\n"),
 			Enabled:   true,
 			Executor:  execAssistant,
@@ -1122,7 +1122,7 @@ func (s *todoScheduler) runNow(id string) (string, error) {
 // ---------- 执行 ----------
 
 // dispatch 执行一次任务：先落基准与「running」记录（防重复触发的关键一步），
-// 再按任务类型分流。返回关联的会话 id（assistant=数字助理会话；command 无）。
+// 再按任务类型分流。返回关联的会话 id（assistant=长期助理会话；command 无）。
 func (s *todoScheduler) dispatch(task *TaskItem, trigger string, slot int64) (string, error) {
 	nowMs := time.Now().UnixMilli()
 	record := &RunRecord{
@@ -1209,15 +1209,15 @@ func dispatchText(task *TaskItem, record *RunRecord) string {
 	return fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description)
 }
 
-// handToAssistant 是 AI 任务的执行体：把 text 作为一条用户消息投给数字助理主对话
+// handToAssistant 是 AI 任务的执行体：把 text 作为一条用户消息投给长期助理主对话
 // （到点转交是 dispatchText，钩子触发是事件清单 hookMessage）。
-// 派发/汇报是数字助理的职责，这里落「已转交」即完成。
+// 派发/汇报是长期助理的职责，这里落「已转交」即完成。
 func (s *todoScheduler) handToAssistant(task *TaskItem, record *RunRecord, text string) (string, error) {
 	sess, err := s.app.assistantSession()
 	if err != nil {
 		return "", err
 	}
-	// 待办转交与数字助理派发同一性质：AI 发出的用户消息（kind=aiuser）——
+	// 待办转交与长期助理派发同一性质：AI 发出的用户消息（kind=aiuser）——
 	// 走与用户发消息同一套投递（deliverToSession）：主对话空闲就落库并起一轮，
 	// 正忙就插话注入它正在执行的那一轮（下一次调用模型就能看到——AI 发话
 	// 一律插话，不排队）。按用户消息同等对待：开新回合、后面跟时间提示词，
@@ -1287,7 +1287,7 @@ func (s *todoScheduler) handToTaskSession(task *TaskItem, record *RunRecord, tex
 	return sub.ID, nil
 }
 
-// assistantSession 取当前版本的数字助理主对话；没有版本就建第一版（与前端
+// assistantSession 取当前版本的长期助理主对话；没有版本就建第一版（与前端
 // 「跟长期助理对话」入口、设置页版本清单同一套参数、同一个「当前版本」指针，
 // 见 assistant_versions.go）。定时任务转交与任务求助都认这一版——用户切到哪一版，
 // 任务就找哪一版，不会各自找各自「最近更新的那个」。
@@ -1297,13 +1297,13 @@ func (a *App) assistantSession() (*SessionMeta, error) {
 	}
 	v, err := a.createAssistantVersion()
 	if err != nil {
-		return nil, fmt.Errorf("创建数字助理主对话失败: %w", err)
+		return nil, fmt.Errorf("创建长期助理主对话失败: %w", err)
 	}
 	m, err := a.Store.Get(v.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("创建数字助理主对话失败: %w", err)
+		return nil, fmt.Errorf("创建长期助理主对话失败: %w", err)
 	}
-	log.Printf("[会话] 已自动创建数字助理主对话 %s（第 %d 版，待办转交 / 任务求助按需找它）", m.ID, v.Version)
+	log.Printf("[会话] 已自动创建长期助理主对话 %s（第 %d 版，待办转交 / 任务求助按需找它）", m.ID, v.Version)
 	return m, nil
 }
 

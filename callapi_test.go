@@ -305,7 +305,7 @@ func resolveFirstApproval(t *testing.T, a *App, approved bool) {
 func TestCallAPIToolRegistrationAndEnv(t *testing.T) {
 	a, _ := newDispatchTestApp(t)
 	if !toolNames(t, a, "assistant")["call_api"] {
-		t.Fatal("数字助理应有 call_api")
+		t.Fatal("长期助理应有 call_api")
 	}
 	// 其余模式一律不注入（范围收窄：界面级接口操作归总控编排）
 	for _, mode := range []string{"task", "office", "coding", "beginner-coding", "skill-create", "aux"} {

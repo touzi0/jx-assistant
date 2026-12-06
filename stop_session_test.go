@@ -2,14 +2,14 @@ package main
 
 // 「停止任务」编排工具（stop_session）的验收测试：
 //  1. 停一个真在跑的会话：取消真的送到执行体（ctx 取消链路）、停止原因按
-//     「数字助理（受用户指示）代停」落库（停止请求已发出而本轮尚未收口时带
+//     「长期助理（受用户指示）代停」落库（停止请求已发出而本轮尚未收口时带
 //     Manual 标志——重启恢复按人为停止认；收口完成后由 ClearStopPending 清除，
-//     停止记录本身保留）、给数字助理的【派发回报】首句写明「已由用户手动停止」
-//     并标出触发者，且**不自动拉起**数字助理那一轮；
+//     停止记录本身保留）、给长期助理的【派发回报】首句写明「已由用户手动停止」
+//     并标出触发者，且**不自动拉起**长期助理那一轮；
 //  2. 停空闲会话：返回「不在运行」，不留下停止记录（不污染停止原因）；
 //  3. 停不存在的 id / 停本会话 / 停另一个总控：拒绝并给明确原因；
-//  4. 工具 schema：参数与描述出现在数字助理工具清单里、不泄漏给任务会话，
-//     数字助理提示词同步（工具清单 + 使用规则）；
+//  4. 工具 schema：参数与描述出现在长期助理工具清单里、不泄漏给任务会话，
+//     长期助理提示词同步（工具清单 + 使用规则）；
 //  5. 回归：人工点「停止」按钮的旧口径不变（触发者仍是用户、文案不变）。
 //
 // 「在跑」不靠 sleep 抢时机：用一个「模型永不返回」的本机假渠道，请求到达即
@@ -74,7 +74,7 @@ func TestStopSessionStopsRunningSession(t *testing.T) {
 	sub := mkSession(t, a, "t-run", "在跑的任务", "task", main.ID)
 
 	// 与派发工具同一条投递路径把任务跑起来：deliverToSession 占住执行权 → runSubAgent
-	d := a.deliverToSession(sub, "【数字助理派发】\n\n做一件很久的事", kindAiUser, "task")
+	d := a.deliverToSession(sub, "【长期助理派发】\n\n做一件很久的事", kindAiUser, "task")
 	if !d.Started {
 		t.Fatal("任务没有跑起来（deliverToSession 未占住执行权）")
 	}
@@ -104,18 +104,18 @@ func TestStopSessionStopsRunningSession(t *testing.T) {
 		t.Fatal("执行体没有收到取消信号")
 	}
 	// 停止请求已发出、本轮**尚未收口**（协作式：执行体还在收尾）：此刻的停止
-	// 记录必须是「人为叫停 + 数字助理触发 + Manual（重启恢复按人为停止认）」。
+	// 记录必须是「人为叫停 + 长期助理触发 + Manual（重启恢复按人为停止认）」。
 	// 这个检查点放在收口轮询之前——收口一完成 finishRun 就会 ClearStopPending
 	// 把 Manual 清掉（那是下一轮的语义），收口后再读 Manual=true 永远靠竞态。
 	rec := a.Store.GetStopRecord(sub.ID)
 	if rec.Kind != stopByUser || rec.Actor != stopActorAssistant {
-		t.Fatalf("停止记录应是「人为叫停 + 数字助理触发」, got %+v", rec)
+		t.Fatalf("停止记录应是「人为叫停 + 长期助理触发」, got %+v", rec)
 	}
 	if !rec.Manual {
 		t.Fatalf("停止请求已发出而本轮尚未收口时应带 Manual 标志（重启恢复按人为停止认）: %+v", rec)
 	}
-	if !strings.Contains(rec.Note, "数字助理") {
-		t.Fatalf("停止说明应写明是数字助理代停：%q", rec.Note)
+	if !strings.Contains(rec.Note, "长期助理") {
+		t.Fatalf("停止说明应写明是长期助理代停：%q", rec.Note)
 	}
 	// 执行体收到取消后自行收尾（协作式：不靠第二次调用、也不硬杀）
 	deadline := time.Now().Add(30 * time.Second)
@@ -133,7 +133,7 @@ func TestStopSessionStopsRunningSession(t *testing.T) {
 	for {
 		rec = a.Store.GetStopRecord(sub.ID)
 		if rec.Kind != stopByUser || rec.Actor != stopActorAssistant {
-			t.Fatalf("收口后停止记录应保留（人为叫停 + 数字助理触发）, got %+v", rec)
+			t.Fatalf("收口后停止记录应保留（人为叫停 + 长期助理触发）, got %+v", rec)
 		}
 		if !rec.Manual {
 			break
@@ -144,7 +144,7 @@ func TestStopSessionStopsRunningSession(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// 回报口径：数字助理收到一条【派发回报】，首句必须保留「已由用户手动停止」
+	// 回报口径：长期助理收到一条【派发回报】，首句必须保留「已由用户手动停止」
 	//（上游提示词按这句话认人为叫停），并把触发者与次数标记写清
 	rows, err := a.Store.RawMessagesAll(main.ID)
 	if err != nil {
@@ -157,20 +157,20 @@ func TestStopSessionStopsRunningSession(t *testing.T) {
 		}
 	}
 	if report == "" {
-		t.Fatalf("数字助理应收到【派发回报】（当前 %d 条消息）", len(rows))
+		t.Fatalf("长期助理应收到【派发回报】（当前 %d 条消息）", len(rows))
 	}
-	for _, want := range []string{"已由用户手动停止", "触发者：数字助理（受用户指示）",
+	for _, want := range []string{"已由用户手动停止", "触发者：长期助理（受用户指示）",
 		"不要再自动重新派发", "不是异常中断"} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("回报缺 %q：\n%s", want, report)
 		}
 	}
 	if strings.Contains(report, "触发者：用户｜") {
-		t.Fatalf("数字助理代停不该被标成用户亲自点的停止按钮：\n%s", report)
+		t.Fatalf("长期助理代停不该被标成用户亲自点的停止按钮：\n%s", report)
 	}
-	// 停掉的是「用户叫停」：不自动拉起数字助理那一轮（那正是助理自作主张的来源）
+	// 停掉的是「用户叫停」：不自动拉起长期助理那一轮（那正是助理自作主张的来源）
 	if a.IsRunning(main.ID) {
-		t.Fatal("人为叫停后的回报不该自动起数字助理那一轮")
+		t.Fatal("人为叫停后的回报不该自动起长期助理那一轮")
 	}
 }
 
@@ -191,7 +191,7 @@ func TestStopSessionIdleSession(t *testing.T) {
 	}
 }
 
-// ③ 不该停的目标：不存在的 id、本会话（数字助理自己）、另一个总控会话。
+// ③ 不该停的目标：不存在的 id、本会话（长期助理自己）、另一个总控会话。
 func TestStopSessionRefusesBadTargets(t *testing.T) {
 	a, main := newDispatchTestApp(t)
 	mkSession(t, a, "a2", "另一个总控", "assistant", "")
@@ -229,7 +229,7 @@ func TestStopSessionToolSchemaAndPrompt(t *testing.T) {
 	a, _ := newDispatchTestApp(t)
 	names := toolNames(t, a, "assistant")
 	if !names["stop_session"] {
-		t.Fatal("数字助理的工具清单里应有 stop_session")
+		t.Fatal("长期助理的工具清单里应有 stop_session")
 	}
 	// 停止是总控的编排手段：任务会话自己不该有（它停不了别人，也不该自己掐自己）
 	if toolNames(t, a, "task")["stop_session"] {
@@ -250,7 +250,7 @@ func TestStopSessionToolSchemaAndPrompt(t *testing.T) {
 		t.Fatalf("stop_session 只该有 session_id 一个参数，got %d 个", len(props))
 	}
 	desc := tl.Spec.Function.Description
-	for _, want := range []string{"停止", "协作式", "已由用户手动停止", "数字助理（受用户指示）", "不要再重派"} {
+	for _, want := range []string{"停止", "协作式", "已由用户手动停止", "长期助理（受用户指示）", "不要再重派"} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("工具描述缺要点 %q：\n%s", want, desc)
 		}
@@ -258,10 +258,10 @@ func TestStopSessionToolSchemaAndPrompt(t *testing.T) {
 	// 系统提示词：定稿第三节写明 stop_session 的使用规则（仅按用户指示停；停完回一句已停止）
 	sys := a.systemPrompt(&SessionMeta{Mode: "assistant"})
 	if !strings.Contains(sys, "stop_session") {
-		t.Fatalf("数字助理提示词应提到 stop_session：\n%s", sys)
+		t.Fatalf("长期助理提示词应提到 stop_session：\n%s", sys)
 	}
 	if !strings.Contains(sys, "只在用户明确要求时停") {
-		t.Fatalf("数字助理提示词应写明「只在用户明确要求时停」：\n%s", sys)
+		t.Fatalf("长期助理提示词应写明「只在用户明确要求时停」：\n%s", sys)
 	}
 }
 
@@ -289,12 +289,12 @@ func TestStopRunKeepsManualButtonSemantics(t *testing.T) {
 			t.Fatalf("人工停止的回报首句缺 %q：\n%s", want, head)
 		}
 	}
-	if strings.Contains(head, "数字助理") {
-		t.Fatalf("人工停止的回报不该提数字助理：\n%s", head)
+	if strings.Contains(head, "长期助理") {
+		t.Fatalf("人工停止的回报不该提长期助理：\n%s", head)
 	}
 	// 触发者标签本身也要能分开
 	if stopActorLabel(stopActorUser) == stopActorLabel(stopActorAssistant) {
-		t.Fatal("人工停止与数字助理代停的触发者标签应分得开")
+		t.Fatal("人工停止与长期助理代停的触发者标签应分得开")
 	}
 	// 停止记录里的累计计数沿用旧口径（人为叫停都算「用户停过这个会话」）
 	if rec.UserStops != 1 {

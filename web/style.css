@@ -127,7 +127,7 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
 }
 .side-btn:hover { background: var(--hover); }
-/* 左上角三个入口按钮（新工作任务 / 数字助理主对话 / 待办与定时任务）的图标互动：
+/* 左上角三个入口按钮（新工作任务 / 长期助理主对话 / 待办与定时任务）的图标互动：
    鼠标进入按钮时，图标朝随机一侧轻扭一下再回正（幅度与方向由 JS 每次独立随机写在
    按钮的 --wig-deg 上，逻辑见 app-left.js 的 bindSideBtnWiggle），动画结束即回到直立。
    小人按钮例外：圆脸扭动观感差，改「点头两下」（side-btn-nod，同一套触发）。
@@ -169,8 +169,8 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   #sidebar .actions .side-btn.wig > .doll-wrap { animation: none; }
 }
 
-/* ---------- 数字助理按钮的小人动画（方案三：双循环随机轮播） ----------
-   左上角「数字助理主对话」按钮里的圆脸小人（#da-face），视觉规则照搬
+/* ---------- 长期助理按钮的小人动画（方案三：双循环随机轮播） ----------
+   左上角「长期助理主对话」按钮里的圆脸小人（#da-face），视觉规则照搬
    《工作目录/干活小人方案三预览.html》：圆头 + 圆眼 + 一张纸，全部 currentColor
    （纸的底色/字线用 --da-paper / --da-paper-line 随主题）。
    动作 class（is-*）由 app-core.js 的 dollStart 按方案三节奏施加：
@@ -604,7 +604,7 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
   white-space: pre-wrap; word-break: break-word; line-height: 1.6;
 }
 
-/* AI 发出的用户消息（aiuser：数字助理派发的任务指令/派发回报/子对话派发/待办
+/* AI 发出的用户消息（aiuser：长期助理派发的任务指令/派发回报/子对话派发/待办
    转交）：**左对齐**（AI 说的「用户消息」，在左边像「别人发来的」），**灰底**
    （--chip 中性灰——微信是灰底页配白气泡，我们页面是白底，倒过来就是白页配
    灰气泡），尾巴朝左下；内边距/字号沿用用户气泡那套。
@@ -623,7 +623,7 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
   border-radius: 14px 14px 14px 4px;      /* 尾巴朝左下 */
 }
 /* aiuser 正文按 Markdown 渲染（2026-11-05 拍板方向 A，JS 给气泡挂 .md 类）：
-   气泡带 .md 后命中上方 .md 系列排版规则（标题/列表/表格/代码与数字助理正文
+   气泡带 .md 后命中上方 .md 系列排版规则（标题/列表/表格/代码与长期助理正文
    同款）；pre-wrap 是纯文本气泡的行为，MD 块自管换行（p/br），必须关掉。
    code 底色换成页面底色：灰气泡（--chip）里再放 --chip 底的 code 会看不出底 */
 .msg.user.ai .bubble.md { white-space: normal; }
@@ -631,13 +631,13 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 .msg.user.ai .msg-actions { justify-content: flex-start; }
 
 /* 长消息折叠（作用于所有会话与视图的用户位气泡：用户气泡，
-   以及 AI 发出的用户消息气泡（.msg.user.ai），见 app-chat.js 的 applyFolds；数字助理的正文
+   以及 AI 发出的用户消息气泡（.msg.user.ai），见 app-chat.js 的 applyFolds；长期助理的正文
    （.md）不折叠、多长都完整显示（foldTargets 的目标选择器里没有它）。判定用
    **实际渲染高度**（行高 × 6）而不是字符数——对话区宽度、字号一变每行能放多少
    字就变。折叠态：按 6 行高度裁剪 + 底部渐隐到气泡自身底色 + 居中「展开」小按钮；
    展开态：不再裁剪，按钮落到正文下方变成「收起」。
    --fold-bg 是渐隐终点色：气泡里等于气泡自身底色（.msg.user 一处赋值）；
-   数字助理正文不折叠，再没有别的赋值点，兜底取页面底色。 */
+   长期助理正文不折叠，再没有别的赋值点，兜底取页面底色。 */
 .fold-box { position: relative; }
 .fold-box.folded { max-height: var(--fold-h); overflow: hidden; }
 .fold-fade {
@@ -1158,7 +1158,7 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
   .turn-fold .tf-chev, .proc-head .p-chev { transition: none; }
 }
 
-/* 数字助理子任务卡片 */
+/* 长期助理子任务卡片 */
 .subtask-card {
   border: 1px solid var(--border); border-radius: 10px;
   margin: 4px 0; background: var(--bg); overflow: hidden; font-size: 1em;
@@ -1239,7 +1239,7 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 .ap-card.clickable { cursor: pointer; }
 .ap-card.clickable:hover { border-color: rgba(77, 107, 254, .45); }
 
-/* 侧栏：数字助理派生的子会话标记 */
+/* 侧栏：长期助理派生的子会话标记 */
 .s-sub { color: var(--text-3); font-size: 12px; margin-right: 2px; }
 
 /* 侧栏：工作区分组（会话挂载在文件夹下） */

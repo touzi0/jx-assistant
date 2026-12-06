@@ -222,12 +222,12 @@ func TestSubAgentReportGoesThroughQueue(t *testing.T) {
 	if err := a.Store.Create(sub); err != nil {
 		t.Fatalf("建任务会话失败: %v", err)
 	}
-	// 派发：目标会话空闲＝落库并起 runSubAgent（与数字助理派发同一条投递）
-	d := a.deliverToSession(sub, "【数字助理派发】\n\n做一件小事", kindAiUser, "task")
+	// 派发：目标会话空闲＝落库并起 runSubAgent（与长期助理派发同一条投递）
+	d := a.deliverToSession(sub, "【长期助理派发】\n\n做一件小事", kindAiUser, "task")
 	if !d.Started {
 		t.Fatalf("空闲会话应立刻起执行: %+v", d)
 	}
-	// 父会话（数字助理）此刻正忙着和用户对话
+	// 父会话（长期助理）此刻正忙着和用户对话
 	mrun, ok := a.beginRun(main.ID)
 	if !ok {
 		t.Fatal("应能占住父会话执行权")

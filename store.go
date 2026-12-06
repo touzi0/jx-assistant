@@ -293,7 +293,7 @@ var storeMigrations = []migration{
 		},
 	},
 	{
-		// 派发关系语义修正：数字助理派发的是顶层工作任务，不是挂在主对话下的
+		// 派发关系语义修正：长期助理派发的是顶层工作任务，不是挂在主对话下的
 		// 子对话。派发来源记到 dispatched_by（回报链：中断回报 / list_sessions
 		// 的「我派生的」标记），parent_id 只留给人工建的子对话。
 		// 历史数据里被错挂的派生任务（parent_id 指向助理主对话、origin 非 human）
@@ -707,7 +707,7 @@ const (
 // sessdata:stoprec:<会话id>，见 SetStopRecord）。为什么要落库：用户点停止
 // 这件事原先只记在内存的 sessionRun.stopped 里，服务一重启就没了，启动恢复
 // 只能看到 sessions.status='running'，于是把「用户主动叫停」误报成「服务重启
-// 中断」，数字助理据此还会自作主张重新派发。落库后重启仍能查出是谁停的、
+// 中断」，长期助理据此还会自作主张重新派发。落库后重启仍能查出是谁停的、
 // 什么时候停的，回报口径也就分得开。
 //
 // 兼容性：旧会话没有这条记录时 GetStopRecord 返回零值（Kind 为空串），
@@ -1032,7 +1032,7 @@ func (s *Store) Delete(id string) error {
 // 因此清完就是一个「全新的同一个对话」——子会话（parent_id 指向它）与
 // 待办/定时任务记录不在此列，清空只作用于这个会话自己的历史。
 // 返回删掉的消息条数（供前端显示「已清空 N 条」）。供设置页
-// 「对话历史与压缩 · 清空数字助理主对话」使用；会话正在执行时由调用方拒绝。
+// 「对话历史与压缩 · 清空长期助理主对话」使用；会话正在执行时由调用方拒绝。
 func (s *Store) ClearSession(id string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

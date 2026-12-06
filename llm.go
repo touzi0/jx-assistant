@@ -670,7 +670,7 @@ func mockStream(req ChatRequest, cb StreamCallbacks) error {
 			})
 		default:
 			segs := []string{
-				"演示模式（数字助理）：",
+				"演示模式（长期助理）：",
 				"我已把任务派发给子会话执行，它创建并确认了「mock-演示.txt」。",
 				"主对话 → 派发 → 子会话执行 → 压缩摘要回传 的完整链路均正常。",
 				"在设置中填入 API Key 并把 baseURL 改回真实服务地址，即可使用真实模型。",

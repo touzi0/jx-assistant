@@ -2,7 +2,7 @@ package main
 
 // 「数据助理编排体系」改造的验收测试：
 //   A 回报重构（完整最终答复 + 结尾消息 + 无工具统计 + 路径核对 + 过程折叠两态）
-//   B 数字助理工具清单去掉 dispatch_sub / list_experts，提示词规则同步
+//   B 长期助理工具清单去掉 dispatch_sub / list_experts，提示词规则同步
 //   C send_to_session 的 permission（同等或降权、不给已有会话提权）与默认插话语义
 //   D 环境快照「可用模型清单」+ 裸模型名走错渠道的提示兜底
 //   E 步数默认不限制（0）；历次默认 30/100/200/1000 随升级迁到不限制，用户自己设的值不动
@@ -145,7 +145,7 @@ func TestReportDigestTruncationPointsToSeq(t *testing.T) {
 	}
 }
 
-// ---------- B. 数字助理不再持有子对话派发工具 ----------
+// ---------- B. 长期助理不再持有子对话派发工具 ----------
 
 func toolNames(t *testing.T, a *App, mode string) map[string]bool {
 	t.Helper()
@@ -161,12 +161,12 @@ func TestAssistantLosesSubDispatchTools(t *testing.T) {
 	as := toolNames(t, a, "assistant")
 	for _, gone := range []string{"dispatch_sub", "list_experts"} {
 		if as[gone] {
-			t.Fatalf("数字助理不该再有 %s（收走子对话派发与专家名单）", gone)
+			t.Fatalf("长期助理不该再有 %s（收走子对话派发与专家名单）", gone)
 		}
 	}
 	for _, keep := range []string{"dispatch_task", "send_to_session", "list_sessions", "read_session_summary"} {
 		if !as[keep] {
-			t.Fatalf("数字助理应保留 %s", keep)
+			t.Fatalf("长期助理应保留 %s", keep)
 		}
 	}
 	// 工作任务自己派子对话的能力不受影响
@@ -180,11 +180,11 @@ func TestAssistantLosesSubDispatchTools(t *testing.T) {
 	sys := a.systemPrompt(&SessionMeta{Mode: "assistant"})
 	for _, gone := range []string{"list_experts", "继承上下文子对话", "dispatch_sub", "expert="} {
 		if strings.Contains(sys, gone) {
-			t.Fatalf("数字助理提示词里不该再有子对话指引 %q", gone)
+			t.Fatalf("长期助理提示词里不该再有子对话指引 %q", gone)
 		}
 	}
 	if !strings.Contains(sys, "建会话只用 dispatch_task") {
-		t.Fatalf("数字助理提示词应写明只用 dispatch_task 建会话：\n%s", sys)
+		t.Fatalf("长期助理提示词应写明只用 dispatch_task 建会话：\n%s", sys)
 	}
 	// 任务的「子对话派发」准则不受影响
 	if tkSys := a.systemPrompt(&SessionMeta{Mode: "task"}); !strings.Contains(tkSys, "## 子对话派发") {
@@ -192,7 +192,7 @@ func TestAssistantLosesSubDispatchTools(t *testing.T) {
 	}
 }
 
-// ---------- B2. 数字助理的只读四件套与 web_fetch ----------
+// ---------- B2. 长期助理的只读四件套与 web_fetch ----------
 
 func TestAssistantReadOnlyTools(t *testing.T) {
 	a, _ := newDispatchTestApp(t)
@@ -200,14 +200,14 @@ func TestAssistantReadOnlyTools(t *testing.T) {
 	// 五个只读工具注册进总控（小问题自己看文件答，不必派任务）
 	for _, keep := range []string{"read", "list_dir", "glob", "grep", "web_fetch"} {
 		if !as[keep] {
-			t.Fatalf("数字助理应有只读工具 %s", keep)
+			t.Fatalf("长期助理应有只读工具 %s", keep)
 		}
 	}
 	// 红线：写、执行、交互、协调类工具绝不进场（只读定位）
 	for _, gone := range []string{"write", "edit", "run_command", "run_python", "snapshot_file",
 		"deliver_file", "dispatch_sub", "browser_open", "mcp_call_tool", "request_manager"} {
 		if as[gone] {
-			t.Fatalf("数字助理不该有 %s（只读红线）", gone)
+			t.Fatalf("长期助理不该有 %s（只读红线）", gone)
 		}
 	}
 	// 提示词带使用纪律（2026-11-15 定稿的表述）：只判断只转手、小事十步内自己看、
@@ -215,7 +215,7 @@ func TestAssistantReadOnlyTools(t *testing.T) {
 	sys := a.systemPrompt(&SessionMeta{Mode: "assistant"})
 	for _, want := range []string{"只判断、只转手", "十步内能弄清", "不要想办法绕", "批量分析", "看完直接答"} {
 		if !strings.Contains(sys, want) {
-			t.Fatalf("数字助理提示词缺只读纪律要点 %q", want)
+			t.Fatalf("长期助理提示词缺只读纪律要点 %q", want)
 		}
 	}
 	// 任务会话的文件工具不受影响
@@ -243,7 +243,7 @@ func TestSendToSessionPermission(t *testing.T) {
 	mk("t-open", permWorkspace)
 	ctx := dispatchCtx(a, main)
 
-	// ① 高于本会话（数字助理）权限：拒绝并报错
+	// ① 高于本会话（长期助理）权限：拒绝并报错
 	if _, err := runSendToSession(ctx, mustArgs(t, map[string]any{
 		"session_id": "t-open", "task": "越权试试", "permission": "full",
 	})); err == nil || !strings.Contains(err.Error(), "增权") {
@@ -308,7 +308,7 @@ func TestSendToSessionSteersRunningSession(t *testing.T) {
 		t.Fatalf("话应进插话队列（Steer=1、Queue=0），got Steer=%d Queue=%d", len(p.Steer), len(p.Queue))
 	}
 	if pm := p.Steer[0]; pm.Kind != kindAiUser || pm.Origin != "task" ||
-		!strings.HasPrefix(pm.Content, "【数字助理转达】") {
+		!strings.HasPrefix(pm.Content, "【长期助理转达】") {
 		t.Fatalf("插话身份不对：kind=%q origin=%q content=%.20q", pm.Kind, pm.Origin, pm.Content)
 	}
 	// 执行中的目标没有被这条话抢占：执行权仍在原一轮手里

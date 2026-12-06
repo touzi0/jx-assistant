@@ -1,7 +1,7 @@
 package main
 
 // AI 任务两种执行目标的到点分发测试（直接调 dispatch，不经 HTTP 与调度拍）：
-//   - manager（长期助理）：现有路径不回归——描述进数字助理主对话，不新建会话；
+//   - manager（长期助理）：现有路径不回归——描述进长期助理主对话，不新建会话；
 //   - task（新工作任务）：走 createSession 单源建工作任务会话（mode=task、顶层、
 //     dispatched_by=待办调度器系统派生标记），描述投进新会话，主对话不被打扰，
 //     执行记录与任务上的 lastSessionId 指向新会话。
@@ -28,7 +28,7 @@ func newTodoDispatchApp(t *testing.T) (*App, *todoScheduler, *SessionMeta) {
 	s := &todoScheduler{app: a, busy: map[string]bool{}, tombs: map[string]bool{},
 		data: &TodoData{Version: todoDataVersion, Tasks: []*TaskItem{}, Records: []*RunRecord{}}}
 	// 长期助理主对话：真实环境由 assistantSession 找/建，这里手动放一个
-	mgr := &SessionMeta{ID: "mgr-main", Title: "数字助理主对话", Mode: "assistant",
+	mgr := &SessionMeta{ID: "mgr-main", Title: "长期助理主对话", Mode: "assistant",
 		Workspace: a.Cfg.Workspace, CreatedAt: now(), UpdatedAt: now()}
 	if err := a.Store.Create(mgr); err != nil {
 		t.Fatalf("建长期助理主对话失败: %v", err)

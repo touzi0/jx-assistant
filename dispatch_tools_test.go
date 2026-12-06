@@ -31,7 +31,7 @@ func newDispatchTestApp(t *testing.T) (*App, *SessionMeta) {
 	if !filepath.IsAbs(a.Cfg.DataDir) {
 		t.Fatalf("测试 App 的 DataDir 未隔离（%q），会污染真实登记库", a.Cfg.DataDir)
 	}
-	main := &SessionMeta{ID: "main", Title: "数字助理主对话", Mode: "assistant",
+	main := &SessionMeta{ID: "main", Title: "长期助理主对话", Mode: "assistant",
 		Workspace: a.Cfg.Workspace, CreatedAt: now(), UpdatedAt: now()}
 	if err := a.Store.Create(main); err != nil {
 		t.Fatalf("建主对话失败: %v", err)
@@ -290,7 +290,7 @@ func TestRunDispatchTaskAppliesNewParams(t *testing.T) {
 		if m.Kind == kindReport && m.Origin == "upload" {
 			standaloneNote = true
 		}
-		if strings.Contains(m.Text(), "【数字助理派发】") {
+		if strings.Contains(m.Text(), "【长期助理派发】") {
 			taskMsg = m.Text()
 		}
 	}
@@ -298,12 +298,12 @@ func TestRunDispatchTaskAppliesNewParams(t *testing.T) {
 		t.Fatal("不应再有独立的【文件上传】注记行（已并入用户附件块）")
 	}
 	if taskMsg == "" {
-		t.Fatal("新会话里应有【数字助理派发】正文")
+		t.Fatal("新会话里应有【长期助理派发】正文")
 	}
 	if !strings.HasPrefix(taskMsg, ATTACH_HEAD) || !strings.Contains(taskMsg, "【文件上传】") {
 		t.Fatalf("任务消息开头应是「用户附件：」块且含注记文本: %.80s", taskMsg)
 	}
-	if !strings.Contains(taskMsg, "【数字助理派发】") {
+	if !strings.Contains(taskMsg, "【长期助理派发】") {
 		t.Fatal("任务消息应含任务正文")
 	}
 }
@@ -504,7 +504,7 @@ func TestRunDispatchTaskCaps(t *testing.T) {
 
 // 不传任何新参数（thinking / 三个能力开关）时，派发行为与改动前完全一致：
 // 新任务的思考档位为空、能力走模式默认（workspace-write 的执行模式默认开
-// browser），任务书正文逐字节等于【数字助理派发】+ task，结果说明里不出现
+// browser），任务书正文逐字节等于【长期助理派发】+ task，结果说明里不出现
 // 思考档位/能力开关字样；send_to_session 不动目标会话的任何配置。
 func TestDispatchNewParamsAbsentKeepBehavior(t *testing.T) {
 	a, main := newDispatchTestApp(t)
@@ -535,12 +535,12 @@ func TestDispatchNewParamsAbsentKeepBehavior(t *testing.T) {
 	}
 	taskMsg := ""
 	for _, m := range msgs {
-		if strings.Contains(m.Text(), "【数字助理派发】") {
+		if strings.Contains(m.Text(), "【长期助理派发】") {
 			taskMsg = m.Text()
 		}
 	}
-	if taskMsg != "【数字助理派发】\n普通活" {
-		t.Fatalf("任务书正文应逐字节等于【数字助理派发】+task, got %q", taskMsg)
+	if taskMsg != "【长期助理派发】\n普通活" {
+		t.Fatalf("任务书正文应逐字节等于【长期助理派发】+task, got %q", taskMsg)
 	}
 
 	// send_to_session 不传新参数：目标会话的权限/思考档位/能力一律不动

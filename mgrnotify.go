@@ -173,7 +173,7 @@ func (a *App) deliverManagerNotice(sessionID, text string) {
 	}
 	mgr, err := a.assistantSession()
 	if err != nil {
-		log.Printf("[经理代理] 找不到/建不出数字助理主对话，通知未发出: %v", err)
+		log.Printf("[经理代理] 找不到/建不出长期助理主对话，通知未发出: %v", err)
 		return
 	}
 	d := a.deliverToSession(mgr, text, kindAiUser, mgrNotifyOrigin)
@@ -187,7 +187,7 @@ func (a *App) deliverManagerNotice(sessionID, text string) {
 func (a *App) deliverManagerReport(text string) {
 	mgr, err := a.assistantSession()
 	if err != nil {
-		log.Printf("[经理代理] 找不到/建不出数字助理主对话，决议回告未发出: %v", err)
+		log.Printf("[经理代理] 找不到/建不出长期助理主对话，决议回告未发出: %v", err)
 		return
 	}
 	a.deliverToSessionNoKick(mgr, text, kindAiUser, mgrNotifyOrigin)
@@ -281,14 +281,17 @@ func mgrOutcomeSourceLine(byManager, timedOut bool) string {
 	return "来源：用户在界面处理。"
 }
 
-// mgrAnswerDisplay 提问答案的回告展示：计划审批的两个哨兵值翻成人话，
-// 其余答案原文（截 200 字防刷屏）。
+// mgrAnswerDisplay 提问答案的回告展示：计划审批的三个哨兵值翻成人话，其余答案
+// 原文（截 200 字防刷屏）。取消与「用户直接发话」都是计划作废（不是批准），
+// 区别只在用户有没有点按钮。
 func mgrAnswerDisplay(ans string) string {
 	switch ans {
 	case "__approve__":
 		return "已批准（按计划执行）"
 	case "__ignore__":
-		return "已取消（计划仍留在对话里等处置）"
+		return "已取消（用户点了「取消计划」，计划作废）"
+	case ansUserSpoke:
+		return "已作废（用户没有审批，直接发来了新消息）"
 	}
 	return truncateRunes(ans, 200)
 }

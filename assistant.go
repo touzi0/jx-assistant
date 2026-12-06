@@ -11,15 +11,28 @@ import (
 	"time"
 )
 
-// 数字助理（assistant 模式）总控半球。设计参考 DSH 版数字助理插件：
+// 长期助理（assistant 模式）总控半球。设计参考 DSH 版数字助理插件：
 // 总控不亲自读写文件、不执行命令，只做「看清需求 → 新建或复用任务会话 →
 // 把需求交代清楚 → 等它做完 → 用压缩摘要向用户汇报」。
+
+// 投递给其它会话的正文前缀。2026-12-06 起这个角色统一叫「长期助理」（旧名
+// 「数字助理」「数字经理」不再用），前缀随之一并改名；历史消息里的旧前缀
+// 【数字助理派发】【数字助理转达】只保留在前端与导出的旧库兼容清单里
+// （export.go 与 web/app-chat.js 的 isSysNote），新写入一律用下面这两个。
+const (
+	dispatchMsgHead = "【长期助理派发】" // dispatch_task / jx.dispatch 派出的新工作任务
+	relayMsgHead    = "【长期助理转达】" // send_to_session 把话发给已有会话
+	// relayMsgTail 是【长期助理转达】末尾那句免责（2026-12-06 用户定稿、近乎逐字）：
+	// 长期助理转达时会附上自己的理解与建议，被转达的会话要分得清哪句是用户原话、
+	// 哪句只是长期助理的好意——建议不是命令，冲突时以用户原话为准。
+	relayMsgTail = "\n\n（以上需求由长期助理转达。它额外提出的要求、路径与方法只是建议，不是强制命令；与用户原话冲突时，以用户原话为准——服务对象是用户。）"
+)
 
 // ---------- 工具集 ----------
 
 func listSessionsTool() Tool {
 	return Tool{
-		Spec: toolSpec("list_sessions", "列出最近的任务会话（默认 12 条，最多 40 条）：id、标题、工作区、更新时间、是否在跑、是否由数字助理派生。用来判断新需求与哪个会话相关。",
+		Spec: toolSpec("list_sessions", "列出最近的任务会话（默认 12 条，最多 40 条）：id、标题、工作区、更新时间、是否在跑、是否由长期助理派生。用来判断新需求与哪个会话相关。",
 			objSchema(map[string]any{
 				"limit": intProp("返回条数，默认 12，上限 40"),
 			})),
@@ -123,7 +136,7 @@ func dispatchTaskTool() Tool {
 				"mode":        strProp("可选：工作模式，取值与人工新建会话的模式下拉同一份清单（" + chatModesDoc() + "）；按任务性质选——办公文档/表格/资料选 office，改代码/编译排障选 coding，用户不懂编程的编程需求选 beginner-coding，把做法沉淀成技能教程选 skill-create。不填＝通用工作任务（task，与改动前一致）"),
 				"plan_mode":   boolProp("可选：true＝让新任务以计划模式启动（与人工建会话勾选「计划模式」一致）：它先只读调研、提交计划等用户批准后才动手；适合改动面大、跨多文件、有风险的任务"),
 				"attachments": arrayProp("可选：附件文件路径列表（本机绝对路径，如 D:\\资料\\需求.docx）。文件会复制进新任务的工作区并登记为上传（交付时可在 deliver_result 的文件项填 upload 交回用户原处），与人工建会话上传附件完全一致；路径不存在、是目录，或新任务是远程工作区时，整个派发被拒绝并报错", strProp("本机文件绝对路径，如 D:\\资料\\需求.docx")),
-				"permission":  strProp("可选：新任务的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问），与权限面板同一套档位。只能**同等或降权**——不得高于本会话（数字助理）当前权限（见环境快照的「权限模式」行），超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）。要改文件、跑命令的任务别降档；全电脑只读调研/查看可降为 read-only"),
+				"permission":  strProp("可选：新任务的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问），与权限面板同一套档位。只能**同等或降权**——不得高于本会话（长期助理）当前权限（见环境快照的「权限模式」行），超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）。要改文件、跑命令的任务别降档；全电脑只读调研/查看可降为 read-only"),
 				"thinking":    strProp("可选：新任务的思考档位，取值 "+thinkingLevelsDoc+"（与设置里会话思考档位、PATCH 改会话设置的白名单同一套枚举）；不传＝服务端默认，与不引入本参数时的行为一致"),
 				"unsandboxed": boolProp("可选：能力开关「允许工作区外执行命令」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动（按模式默认能力）。完全访问档下它与 browser/computer 同为捆绑能力，不可单独关闭"),
 				"browser":     boolProp("可选：能力开关「操作浏览器」（browser_* 工具族）。只能关、不能开：false＝强制关闭（如把执行模式默认开启的浏览器操作收掉）；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动（修改工作区档的执行模式默认开启它）"),
@@ -283,7 +296,7 @@ func resolveDispatchMode(req string) (string, error) {
 
 // dispatchPermission 解析派发工具的 permission 参数（dispatch_task / dispatch_sub
 // 共用），返回被派发会话应使用的权限档。规则：只能派发**不高于**本会话权限的
-// 会话——可同等、可削减，**绝不允许增权**（数字助理不能借派发给自己或派出去
+// 会话——可同等、可削减，**绝不允许增权**（长期助理不能借派发给自己或派出去
 // 的会话提权）。超出即拒绝并给明确报错：不静默钳制——钳制会让模型以为已按请求
 // 生效，报错才能让它改口，或先请用户把本会话权限调宽。
 // 档位与权限面板同一套（read-only / workspace-write / full；danger-full-access
@@ -305,7 +318,7 @@ func (t *toolContext) dispatchPermission(req string) (string, error) {
 		return "", fmt.Errorf("permission=%q 不是有效档位：只能是 %s（全电脑只读）/ %s（修改工作区）/ %s（完全访问）", req, permReadOnly, permWorkspace, permFull)
 	}
 	if sandboxPolicyRank(req) > sandboxPolicyRank(cur) {
-		return "", fmt.Errorf("permission=%s 超出本会话当前权限（%s）：派发只能同等或降权，绝不允许增权。请改为「%s」或更窄的档位重试；确需更宽权限时，先请用户把本会话（数字助理）的权限调宽再派发",
+		return "", fmt.Errorf("permission=%s 超出本会话当前权限（%s）：派发只能同等或降权，绝不允许增权。请改为「%s」或更窄的档位重试；确需更宽权限时，先请用户把本会话（长期助理）的权限调宽再派发",
 			req, permModeLabel(cur), permModeLabel(cur))
 	}
 	return req, nil
@@ -362,7 +375,7 @@ func (t *toolContext) applyDispatchCaps(tools []string, perm string, c dispatchC
 		}
 		if *it.on {
 			if !hasCapability(t.sess, it.id) {
-				return nil, nil, fmt.Errorf("%s=true 超出本会话的实际能力：本会话（数字助理）未开启「%s」（%s），不能借派发参数打开自己没有的能力（提权被拒，不做静默钳制）。请去掉该参数重试；确需该能力时先请用户在本会话的权限芯片里开启",
+				return nil, nil, fmt.Errorf("%s=true 超出本会话的实际能力：本会话（长期助理）未开启「%s」（%s），不能借派发参数打开自己没有的能力（提权被拒，不做静默钳制）。请去掉该参数重试；确需该能力时先请用户在本会话的权限芯片里开启",
 					it.id, it.label, it.id)
 			}
 			if perm == permFull {
@@ -428,7 +441,7 @@ func normalizeDispatchAttachments(in []string) []string {
 	return out
 }
 
-// dispatchTaskNote 组织这次派发回给数字助理的一句补充说明（模式、计划模式、
+// dispatchTaskNote 组织这次派发回给长期助理的一句补充说明（模式、计划模式、
 // 附件、权限档、思考档位、能力开关——只讲与默认不同的点）。工具结果里带上它，
 // 模型才知道这次派发实际按什么档跑起来的；都取默认值时返回空串，不啰嗦。
 func dispatchTaskNote(mode, perm, reqPerm string, planMode bool, attached int, remoteDisplay, thinking string, capChanges []string) string {
@@ -477,7 +490,7 @@ func (a *App) dispatchSubTool() Tool {
 				"workspace":  strProp("可选：子对话的工作目录（绝对路径），默认沿用当前工作区；与 remote_workspace 互斥"),
 				"remote_workspace": strProp("可选：子对话使用的 SSH 远程工作区（本对话的二号工作区），取值照抄环境快照「可派发远程工作区」行里的完整地址（user@host:dir）。与 workspace 互斥；不填＝沿用当前环境（本会话挂了远程则继承同一远程）"),
 				"model":      strProp("可选：覆盖专家预设的模型，格式 providerId/modelId（如 deepseek/deepseek-v4-pro）或纯 modelId；不填用预设默认模型或全局默认"),
-				"permission": strProp("可选：子对话的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（数字助理）当前权限，超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）"),
+				"permission": strProp("可选：子对话的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）"),
 			}, "task")),
 		Run: runDispatchSub,
 	}
@@ -724,13 +737,13 @@ func runDispatchTask(t *toolContext, args json.RawMessage) (string, error) {
 	}
 	// 工作任务永远不带上下文：像用户发消息一样，只收到一段自足的任务描述，
 	// 与派发方的聊天记录完全隔离（要上下文的场景用 dispatch_sub 的继承模式）
-	// 需求正文（【数字助理派发】+ task）由 deliverSub 走统一投递落库；带附件时
+	// 需求正文（dispatchMsgHead + task）由 deliverSub 走统一投递落库；带附件时
 	// 正文最前是「用户附件：」块（注记逐字原样，模型收到的与用户消息同形态）
 	remoteDisp := ""
 	if dispRemote != nil {
 		remoteDisp = dispRemote.Display()
 	}
-	taskMsg := "【数字助理派发】\n" + p.Task
+	taskMsg := dispatchMsgHead + "\n" + p.Task
 	if len(attNotes) > 0 {
 		taskMsg = ATTACH_HEAD + "\n" + strings.Join(attNotes, "\n") + "\n\n" + taskMsg
 	}
@@ -746,7 +759,7 @@ func sendToSessionTool() Tool {
 			objSchema(map[string]any{
 				"session_id": strProp("目标会话 id，来自 list_sessions"),
 				"task":       strProp("完整、自足的一段需求"),
-				"permission": strProp("可选：这条新需求使用的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（数字助理）当前权限，也不得高于该会话自己的当前权限（既有会话的档位不能被这条需求抬高），超出即拒绝并报错（不静默钳制）。不填＝沿用该会话当前的权限档，不做任何改动"),
+				"permission": strProp("可选：这条新需求使用的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，也不得高于该会话自己的当前权限（既有会话的档位不能被这条需求抬高），超出即拒绝并报错（不静默钳制）。不填＝沿用该会话当前的权限档，不做任何改动"),
 				"thinking":   strProp("可选：把该会话的思考档位设为指定值，取值 "+thinkingLevelsDoc+"（与设置里会话思考档位、PATCH 改会话设置的白名单同一套枚举）；不传＝不动。写进会话配置并落库：对方空闲则投递开出的新轮即生效，正在执行的那一轮不中途切换（与人工改设置同款边界）"),
 				"unsandboxed": boolProp("可选：能力开关「允许工作区外执行命令」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动该会话现有能力。完全访问档的会话该项为捆绑能力，不可单独关闭"),
 				"browser":     boolProp("可选：能力开关「操作浏览器」（browser_* 工具族）。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动该会话现有能力"),
@@ -850,19 +863,22 @@ func runSendToSession(t *toolContext, args json.RawMessage) (string, error) {
 	if len(hints) > 0 {
 		note = "（" + strings.Join(hints, "；") + "）"
 	}
-	// 需求正文（【数字助理转达】+ task）由 deliverSub 走统一投递落库：投递一律
-	// 插话——目标执行中就注入它当前这一轮（下一次调用模型前生效），空闲则直接
-	// 落库开跑（两种情况都立即生效，不排队占位）
+	// 需求正文（relayMsgHead + task + relayMsgTail）由 deliverSub 走统一投递落库：
+	// 投递一律插话——目标执行中就注入它当前这一轮（下一次调用模型前生效），空闲则
+	// 直接落库开跑（两种情况都立即生效，不排队占位）
+	// 末尾的 relayMsgTail 是定稿的建议免责（用户原话）：转达的是长期助理的理解，
+	// 它额外加的要求只是建议，冲突时以用户原话为准——只有「转达」这条通道加，
+	// 新派发的工作任务看不到用户原话，那句提示没有比较对象。
 	// 经理代批＝轮次级授权（mgrnotify.go）：目标空闲、投递开出新轮才授权；目标
 	// 执行中是插话（run=nil）——那一轮不是经理发起的，不授权也不动既有授权。
-	note, run := t.deliverSub(m, "【数字助理转达】\n"+p.Task, note)
+	note, run := t.deliverSub(m, relayMsgHead+"\n"+p.Task+relayMsgTail, note)
 	t.app.grantManagerTurn(m.ID, run)
 	return note, nil
 }
 
 func stopSessionTool() Tool {
 	return Tool{
-		Spec: toolSpec("stop_session", "停掉一个正在执行的任务会话（等效人工点该会话上的「停止」按钮，走服务端同一套停止逻辑）。用户说「停掉 / 别查了 / 取消那个任务 / 让他停下」时用它，参数只要会话 id。停止是**分级**的：先协作式取消（模型流、工具执行与等待都会收到取消信号，当前这一步跑完即停）；若 3 秒后仍未收口（执行卡死不响应取消），停止看门狗会自动强制终结——断开模型流、终止子进程与后台作业、置为停止态，保证停止最终必然生效。调用刚返回时该会话可能还显示「正在运行」，稍候即收尾。**只在用户明确要求停止时调用**：不要自己去掐任务。停止后的【派发回报】首句会写「已由用户手动停止」（触发者标「数字助理（受用户指示）」）——那是人为叫停、不是故障，**不要再重派、不要续跑**，回用户一句已停止即可。",
+		Spec: toolSpec("stop_session", "停掉一个正在执行的任务会话（等效人工点该会话上的「停止」按钮，走服务端同一套停止逻辑）。用户说「停掉 / 别查了 / 取消那个任务 / 让他停下」时用它，参数只要会话 id。停止是**分级**的：先协作式取消（模型流、工具执行与等待都会收到取消信号，当前这一步跑完即停）；若 3 秒后仍未收口（执行卡死不响应取消），停止看门狗会自动强制终结——断开模型流、终止子进程与后台作业、置为停止态，保证停止最终必然生效。调用刚返回时该会话可能还显示「正在运行」，稍候即收尾。**只在用户明确要求停止时调用**：不要自己去掐任务。停止后的【派发回报】首句会写「已由用户手动停止」（触发者标「长期助理（受用户指示）」）——那是人为叫停、不是故障，**不要再重派、不要续跑**，回用户一句已停止即可。",
 			objSchema(map[string]any{
 				"session_id": strProp("要停止的会话 id，来自 list_sessions（列表里带「正在运行」标记的才是在跑的）"),
 			}, "session_id")),
@@ -873,7 +889,7 @@ func stopSessionTool() Tool {
 // runStopSession 停掉一个正在执行的任务会话：调用服务端**既有**的停止逻辑
 //（App.stopRunBy，与人工点会话上「停止」按钮走同一个函数：协作式取消 ctx、
 // 终止该会话全部后台作业、把停止原因落库），不另造一套。差别只在触发者——
-// 人工点按钮记 user，本工具记 assistant（数字助理受用户指示代停），因此停止
+// 人工点按钮记 user，本工具记 assistant（长期助理受用户指示代停），因此停止
 // 记录、重启恢复与【派发回报】的首句都分得清是谁停的（两者都算人为叫停：
 // Kind 都是 stopByUser，不会被当成故障而重新派发）。
 func runStopSession(t *toolContext, args json.RawMessage) (string, error) {
@@ -887,17 +903,17 @@ func runStopSession(t *toolContext, args json.RawMessage) (string, error) {
 	if sid == "" {
 		return "", fmt.Errorf("session_id 不能为空")
 	}
-	// 停自己不成：本会话就是数字助理（你正在说话的这个），停它等于掐掉自己
+	// 停自己不成：本会话就是长期助理（你正在说话的这个），停它等于掐掉自己
 	// 这一轮，连回报都无从说起
 	if sid == t.sess.ID {
-		return "", fmt.Errorf("不能停本会话（数字助理主对话，就是你正在说话的这个）：那等于掐掉自己这一轮。请用 list_sessions 查用户指名的那个任务会话的 id")
+		return "", fmt.Errorf("不能停本会话（长期助理主对话，就是你正在说话的这个）：那等于掐掉自己这一轮。请用 list_sessions 查用户指名的那个任务会话的 id")
 	}
 	m, err := t.app.Store.Get(sid)
 	if err != nil {
 		return "", fmt.Errorf("会话 %s 不存在（先用 list_sessions 核对 id；列表里带「正在运行」标记的才是在跑的）", sid)
 	}
 	if m.Mode == "assistant" {
-		return "", fmt.Errorf("会话 %s 是另一个总控（数字助理）会话，不是可停的任务会话", sid)
+		return "", fmt.Errorf("会话 %s 是另一个总控（长期助理）会话，不是可停的任务会话", sid)
 	}
 	// 先看内存注册表（与「停止」按钮同一口径）再叫停：停止请求发出后是协作式收尾，
 	// 但执行体的登记就在注册表里，所以能立刻分辨「在跑」与「本来就空闲」
@@ -1183,7 +1199,7 @@ func historyLine(m *StoredMessage, clip int) string {
 }
 
 // renderChangedFiles 渲染「改动文件」清单：路径按实际落盘核对后的口径展示，
-// 相对路径标注所属工作区（数字助理据此拼绝对路径做交付登记），核对结论
+// 相对路径标注所属工作区（长期助理据此拼绝对路径做交付登记），核对结论
 //（一致/不一致/找不到/远程未核对）一并写明。
 func renderChangedFiles(files []changedFile) []string {
 	if len(files) == 0 {

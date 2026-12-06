@@ -864,7 +864,7 @@ function slidePane(el, from, to, onEnd) {
   setTimeout(fin, 460); // 兜底：transitionend 不来（嵌入浏览器节流）也定版
 }
 
-/* ---------- 数字助理按钮的小人动画（方案三：双循环随机轮播） ----------
+/* ---------- 长期助理按钮的小人动画（方案三：双循环随机轮播） ----------
    data-state 仍由 setFace 驱动（idle/thinking/done），触发点与旧版完全一致；
    这里在状态切换上挂一套动作调度（节奏照搬《干活小人方案三预览.html》）：
    - thinking（干活中）：循环一「低头读纸」/ 循环二「拿纸核对」随机轮播，
@@ -979,7 +979,7 @@ const mainView = {  key: 'main',
   get stopBtn() { return $('btn-stop'); },
   liveId: 'live-bubble',
   emptyHTML:
-    '<div class="empty"><h2>开始新的对话</h2><p>在下方输入框发起任务；数字助理会自动派发子任务执行。<br>' +
+    '<div class="empty"><h2>开始新的对话</h2><p>在下方输入框发起任务；长期助理会自动派发子任务执行。<br>' +
     'API 地址填 <code>mock</code> 可离线体验完整链路。</p></div>',
   state, // 主对话的全局 state
 };
@@ -1041,7 +1041,7 @@ function loadSessions() {
 }
 
 // upsertSessionBrief 把刚创建的会话 meta（POST /fork、POST /api/sessions 的响应，
-// 与列表项同型）就地合入 state.sessions。创建→切换的链路（分支/新建数字助理会话）
+// 与列表项同型）就地合入 state.sessions。创建→切换的链路（分支/新建长期助理会话）
 // 不能靠 await loadSessions 保证列表里有新会话：防抖窗口（120ms）内再次调用会立即
 // 假 resolve，await 拿到的还是旧列表——openSession/openSubSession 找不到 brief、
 // 乐观切换被跳过，界面停在旧会话上直到整包 GET 返回（分支瞬间闪现源会话内容、
@@ -1057,7 +1057,7 @@ function upsertSessionBrief(s) {
 }
 
 /* ---------- 长期助理的版本（下拉选择，只在设置页一处） ----------
-   主对话现在有多个「版本」（见 assistant_versions.go）：每一版都是独立的数字助理，
+   主对话现在有多个「版本」（见 assistant_versions.go）：每一版都是独立的长期助理，
    老版本的历史 / 快照 / 交付原样留着，切回去接着聊。**入口只有一个**——版本不铺开成
    一串同样的条目，也不往侧栏塞控件：只在设置页「跟长期助理对话」那一节用一个下拉选
    当前用哪一版。当前是哪一版由服务端记在库里（/api/assistant/versions 的 current），
@@ -1080,7 +1080,7 @@ function assistantVersionName(v) { return v ? '第 ' + v.version + ' 版' : '第
 function renderAssistantVersionPicker() {
   const cur = assistantVer.versions.find((v) => v.current) || null;
   const labelEl = $('set-da-ver-label');
-  if (labelEl) labelEl.textContent = cur ? assistantVersionName(cur) : '数字助理';
+  if (labelEl) labelEl.textContent = cur ? assistantVersionName(cur) : '长期助理';
   const menuEl = $('da-set-ver-menu');
   if (!menuEl) return;
   const list = assistantVer.versions;
@@ -1280,7 +1280,7 @@ function restoreHomeDraftLS() {
 // 回合展开记忆：key = 会话id:回合首条seq。手动展开过的回合不再被自动折回——
 // 流式期间新来的思考/工具行、回合收尾重渲都保持展开（数字助理2 修过的同类 bug）
 const turnOpen = {};
-/* 数字助理派发/转达的子任务卡片：后台执行期间显示实时工具活动，完成后标已完成 */
+/* 长期助理派发/转达的子任务卡片：后台执行期间显示实时工具活动，完成后标已完成 */
 const subActs = {}; // 子会话id -> 最近几条工具活动
 const subDone = {}; // 子会话id -> 是否已完成（内存态；跨刷新由回报消息补判，见 reportedSubs）
 const dotDone = {};     // 会话id -> 完成未查看（绿点）

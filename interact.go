@@ -320,13 +320,14 @@ func (a *App) askAlertDue(id string) bool {
 	return pending && !q.decided && !q.TimerHeld
 }
 
-// resolvePersistedPlan 处理「库里那份待审批计划」的用户决定（批准/修改）。
+// resolvePersistedPlan 处理「库里那份待审批计划」的用户决定（批准/修改/取消）。
 // 走到这里的都是**没有内存等待者**的情形：最典型的是进程重启——计划提交时
 // 就落了库，重启后内存里的等待者没了，可计划仍在等用户审批。
 //
 // 恢复执行的办法：把决定落成一条用户侧通知投递给会话，并按需要拉起新一轮
 // （批准 → 退出计划模式并让模型按计划开始执行；修改 → 留在计划模式，模型
-// 带着反馈修订后重新提交）。会话若正在跑，投递自然走排队/插话，不会打断它。
+// 带着反馈修订后重新提交；取消 → 计划作废、只落回执不起轮）。会话若正在跑，
+// 投递自然走排队/插话，不会打断它。
 func (a *App) resolvePersistedPlan(id, answer string) error {
 	var hit *PendingPlan
 	for _, pp := range a.Store.PendingPlans() {
@@ -346,9 +347,12 @@ func (a *App) resolvePersistedPlan(id, answer string) error {
 	}
 	answer = strings.TrimSpace(answer)
 	if answer == "__ignore__" {
-		// 取消：会话本来就没在跑（遗留计划多半来自重启之后），计划继续留着等处置
-		a.broadcast(Event{Type: "session_updated", SessionID: sess.ID})
-		log.Printf("[对话] 会话 %s 的遗留待审批计划 %s 被用户取消（保留，继续等待审批）", sess.ID, id)
+		// 取消：这份遗留计划作废（不是批准）——记录清掉、卡收掉；回执只落库不
+		// 叫醒（会话本来多半没在跑，没什么可停的，也不该为一句「已取消」拉起一轮）
+		_ = a.Store.ClearPendingPlan(hit.SessionID)
+		a.deliverToolReportNoKick(sess, planVoidPair("计划", hit.ID, hit.Plan, false, planVoidByButton))
+		a.broadcast(Event{Type: "question_resolved", QuestionID: id, SessionID: sess.ID})
+		log.Printf("[对话] 会话 %s 的遗留待审批计划 %s 被用户取消（计划作废）", sess.ID, id)
 		return nil
 	}
 	// 批准/修改都让这份待审批记录作废（忽略那条路在上面提前返回了：计划要留着）
@@ -433,6 +437,147 @@ func (a *App) pendingPlanQuestions() []*UserQuestion {
 		})
 	}
 	return out
+}
+
+// ---------- 待审批计划的作废：用户发话 / 用户停止（2026-12-07 起） ----------
+//
+// 一条纪律：**用户亲口发话或点停止，挂着的待审批计划一律作废**（不是批准）。
+// 计划卡等的是「批准 / 修改 / 取消」三选一，可用户常常直接发话——模型已经
+// 输出完、计划卡还拦在前面，这时用户的话若还排在它后面，模型就收不到：普通
+// 计划把整轮卡在审批等待上，插话只能干等（以前必须先点「取消计划」才放行）；
+// 后台计划不卡人，但卡一直挂着、模型以为计划还在等审批。所以：用户发话＝这份
+// 审批请求到此为止，模型先处理用户的话；仍要按计划推进，模型据新消息修订后
+// 重新提交。停止同理——后台计划归属会话不归属轮，不随停止收掉会一直挂着。
+//
+// 三种形态是同一件事的三个落点，一起收：
+//   - 普通计划（exit_plan_mode 同步）：内存里有等待者，由 wakePlanWaiters 用
+//     ansUserSpoke 唤醒——工具结果里自带说明，本轮带着用户的话继续；
+//   - 重启遗留的：等待者随进程没了，只剩库里那份 pendingplan；
+//   - 后台计划（exit_plan_mode background）：asyncasks 条目标记已取消。
+// 后两种没有等待者、模型看不到工具结果，各组装一条回执对（当初那次调用的
+// 后续结果）交给调用方按时机投递（发消息：空闲直接落库 / 执行中插话或排队；
+// 停止：只落库不叫醒，见 runtime.go 的 voidPlansOnStop）。
+
+// 作废起因：决定工具结果 / 回执里的措辞。
+const (
+	planVoidByMessage = "message" // 用户没有审批，直接在会话里发了话（新消息 / 插话）
+	planVoidByStop    = "stop"    // 用户停止了对话
+	planVoidByButton  = "button"  // 用户点了「取消计划」
+)
+
+// ansUserSpoke 是计划审批的第三个哨兵答案（另两个：__approve__ / __ignore__）：
+// 用户没有审批，而是直接发了话。与「取消计划」按钮（__ignore__＝用户明确不要
+// 这份计划了，本轮停下）分开——这种情况用户的话紧跟在工具结果后面到达，
+// 本轮要带着它继续，不能停。
+const ansUserSpoke = "__user_spoke__"
+
+// planWaiterOf 返回会话里还在等审批的普通计划提问 id（没有就返回空串）。
+func (a *App) planWaiterOf(sessionID string) string {
+	a.permMu.Lock()
+	defer a.permMu.Unlock()
+	for id, q := range a.questions {
+		if q.SessionID == sessionID && q.Kind == askKindPlan && !q.decided {
+			return id
+		}
+	}
+	return ""
+}
+
+// wakePlanWaiters 唤醒会话里等审批的普通计划（exit_plan_mode 的同步等待者）：
+// 用户直接发了话，这份审批请求到此为止。先清库里的记录再唤醒——等待者收尾时
+// 记录已不在，走统一收卡（question_resolved）；工具侧按 ansUserSpoke 返回说明，
+// 本轮不停，下一步就带着用户的话继续。
+func (a *App) wakePlanWaiters(sess *SessionMeta) {
+	a.permMu.Lock()
+	waiters := []*UserQuestion{}
+	for _, q := range a.questions {
+		if q.SessionID != sess.ID || q.Kind != askKindPlan || q.decided {
+			continue
+		}
+		q.decided = true
+		waiters = append(waiters, q)
+	}
+	a.permMu.Unlock()
+	if len(waiters) == 0 {
+		return
+	}
+	live := map[string]bool{}
+	for _, q := range waiters {
+		live[q.ID] = true
+	}
+	if pp, ok := a.Store.PendingPlanOf(sess.ID); ok && live[pp.ID] {
+		_ = a.Store.ClearPendingPlan(sess.ID)
+	}
+	for _, q := range waiters {
+		q.ch <- ansUserSpoke
+	}
+	log.Printf("[对话] 会话 %s 的待审批计划 %s 因用户直接发话作废（本轮带着新话继续）", sess.ID, waiters[0].ID)
+}
+
+// voidRestingPlans 作废「没有等待者」的两类待审批计划：重启遗留的（库里那份
+// pendingplan）与后台计划（asyncasks）。库里的记录若属于还活着的普通计划等待者，
+// 那份不归这里管（发话路径由 wakePlanWaiters 清、停止路径由本轮 ctx 取消时
+// requestUserAnswer 的收尾清），免得同一份计划回执两遍。返回给模型的回执对。
+func (a *App) voidRestingPlans(sess *SessionMeta, cause string) []*PendingMsg {
+	pairs := []*PendingMsg{}
+	if pp, ok := a.Store.PendingPlanOf(sess.ID); ok && pp.ID != a.planWaiterOf(sess.ID) {
+		_ = a.Store.ClearPendingPlan(sess.ID)
+		// 会话已不在计划模式的记录本就是过期计划（pendingPlanQuestions 会清），
+		// 不必为它回执；在计划模式的那份才是用户眼里挂着的卡。
+		if sess.PlanMode {
+			pairs = append(pairs, planVoidPair("计划", pp.ID, pp.Plan, false, cause))
+			a.broadcast(Event{Type: "question_resolved", QuestionID: pp.ID, SessionID: sess.ID})
+		}
+	}
+	for _, it := range a.voidAsyncPlans(sess.ID, planVoidLabel(cause)) {
+		pairs = append(pairs, planVoidPair("后台计划", it.ID, it.Plan, true, cause))
+	}
+	if len(pairs) > 0 {
+		log.Printf("[对话] 会话 %s 的待审批计划随「%s」作废 %d 份", sess.ID, planVoidLabel(cause), len(pairs))
+	}
+	return pairs
+}
+
+// voidPendingPlans 作废会话里全部待审批计划，返回给模型的回执对（重启遗留 /
+// 后台计划两种形态；普通计划的等待者由工具结果自带说明，不出回执对）。
+// cause 决定措辞。停止那条路**不**唤醒普通计划的等待者：本轮 ctx 取消会让它
+// 自己收尾（requestUserAnswer 的收尾清记录、收卡，工具结果说明是停止），这里
+// 再唤醒一遍就成了「用户发话」的错误口径。
+func (a *App) voidPendingPlans(sess *SessionMeta, cause string) []*PendingMsg {
+	if cause != planVoidByStop {
+		a.wakePlanWaiters(sess)
+	}
+	return a.voidRestingPlans(sess, cause)
+}
+
+// planVoidLabel 作废起因的一句话（进度面板里后台条目的答案栏、日志共用）。
+func planVoidLabel(cause string) string {
+	switch cause {
+	case planVoidByStop:
+		return "用户停止了对话"
+	case planVoidByButton:
+		return "用户点了「取消计划」"
+	}
+	return "用户没有审批，直接发来了新消息"
+}
+
+// planVoidPair 组装「待审批计划已取消」的回执对：函数名/参数回显当初那次
+// exit_plan_mode（重启遗留的是同步提交 background=false、后台计划 true），模型
+// 据此认出是哪一份；前端回执对升格的计划卡按正文里的「已取消」亮结论。
+func planVoidPair(label, id, plan string, background bool, cause string) *PendingMsg {
+	args, _ := json.Marshal(map[string]any{"plan": plan, "background": background})
+	return toolReportPair("exit_plan_mode", string(args), planVoidText(label, id, plan, cause))
+}
+
+// planVoidText 是作废回执的正文。措辞纪律：写「已取消」，且**不出现**「已批准 /
+// 批准了 / 已通过」——前端计划卡按这几个词给结论亮徽章（planCardRow）。
+func planVoidText(label, id, plan, cause string) string {
+	tail := "请先处理用户的新消息；如仍需要按计划推进，据新消息修订后重新调用 exit_plan_mode 提交审批。"
+	if cause != planVoidByMessage {
+		tail = "不必再按它执行；用户下次发话时以新指示为准。"
+	}
+	return fmt.Sprintf("【%s·已取消】%s\n计划：%s\n原因：%s——这份待审批计划已取消（作废，不是批准，也不必再等审批）。%s",
+		label, id, planFirstLine(plan), planVoidLabel(cause), tail)
 }
 
 // ---------- 工具 ----------
@@ -658,7 +803,7 @@ func runEnterPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 
 func exitPlanModeTool() Tool {
 	return Tool{
-		Spec: toolSpec("exit_plan_mode", "把执行计划提交给用户审批。不传 background＝同步等待（默认）：计划模式下用它，批准后会话退出计划模式、你随即执行，拒绝则带着反馈留在计划模式修订。传 background=true＝后台计划：**不要求会话处于计划模式**，提交后立刻返回、你继续干别的，用户批准或提出意见后结果作为该工具的回执回给你（批准只表示「照这份计划做」，不会因为你不在计划模式就把会话切进计划模式；被拒绝同样不改变会话模式）。计划要具体：目标、步骤、涉及文件、验收标准。",
+		Spec: toolSpec("exit_plan_mode", "把执行计划提交给用户审批。不传 background＝同步等待（默认）：计划模式下用它，批准后会话退出计划模式、你随即执行，拒绝则带着反馈留在计划模式修订。传 background=true＝后台计划：**不要求会话处于计划模式**，提交后立刻返回、你继续干别的，用户批准或提出意见后结果作为该工具的回执回给你（批准只表示「照这份计划做」，不会因为你不在计划模式就把会话切进计划模式；被拒绝同样不改变会话模式）。等待期间用户直接发话或停止对话＝这份计划作废（不是批准），工具结果/回执里会说明：先处理用户的新话，仍要按计划推进就修订后重新提交。计划要具体：目标、步骤、涉及文件、验收标准。",
 			objSchema(map[string]any{
 				"plan":       strProp("完整计划（Markdown），交给用户审批的正是这段文字"),
 				"background": boolProp("true=后台计划（不必在计划模式、立刻返回、结果稍后作为该工具的回执回给你）；默认 false=同步等审批"),
@@ -709,16 +854,11 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 		// 计划审批不设时限：走到这里只可能是本轮被停止/中断（ctx 取消）。待审批
 		// 计划已随停止一并作废（requestUserAnswer 的收尾清库并广播收卡）——不再
 		// 挂在界面上等用户处置；如仍要推进，重新提交一份计划等审批。
-		return "（本轮被用户停止，计划审批已随停止一并取消（作废，不是批准）。如仍需要按计划推进，请重新提交计划等待用户审批。）", nil
+		return "（本轮被用户停止，计划审批已取消——随停止一并作废（不是批准）。如仍需要按计划推进，请重新提交计划等待用户审批。）", nil
 	}
 	ans = strings.TrimSpace(ans)
-	if ans == "__approve__" {
-		if ans == "__ignore__" {
-			// 「取消计划」= 取消这一轮：把本轮停下来（等同点「停止」），计划本身不撤销
-			// ——它仍留在对话里（也留在库里继续等处置），用户之后随时能再批准或修改。
-			t.app.stopRun(t.sess.ID)
-			return "（用户取消了这份计划：本轮到此结束。计划没有撤销，仍留在对话里，之后可以再批准或修改。）", nil
-		}
+	switch ans {
+	case "__approve__":
 		// 用户批了：撤掉库里那份待审批记录（内存等待者的收尾由 requestUserAnswer 做）
 		_ = t.app.Store.ClearPendingPlan(t.sess.ID)
 		t.sess.PlanMode = false
@@ -733,8 +873,24 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 		// 收尾只负责保留场景，不负责这里的收卡）
 		t.app.broadcast(Event{Type: "question_resolved", QuestionID: uq.ID, SessionID: t.sess.ID})
 		return "用户批准了计划，会话已退出计划模式。现在按计划开始执行；执行中写文件与执行命令仍受当前权限模式约束。", nil
+	case "__ignore__":
+		// 「取消计划」按钮：用户明确不要这份计划了——记录清掉、卡收掉，本轮停下
+		// （等同点「停止」，停止原因记「用户取消计划」）。计划作废（不是批准）；
+		// 正文仍留在对话记录里可查，想推进就让模型重新提交一份。
+		// （这个分支曾嵌在 __approve__ 里成了死代码：点「取消计划」实际走的是
+		// 最下面「未批准＋反馈」那条路——卡是收了，但本轮不停，模型收到的是
+		// 「用户未批准计划…反馈：__ignore__」接着往下跑。）
+		_ = t.app.Store.ClearPendingPlan(t.sess.ID)
+		t.app.broadcast(Event{Type: "question_resolved", QuestionID: uq.ID, SessionID: t.sess.ID})
+		t.app.stopRunBy(t.sess.ID, stopActorUser, "用户取消计划")
+		return "（用户取消了这份计划：计划审批已取消（作废，不是批准），本轮到此结束。计划正文仍留在对话记录里可查；如仍需要按计划推进，等用户发话后重新提交审批。）", nil
+	case ansUserSpoke:
+		// 用户没审批、直接发了话（voidPendingPlans 唤醒的）：计划作废——库里的记录
+		// 与卡已在那边收掉。本轮**不停**：会话仍在计划模式，用户的新话紧跟在本
+		// 结果之后到达，先处理它；仍要按计划推进就据新话修订后重新提交。
+		return "（用户没有审批这份计划，而是直接发来了新消息：这份计划审批已取消（作废，不是批准）。会话仍在计划模式——先处理用户的新消息；如仍需要按计划推进，据新消息修订计划后重新调用 exit_plan_mode 提交审批。）", nil
 	}
-	// 用户没批：这份待审批记录作废（模型带着反馈修订后会重新提交一份新的）
+	// 用户没批（带反馈）：这份待审批记录作废（模型带着反馈修订后会重新提交一份新的）
 	_ = t.app.Store.ClearPendingPlan(t.sess.ID)
 	t.app.broadcast(Event{Type: "question_resolved", QuestionID: uq.ID, SessionID: t.sess.ID})
 	return "用户未批准计划，会话仍处于计划模式。用户反馈：" + ans, nil

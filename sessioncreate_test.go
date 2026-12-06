@@ -45,7 +45,7 @@ func TestCreateSessionDefaults(t *testing.T) {
 		t.Fatalf("创建技能应默认完全访问并捆绑能力: %+v", m2)
 	}
 	// 长期助理主对话默认完全访问 + 捆绑能力（新装机首启建的会话）
-	m2b, err := a.createSession(createSessionParams{Mode: "assistant", Title: "数字助理主对话"})
+	m2b, err := a.createSession(createSessionParams{Mode: "assistant", Title: "长期助理主对话"})
 	if err != nil {
 		t.Fatal(err)
 	}

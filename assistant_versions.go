@@ -3,7 +3,7 @@ package main
 // 长期助理主对话的「版本」模型（设置 · 对话历史与压缩）。
 //
 // 历史：以前想让助理「重新开始」只能「清空」——真删历史，旧对话、文件快照、
-// 交付记录一并没了。现在改成「换版本」：新建一版就是从零开始的全新数字助理，
+// 交付记录一并没了。现在改成「换版本」：新建一版就是从零开始的全新长期助理，
 // 老版本原样留着（历史、快照、交付、上传登记都在它自己名下），设置页里能一键
 // 切回去接着那条线聊。
 //
@@ -37,7 +37,7 @@ import (
 const (
 	assistantCurrentKey = "assistant.current" // globaldata 键：当前版本的会话 id
 	assistantVersionKey = "assistant.version" // sessdata 键：这一版的版本号（第一版=1）
-	assistantMainTitle  = "数字助理主对话"         // 主对话的会话标题（界面显示名另由前端映射成「跟长期助理对话」）
+	assistantMainTitle  = "长期助理主对话"         // 主对话的会话标题（界面显示名另由前端映射成「跟长期助理对话」）
 )
 
 // AssistantVersion 是设置页版本清单的一行：第几版、多少条消息、最后更新时间。
@@ -179,7 +179,7 @@ func (a *App) setCurrentAssistant(id string) error {
 	return a.Store.SetGlobalData(assistantCurrentKey, strings.TrimSpace(id))
 }
 
-// createAssistantVersion 新建一版数字助理（设置页「新建一版」）：历史从零开始，
+// createAssistantVersion 新建一版长期助理（设置页「新建一版」）：历史从零开始，
 // 但配置沿用当前版本（工作目录、权限、模型、思考档位、能力开关、远程挂载）——
 // 换版本只为「重新开始聊」，不该让用户把设置再设一遍。
 func (a *App) createAssistantVersion() (*AssistantVersion, error) {
@@ -266,7 +266,7 @@ func (a *App) handleAssistantVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"current": a.currentAssistantID(), "versions": versions})
 }
 
-// handleAssistantVersionNew 新建一版（从零开始的数字助理，老版本原样保留）。
+// handleAssistantVersionNew 新建一版（从零开始的长期助理，老版本原样保留）。
 func (a *App) handleAssistantVersionNew(w http.ResponseWriter, r *http.Request) {
 	v, err := a.createAssistantVersion()
 	if err != nil {

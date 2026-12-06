@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	popoutMax    = 8    // 同时最多开几扇（每扇一个渲染进程；防手势误触无限开）
+	popoutMax      = 8    // 同时最多开几扇（每扇一个渲染进程；防手势误触无限开）
 	popoutWidth    = 1100 // 新窗口默认尺寸（主窗口 1280×880，略小一点，并排看得下）
 	popoutHeight   = 760
 	wmCloseMsg     = 0x0010
@@ -54,8 +54,8 @@ const (
 )
 
 var (
-	popoutMu    sync.Mutex
-	popoutBySid = map[string]*popoutWnd{} // 会话 id → 窗口：同一会话只开一扇，再开＝唤到前台
+	popoutMu                   sync.Mutex
+	popoutBySid                = map[string]*popoutWnd{} // 会话 id → 窗口：同一会话只开一扇，再开＝唤到前台
 	procPopoutGetSystemMetrics = windows.NewLazySystemDLL("user32.dll").NewProc("GetSystemMetrics")
 )
 
@@ -176,7 +176,78 @@ func runPopoutThread(a *App, sid, sessTitle string, x, y int, dpr float64) {
 		w.Run()
 		detachNavGuard(wv, guard)
 		releaseWebViewController(w)
+		revived, left := popoutAfterClose()
+		log.Printf("[独立窗口] 已关闭会话 %s（窗口 %#x）：输入队列复位=%v，线程离开共用输入状态=%v", sid, hwnd, revived, left)
 	})
+}
+
+// popoutAfterClose 独立窗口的窗口与控制器都没了、本线程即将回到空闲（不再取消息）
+// 时的收尾。2026-12-06/07「关掉独立窗口后主窗口与托盘全点不动」的根因与修法都在
+// 这里，隔离实例上稳定复现并逐条验证过：
+//
+//  1. 输入队列复位（pqReviveIfIdle，见 desktop_windows.go）。独立窗口作为活动窗口被
+//     销毁后，主界面这条输入队列的活动窗口会指向别的程序的前台窗口或为空且不再
+//     自愈——此后用户点击主窗口、托盘置前、Alt+Tab 一概不生效，页面却照常刷新。
+//     本线程此刻还在队列里，由它（或随后主界面线程收到 wmAppPopoutClosed 时）把
+//     主窗口设回活动窗口即可恢复。
+//  2. 把本线程从与 WebView2 浏览器界面线程共用的输入状态里摘出来。嵌入 WebView2 时
+//     它把宿主线程和浏览器界面线程绑在一起（键状态/活动窗口/焦点共用），窗口关掉后
+//     这层绑定并不随之解除；而本线程马上回到 Go 运行时的空闲线程池、再也不取消息。
+//     实测：一条这样挂着共用输入状态却不干活的线程留在队列里之后，再开独立窗口，
+//     主窗口就点不动（全新实例第一扇独立窗口一切正常，关过一扇再开就必现）。
+//     摘出去之后它带着自己的一份空输入状态回池子，无害。
+//
+// 返回：是否做了队列复位、是否成功摘出。
+func popoutAfterClose() (revived, left bool) {
+	mh := mainWndHwnd.Load()
+	if mh == 0 {
+		return false, false // 主窗口在热重启的重建间隙：新窗口建好后是全新的激活
+	}
+	revived = pqReviveIfIdle(mh)
+	self, _, _ := procGetCurrentThreadID.Call()
+	for _, t := range []uintptr{webviewBrowserThread(mh), procWindowThread(mh)} {
+		if t != 0 && t != self {
+			if r, _, _ := procAttachThreadInput.Call(self, t, 0); r != 0 {
+				left = true
+			}
+		}
+	}
+	// 队列交给主界面线程后再确认一次（收尾次序由系统决定，两次都限定「没有自己的
+	// 活动窗口」才动手，重复无害）
+	procPostMessageW.Call(mh, wmAppPopoutClosed, 0, 0)
+	return revived, left
+}
+
+// procWindowThread 窗口所属线程 id（窗口已不在则为 0）。
+func procWindowThread(hwnd uintptr) uintptr {
+	t, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
+	return t
+}
+
+var (
+	procPopoutEnumChildWindows = windows.NewLazySystemDLL("user32.dll").NewProc("EnumChildWindows")
+	procPopoutGetClassNameW    = windows.NewLazySystemDLL("user32.dll").NewProc("GetClassNameW")
+	popoutChildMu              sync.Mutex
+	popoutChildTid             uintptr
+	popoutChildCb              = windows.NewCallback(func(h, _ uintptr) uintptr {
+		var name [32]uint16
+		n, _, _ := procPopoutGetClassNameW.Call(h, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
+		if n > 0 && windows.UTF16ToString(name[:n]) == "Chrome_WidgetWin_1" {
+			popoutChildTid, _, _ = procGetWindowThreadProcessId.Call(h, 0)
+			return 0 // 找到即停
+		}
+		return 1
+	})
+)
+
+// webviewBrowserThread 宿主窗口里 WebView2 的浏览器界面线程（“Chrome_WidgetWin_1”
+// 子窗口所属线程）。独立窗口与主窗口共用同一个浏览器进程，拿到的是同一条。
+func webviewBrowserThread(host uintptr) uintptr {
+	popoutChildMu.Lock()
+	defer popoutChildMu.Unlock()
+	popoutChildTid = 0
+	_, _, _ = procPopoutEnumChildWindows.Call(host, popoutChildCb, 0)
+	return popoutChildTid
 }
 
 // popoutPlace 拖出松手处即新窗口左上角（夹进虚拟桌面，至少整扇窗落在屏内）。

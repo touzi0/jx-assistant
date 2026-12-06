@@ -362,6 +362,41 @@ func (a *App) cancelAsyncAsk(sessionID, id string) error {
 	return nil
 }
 
+// voidAsyncPlans 作废会话里全部挂起的后台**计划**（用户直接发话 / 停止对话的
+// 连带动作，见 interact.go 的 voidPendingPlans）：与模型撤销同一收口
+// （cancelled），只多记一句原因（进度面板的答案栏里看得出是用户发话/停止带掉
+// 的，不是模型自己撤的）。只收后台计划——后台询问/审批不在「用户发话＝作废」
+// 的纪律之内（它们各有自己的时限与回答路径）。返回被作废的条目。
+func (a *App) voidAsyncPlans(sessionID, why string) []asyncAsk {
+	asyncMu.Lock()
+	list := a.asyncLoad(sessionID)
+	out := []asyncAsk{}
+	for i := range list {
+		if list[i].Kind != asyncKindPlan || list[i].Status != asyncPending {
+			continue
+		}
+		list[i].Status = asyncCancelled
+		list[i].Answer = "已作废：" + why
+		list[i].AnsweredAt = now()
+		out = append(out, list[i])
+		if t := asyncTimers[list[i].ID]; t != nil {
+			t.Stop()
+			delete(asyncTimers, list[i].ID)
+		}
+	}
+	if len(out) > 0 {
+		a.asyncSave(sessionID, list)
+	}
+	asyncMu.Unlock()
+	for _, it := range out {
+		a.broadcast(Event{Type: "question_resolved", QuestionID: it.ID, SessionID: sessionID})
+	}
+	if len(out) > 0 {
+		a.broadcast(Event{Type: "async_ask_changed", SessionID: sessionID})
+	}
+	return out
+}
+
 // expireAsyncAsk 到期处理：只产生一条"未答复"回执（不替模型做业务决定），
 // 且**不叫醒会话**（模型自己设的定时，它要的是下次跑起来时看到进度）。
 func (a *App) expireAsyncAsk(id string) {

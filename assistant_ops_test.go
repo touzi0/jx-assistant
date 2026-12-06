@@ -1,10 +1,10 @@
 package main
 
 // 设置 · 对话历史与压缩 两个主对话动作的测试：
-//  1. 清空数字助理主对话（POST /api/assistant/clear）：消息与随消息产生的
+//  1. 清空长期助理主对话（POST /api/assistant/clear）：消息与随消息产生的
 //     工件（快照/交付/上传）真删、会话本体与设置保留、子会话与别的会话不受
 //     影响、待生效排队与报错条一并清掉、执行中拒绝、没有主对话时 404。
-//  2. 压缩数字助理主对话（POST /api/assistant/compact）：固定走模型摘要
+//  2. 压缩长期助理主对话（POST /api/assistant/compact）：固定走模型摘要
 //     （即使全局策略是 rule 或 off 也不做规则折叠）、摘要行落库（origin=manual、
 //     带覆盖边界）、无可压缩历史时给友好报错。
 
@@ -18,7 +18,7 @@ import (
 
 // assistantOpsFixture 是测试用的一套会话格局：
 //
-//	main：数字助理主对话（mode=assistant，无父会话）——两个动作的作用对象
+//	main：长期助理主对话（mode=assistant，无父会话）——两个动作的作用对象
 //	sub ：挂在主对话下的子对话（清空不该动它）
 //	task：普通工作任务会话（清空不该动它）
 //
@@ -47,7 +47,7 @@ func newAssistantOpsFixture(t *testing.T) *assistantOpsFixture {
 		}
 		return m
 	}
-	main := newSess("main", "数字助理主对话", "assistant", "")
+	main := newSess("main", "长期助理主对话", "assistant", "")
 	sub := newSess("sub", "子对话", "coding", main.ID)
 	task := newSess("task", "工作任务", "task", "")
 
@@ -151,7 +151,7 @@ func TestAssistantClearWipesMainConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("清空不该删掉会话本身: %v", err)
 	}
-	if m.Mode != "assistant" || m.Title != "数字助理主对话" || m.Workspace != main.Workspace {
+	if m.Mode != "assistant" || m.Title != "长期助理主对话" || m.Workspace != main.Workspace {
 		t.Fatalf("清空不该改会话设置: %+v", m)
 	}
 	if m.Status != "idle" || m.Unread || m.UsageCalls != 0 || m.UsagePrompt != 0 {
@@ -215,7 +215,7 @@ func TestAssistantOpsRefusedWhileRunning(t *testing.T) {
 	}
 }
 
-// 没有数字助理主对话时：两个动作都给 404，且不代为建出一个空对话。
+// 没有长期助理主对话时：两个动作都给 404，且不代为建出一个空对话。
 func TestAssistantOpsWithoutMainSession(t *testing.T) {
 	a := newCompactTestApp(t)
 	a.Cfg.Providers = []ProviderCfg{{ID: "mock", BaseURL: "mock"}}
@@ -415,12 +415,12 @@ func TestAssistantCompactWithinBudgetIsNoop(t *testing.T) {
 	}
 }
 
-// 摘要指令按会话模式二选一：数字助理主对话用专属指令（记住用户偏好与长期
+// 摘要指令按会话模式二选一：长期助理主对话用专属指令（记住用户偏好与长期
 // 约定），其他会话沿用通用指令。
 func TestSummarizeInstructionForMode(t *testing.T) {
 	ast := summarizeSectionsFor(&SessionMeta{Mode: "assistant"})
 	if !strings.Contains(ast, "用户偏好与习惯") || !strings.Contains(ast, "长期有效的约定") {
-		t.Fatalf("数字助理主对话应用专属指令, got %q", ast)
+		t.Fatalf("长期助理主对话应用专属指令, got %q", ast)
 	}
 	for _, mode := range []string{"task", "coding", "office", "aux", ""} {
 		if got := summarizeSectionsFor(&SessionMeta{Mode: mode}); got != summarizeSections {

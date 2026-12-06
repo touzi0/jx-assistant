@@ -937,7 +937,7 @@ func (a *App) gitUnstage(ctx context.Context, session, repo string, paths []stri
 
 // gitUntrack 把一批已跟踪文件移出跟踪（git rm --cached -q：只删 index 里的
 // 记录，工作区文件原样保留），之后它们出现在「未跟踪」组。不写 .gitignore——
-// 要不要忽略由用户自己决定（可在对话里让数字助理加）。
+// 要不要忽略由用户自己决定（可在对话里让长期助理加）。
 func (a *App) gitUntrack(ctx context.Context, session, repo string, paths []string) (int, error) {
 	spec := gitSafePathspecs(paths)
 	if len(spec) == 0 {
@@ -1051,7 +1051,7 @@ func (a *App) gitAheadBehind(ctx context.Context, root, upstream string) (ahead,
 // "pull"=只拉取（提交栏「↓ 拉取」按钮）、"push"=只推送（「↑ 推送」按钮）。
 // 流程：fetch → 落后则合并（先快进；分叉时自动合并，一旦冲突立即 --abort 恢复
 // 现场）→ 本地领先且远程没有新提交时推送当前分支。面板只做"机器能自动完成"的
-// 部分；凡是需要人（或数字助理）决策/外部条件的情形——无上游、历史分叉有
+// 部分；凡是需要人（或长期助理）决策/外部条件的情形——无上游、历史分叉有
 // 冲突、未提交改动挡住合并、推送被拒、凭据缺失——一律不动手，返回
 // needHelp=true，由前端引导用户去对话里派工作任务处理。
 func (a *App) gitSync(ctx context.Context, session, repo, op string) (summary string, needHelp bool, err error) {

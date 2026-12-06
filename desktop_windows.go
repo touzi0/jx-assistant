@@ -485,11 +485,22 @@ func desktopWebViewEnv(dataRoot string) (dataPath string, restore func()) {
 	}
 	if !strings.Contains(prevArgs, noOcclusion) {
 		const dfPrefix = "--disable-features="
-		if i := strings.Index(prevArgs, dfPrefix); i >= 0 {
-			merged = prevArgs[:i+len(dfPrefix)] + noOcclusion + "," + prevArgs[i+len(dfPrefix):]
+		// 从 merged（已并入麦克风开关）而不是 prevArgs 重建，否则上面刚并进去的
+		// autoGrantMic 会被顶掉（外部环境变量自带 --disable-features 时）。
+		if i := strings.Index(merged, dfPrefix); i >= 0 {
+			merged = merged[:i+len(dfPrefix)] + noOcclusion + "," + merged[i+len(dfPrefix):]
 		} else {
 			merged = strings.TrimSpace(merged + " " + dfPrefix + noOcclusion)
 		}
+	}
+	// 自动播放：Chromium 默认要求页面先有一次用户手势才放开声音，吉祥物「团子」(tuanzi-guide 组件)
+	// 的开场白在用户点击前就逐字说话，没这一条它开场只能哑着（组件侧已做了"没放开就丢弃"，
+	// 不会爆音，但开头一段没声）。放在 --disable-features 分支之后再并入（那个分支会重建
+	// merged，放前面会被顶掉）。只给主窗口/独立窗口的前端放开；右栏浏览器面板是另一个环境，
+	// 里面的任意网站不受影响。
+	const autoplayOK = "--autoplay-policy=no-user-gesture-required"
+	if !strings.Contains(merged, autoplayOK) {
+		merged = strings.TrimSpace(merged + " " + autoplayOK)
 	}
 	profileDir := filepath.Join(dataRoot, "webview")
 	if webviewSoftwareRender.Load() {
@@ -607,6 +618,7 @@ func releaseWebViewController(w webview2.WebView) {
 //   - 拖动/缩放让路（WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE，见 mainWndInSizeMove）
 //     与激活/Z 序变化时的面板 Z 序重申（Chromium 聚焦会把主 WebView2 提到顶、
 //     压住右栏面板——右栏白屏的根因之一）。
+//
 // 渲染层的防遮挡停帧由 newDesktopFrontend 的 CalculateNativeWinOcclusion
 // 禁用开关承担；真黑屏由 WebView2 ProcessFailed 自愈与设置页手动兼容模式兜底。
 const (
@@ -614,10 +626,11 @@ const (
 	sizeMinimized      = 1
 	wmActivate         = 0x0006
 	wmWindowPosChanged = 0x0047
-	wmSysCommand       = 0x0112 // 系统命令（wParam 低 16 位 = 命令：关闭/最大化/还原等）
-	scClose            = 0xf060 // SC_CLOSE：用户关闭窗口（✕ / Alt+F4 / 任务栏右键）
-	wmEnterSizeMove    = 0x0231 // 用户开始拖动/缩放窗口（标题栏拖动、最大化还原拖动都算）
-	wmExitSizeMove     = 0x0232 // 系统的模态移动/缩放循环结束
+	wmSysCommand       = 0x0112        // 系统命令（wParam 低 16 位 = 命令：关闭/最大化/还原等）
+	scClose            = 0xf060        // SC_CLOSE：用户关闭窗口（✕ / Alt+F4 / 任务栏右键）
+	wmEnterSizeMove    = 0x0231        // 用户开始拖动/缩放窗口（标题栏拖动、最大化还原拖动都算）
+	wmExitSizeMove     = 0x0232        // 系统的模态移动/缩放循环结束
+	wmAppPopoutClosed  = 0x8000 + 0x51 // 独立窗口线程收尾后投给主窗口：输入队列复位（见 pqReviveIfIdle）
 	swpNoSizeFlag      = 0x0001
 	swpNoMoveFlag      = 0x0002
 	waInactive         = 0
@@ -642,6 +655,8 @@ var (
 	procSetWindowLongPtrW = desktopUser32.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW   = desktopUser32.NewProc("CallWindowProcW")
 	procDefWindowProcW    = desktopUser32.NewProc("DefWindowProcW")
+	procGetGUIThreadInfo  = desktopUser32.NewProc("GetGUIThreadInfo")
+	procSetActiveWindow   = desktopUser32.NewProc("SetActiveWindow")
 	mainWndOrigProc       uintptr
 	mainWndSubclassCb     = windows.NewCallback(mainWndSubclassProc)
 	// mainWndInSizeMove = 1：UI 线程正处在系统的模态移动/缩放循环内（用户按住
@@ -715,6 +730,13 @@ func mainWndSubclassProc(hwnd, msg, wp uintptr, lp unsafe.Pointer) uintptr {
 		atomic.StoreInt32(&mainWndInSizeMove, 0)
 		panelDragHold(false)
 		panelReassertZ()
+	case wmAppPopoutClosed:
+		// 独立窗口线程收尾后投来（runPopoutThread → popoutAfterClose）：主界面的
+		// 输入队列若因那扇窗口的离开而失灵，在这里救回来（见 pqReviveIfIdle）
+		if pqReviveIfIdle(hwnd) {
+			log.Printf("[独立窗口] 关闭后：主界面输入队列已复位")
+		}
+		return 0
 	case wmWindowPosChanged:
 		if p := (*windowPosMirror)(lp); p != nil &&
 			p.flags&swpNoSizeFlag != 0 && p.flags&swpNoMoveFlag != 0 &&
@@ -743,6 +765,45 @@ func panelReassertZ() {
 	if f, ok := panelReassertHook.Load().(func()); ok && f != nil {
 		f()
 	}
+}
+
+// guithreadInfo 镜像 GUITHREADINFO（x64：4+4+7×8+16=80 字节）。
+type guithreadInfo struct {
+	cbSize, flags                                                              uint32
+	hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret uintptr
+	rcCaret                                                                    panelRect
+}
+
+// pqReviveIfIdle 主界面「输入队列」的复位：队列里此刻没有活动窗口时，把主窗口
+// 设回活动窗口。只动本队列的活动窗口，不改前台（别的程序在前台就还在前台）。
+// 必须由属于这条输入队列的线程调用——主界面线程，或还活着的独立窗口线程。
+//
+// 背景（2026-12-06/07「关掉独立对话窗口后主窗口与托盘全卡死」的根因，隔离实例
+// 上稳定复现）：独立窗口关掉时它正好是活动窗口、系统接下来激活的是别的程序时，
+// 主窗口所在输入队列会停在「没有活动窗口」的失灵态——页面照常刷新、后端照常
+// 运行、窗口过程照常处理投递来的消息，但此后外部激活请求（用户点击主窗口、
+// 任务栏/托盘置前、Alt+Tab）一概不生效，且不会自愈；同队列里弹出的托盘菜单也
+// 收不到鼠标输入（它的模态循环因此不返回，见 tray_windows.go 的收摊看门狗）。
+// 队列健康时切到别的程序同样显示「没有活动窗口」却一切正常，区别只在失灵态。
+// 实测的解法：由队列里的线程自己调一次激活类 API（SetActiveWindow 即可，不改
+// 前台），队列立即恢复，此后真实点击 0.1 秒内激活主窗口。系统内部的确切成因
+// 属推断（像所有者线程收尾后队列的输入归属悬空，要等一次队列内激活才重置），
+// 不影响取舍：调用条件严格限定在「没有活动窗口」时，正常使用下零副作用。
+// 返回是否做了复位。
+func pqReviveIfIdle(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var g guithreadInfo
+	g.cbSize = uint32(unsafe.Sizeof(g))
+	if ok, _, _ := procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&g))); ok == 0 {
+		return false
+	}
+	if g.hwndActive != 0 && windowBelongsToUs(g.hwndActive) {
+		return false // 队列里有自己的活动窗口：正常，不动
+	}
+	procSetActiveWindow.Call(hwnd) // 返回值是「之前的活动窗口」（没有就是 0），不代表成败
+	return true
 }
 
 // ---------- 兼容渲染模式与前端热重启 ----------

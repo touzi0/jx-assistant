@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// assistantVersionFixture 造一个「升级前」的库：只有一个数字助理主会话，
+// assistantVersionFixture 造一个「升级前」的库：只有一个长期助理主会话，
 // 里面有一轮对话、一条快照登记、一条交付登记，且没有任何版本号与当前指针。
 func assistantVersionFixture(t *testing.T) (*App, *SessionMeta) {
 	t.Helper()
@@ -21,7 +21,7 @@ func assistantVersionFixture(t *testing.T) (*App, *SessionMeta) {
 	a.initRuntime()
 	a.Cfg.Workspace = t.TempDir() // 建会话时会预建 .jxai/tmp，别落到仓库里
 	legacy := &SessionMeta{
-		ID: "legacy", Title: "数字助理主对话", Mode: "assistant",
+		ID: "legacy", Title: "数字助理主对话", Mode: "assistant", // 旧库里的标题保持原样（改名只影响新建的主对话）
 		Workspace: a.Cfg.Workspace, Permission: permFull, Provider: "p1", Model: "m1",
 		CreatedAt: "2026-01-01 09:00:00", UpdatedAt: "2026-01-05 10:00:00",
 	}
@@ -189,7 +189,7 @@ func TestAssistantVersionSwitchPersistsAndStays(t *testing.T) {
 	}
 }
 
-// 切换只接受数字助理主对话的某一版：别的会话、不存在的 id 一律拒绝且不改指针。
+// 切换只接受长期助理主对话的某一版：别的会话、不存在的 id 一律拒绝且不改指针。
 func TestAssistantVersionSwitchRejectsForeignSession(t *testing.T) {
 	a, legacy := assistantVersionFixture(t)
 	a.currentAssistant()
@@ -243,7 +243,7 @@ func TestAssistantSessionCreatesFirstVersion(t *testing.T) {
 
 	m, err := a.assistantSession()
 	if err != nil {
-		t.Fatalf("取/建数字助理主对话失败: %v", err)
+		t.Fatalf("取/建长期助理主对话失败: %v", err)
 	}
 	if m.Mode != "assistant" || m.ParentID != "" || m.Workspace != a.Cfg.Workspace {
 		t.Fatalf("新建的主对话字段不对: %+v", m)
