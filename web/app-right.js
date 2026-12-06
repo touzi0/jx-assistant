@@ -133,6 +133,9 @@ function rpOpen(view) {
   const panel = $('rpanel');
   if (!panel || !rpViews[view]) return;
   const wasOpen = !panel.classList.contains('hidden');
+  // 浏览器视图换出（页签切换）：原生面板立即隐藏，同收起语义（见 bpwHideNow
+  // 的时序注释——切页签不动面板宽度，RO 不触发，旧版要等下一次上报才隐藏）。
+  if (wasOpen && rpActive === 'browser' && view !== 'browser') bpwHideNow();
   rpActive = view;
   rpRenderTabs();
   // 多视图显隐切换：目标容器激活，其余全部让位
@@ -166,6 +169,10 @@ function rpOpen(view) {
 function rpClose() {
   const panel = $('rpanel');
   if (!panel || panel.classList.contains('hidden')) return;
+  // 浏览器视图收起：原生面板先于动画瞬间隐藏（bpwHideNow 同步直发隐藏上报，
+  // 不等 RO+去抖——动画期间去抖被逐帧重置，面板会挂到动画末尾才消失）。
+  // 展开方向不用对等处理：onOpen 的立即上报 + 短周期重试已让面板跟随动画回来。
+  if (rpActive === 'browser') bpwHideNow();
   document.body.classList.remove('rp-open');
   rpLastView = rpActive || rpLastView; // 收起前记下正看的视图：✕ 按钮与 toggle 都走这里，展开时回到它
   rpActive = null;
@@ -569,6 +576,18 @@ function bpwDesktop() {
 // 指针落不进页面，浏览器视图里宽度就拖不动（其他视图没有原生窗口不受影响）。
 // 视觉上是网页与右栏左缘之间 6px 的背景条，当作面板内边框看。
 const BPW_EDGE = 6;
+// bpwHideNow 立即隐藏原生面板（收起右栏/切走浏览器视图时调）：隐藏=宿主把
+// 面板挪屏外，一下子的事，让它先于（或同时于）收起动画消失。不能等
+// ResizeObserver + bpwReport 的 80ms 去抖——开合动画逐帧改舞台宽度，RO 每帧
+// 触发、去抖计时器每帧被重置，隐藏上报要被推迟到动画末尾（460ms 兜底），
+// 「栏在收、网页还挂在那」的卡一拍正出于此。上报与 bpwReport 隐藏分支同款
+// （含 bpwLastKey='hidden' 记账：动画期间的 RO 触发不再重发）。
+function bpwHideNow() {
+  if (!bpwDesktop()) return; // 网页/远程/独立窗口形态没有原生面板，一个字节都不发
+  bpwLastKey = 'hidden';
+  clearTimeout(bpwRectTimer);
+  api('/api/browser/panel-rect', { method: 'POST', body: JSON.stringify({ visible: false, desktop: true, session: bpwSession() }) }).catch(() => {});
+}
 // 拖分割条期间：原生面板暂收屏外（同右栏开合动画语义），松手后按新宽度回来。
 // 鼠标拖动中一旦滑进舞台区域，后续指针事件就归原生子窗口，拖拽会断——干脆
 // 拖动全程收起，bpwReport 也暂停（拖完 force 补报一次）。

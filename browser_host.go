@@ -247,13 +247,13 @@ func (a *App) panelVisibleKey() string {
 }
 
 // panelHideCurrent 把当前显示中的面板收屏外（隐藏上报的路由目标）。返回是否动过。
+// key 为 browserProfileKey 结果——空串是「共享面板」的合法键（首页态/无会话上下文
+// 的右栏浏览器就落在这里），不能当「无记账」早退：旧版 `key==""` 直接 return，共享
+// 面板成了隐藏上报的盲区——首页态打开浏览器再收起右栏，面板永远挂在屏上。无记账
+// （panelVisible 从未落位/已被清）时 panels 里查不到对应项，p 为 nil 自然 no-op。
 func (a *App) panelHideCurrent() bool {
-	key := a.panelVisibleKey()
-	if key == "" {
-		return false
-	}
 	a.panelMu.Lock()
-	p := a.panels[key]
+	p := a.panels[a.panelVisible]
 	a.panelVisible = ""
 	a.panelMu.Unlock()
 	if bp, ok := p.(interface {

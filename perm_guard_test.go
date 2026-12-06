@@ -87,11 +87,11 @@ func TestOtherDestructiveRulesUnchanged(t *testing.T) {
 	}
 }
 
-// ---------- 拒绝文案：指明护栏、原因、出路，且明说勿绕过 ----------
+// ---------- 拒绝文案：指明护栏、原因、出路（含双击文件交用户），且明说勿绕过 ----------
 
 func TestGuardRejectErrorMentionsNoBypass(t *testing.T) {
 	msg := guardRejectError("整键递归删除系统注册表（HKLM/HKCR）").Error()
-	for _, want := range []string{"危险命令拦截", "整键递归删除系统注册表", "手动执行", "绕过"} {
+	for _, want := range []string{"危险命令拦截", "整键递归删除系统注册表", "手动执行", "绕过", "双击", ".reg", ".bat", "不得代为执行"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("拒绝文案缺关键信息 %q，全文：%s", want, msg)
 		}

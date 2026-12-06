@@ -343,6 +343,9 @@ func runDesktopLoop(app *App, url string) error {
 	// 托盘先挂上：后端（本进程）驻留的可见锚点，主窗口关闭/意外死亡都不消失。
 	traySetup(app)
 	defer trayTeardown()
+	// UI 线程自愈看门狗：兜住「主线程被模态循环/捕获占死」这类界面全哑的故障
+	//（托盘右键菜单抢前台失败的后遗症，详见 mainwatch_windows.go 顶部注释）。
+	startUIThreadWatchdog(desktopDataDir(app))
 	var prevRect *panelRect
 	for {
 		w := newDesktopFrontend(desktopDataDir(app), prevRect)
