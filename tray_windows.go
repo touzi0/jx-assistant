@@ -358,41 +358,17 @@ func windowBelongsToUs(hwnd uintptr) bool {
 	return pid != 0 && pid == uint32(os.Getpid())
 }
 
-// trayGrabForeground 托盘菜单前的抢前台。TrackPopupMenu 的正常工作前提是
-// 「菜单所有者（托盘隐藏窗口）是前台」：抢不到时菜单照样画出来，但输入永远
-// 到不了它——菜单循环就此挂死，UI 线程连带整个界面全哑（用户视角＝程序卡死，
-// 托盘菜单能看见、点哪都没反应）。Windows 的前台锁让单纯 SetForegroundWindow
-// 在后台进程里经常直接失败，这里先放宽本进程前台权限，再附着到当前前台窗口
-// 的输入队列后置前（与久等提醒 alertForceForeground 同一套手法）。返回是否
-// 抢到（抢不到也照常弹菜单——看门狗兜底收摊）。
-func trayGrabForeground(hwnd uintptr) bool {
-	procAllowSetForegnd.Call(alertAsfwAny)
-	fg, _, _ := procGetForegroundWindow.Call()
-	var fgTid uintptr
-	if fg != 0 {
-		procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgTid)))
-	}
-	cur, _, _ := procGetCurrentThreadID.Call()
-	attached := false
-	if fgTid != 0 && fgTid != cur {
-		if r, _, _ := procAttachThreadInput.Call(fgTid, cur, 1); r != 0 {
-			attached = true
-		}
-	}
-	procSetForegroundWindow.Call(hwnd)
-	if attached {
-		procAttachThreadInput.Call(fgTid, cur, 0)
-	}
-	now, _, _ := procGetForegroundWindow.Call()
-	return now != 0 && now == hwnd
-}
-
 // trayShowMenu 托盘右键菜单（打开主界面 / 刷新界面 / 退出）。TrackPopupMenu
 // 前后配合 SetForegroundWindow + WM_NULL：否则菜单在桌面别处点击时不收起
-// （Win32 通知图标的经典坑）。抢前台失败时还有一道 20 秒看门狗（SetTimer →
-// WM_TIMER 分支 EndMenu），保证菜单循环不会永久占死 UI 线程——2026-12-06
-// 两条「关掉独立窗口后主窗口与托盘全卡死」的报告就是抢前台失败 + 菜单循环
-// 挂死的现场（GetGUIThreadInfo 显示 INMENUMODE 且菜单所有者是托盘窗口）。
+// （Win32 通知图标的经典坑）。
+//
+// 置前没成时（程序在后台，前台锁拒绝）：菜单照样画出来，但输入永远到不了它，
+// TrackPopupMenu 的模态循环就永不返回——UI 线程被它占死，表现是主窗口点哪都
+// 没反应、托盘菜单能看见但每一项都点不动（2026-12-06「关掉独立窗口后全卡死」
+// 的现场：GetGUIThreadInfo 显示 INMENUMODE，菜单所有者是本托盘窗口）。
+// 这里不跟前台锁较劲，只保证循环一定能退出：菜单前 SetTimer 一个看门狗
+// （见 trayWndProcEntry 的 WM_TIMER 分支）——前台落到别的进程就 3 秒内收摊，
+// 否则最多 20 秒也收摊。菜单开关都落日志，下次再出事有据可查。
 func trayShowMenu(hwnd uintptr) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
@@ -408,8 +384,8 @@ func trayShowMenu(hwnd uintptr) {
 	procAppendMenuW.Call(menu, 0, trayCmdExit, uintptr(unsafe.Pointer(mExit)))
 	var pt pointStruct
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	gotFG := trayGrabForeground(hwnd)
-	log.Printf("[托盘] 打开右键菜单（前台=%v，位置 %d,%d）", gotFG, pt.x, pt.y)
+	fg, _, _ := procSetForegroundWindow.Call(hwnd)
+	log.Printf("[托盘] 打开右键菜单（置前=%v，位置 %d,%d）", fg != 0, pt.x, pt.y)
 	// 收摊看门狗：每 3 秒查一次前台归属，硬上限 20 秒（理由见常量注释）
 	atomic.StoreInt64(&trayMenuDeadline, time.Now().Add(trayMenuTimeoutMs*time.Millisecond).UnixMilli())
 	procSetTimerW.Call(hwnd, trayMenuTimerId, trayMenuTickMs, 0)
