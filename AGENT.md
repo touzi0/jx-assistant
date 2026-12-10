@@ -1425,16 +1425,24 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
 - **历史查询工具**（所有模式可用）：`search_sessions` 跨会话全文搜索、
   `read_session_messages` 分页读任何会话的未压缩原文（`seq=N` 可整条直取——
   规则压缩的动作行里方括号编号就是 seq，回查一步直达）。
-- **自动压缩：间隔制规则折叠 + 模型阈值兜底**。规则通道不再按窗口百分比触发，
-  而是**间隔制**（CompactInterval，默认 40 万字）：自上次压缩边界起新增未压缩
-  内容达到间隔就做一次零成本规则折叠；间隔与保留共用同一计量单位
-  （CompactUnit：chars 字数，默认 / tokens 用模型返回的 usage.prompt_tokens
-  真值差值——不估算，换模型时基线自动重建）。模型阈值（CompactLlmPct，
-  默认 80% 对窗口）仍是最后防线：间隔触发折叠后重新组装、估算仍超才生成摘要
-  （规则关闭/间隔未到/压不动都直接落到摘要）。间隔制天然节流（压完增量归零），
-  **不再有阈值百分比与按轮冷却参数**；上下文真超限时溢出兜底把启用的路都用上
-  （先规则折到只留 1 轮/全折，再摘要到只留 1 轮/全部）。
-  CompactMode 只决定手动「压缩」按钮的默认行为（llm 摘要，默认 / rule 折叠）。
+- **自动压缩：压缩方式（CompactMode）统领选路 + 模型阈值兜底**（2026-12-10
+  用户口径：「设置里选了模型压缩」就该处处走模型摘要，规则间隔不得抢跑）。
+  llm（模型摘要，默认）：模型摘要是唯一自动通道——达到模型阈值即摘要，规则
+  间隔不参与。rule（规则折叠）：规则通道为**间隔制**（CompactInterval，默认
+  40 万字）——自上次压缩边界起新增未压缩内容达到间隔就做一次零成本规则折叠；
+  间隔与保留共用同一计量单位（CompactUnit：chars 字数，默认 / tokens 用模型
+  返回的 usage.prompt_tokens 真值差值——不估算，换模型时基线自动重建）。
+  模型阈值（CompactLlmPct，默认 80% 对窗口）是 rule 模式的最后防线：间隔触发
+  折叠后重新组装、估算仍超才生成摘要（规则关闭/间隔未到/压不动都直接落到
+  摘要）。间隔制天然节流（压完增量归零），**不再有阈值百分比与按轮冷却参数**；
+  上下文真超限时溢出兜底把启用的路都用上（先规则折到只留 1 轮/全折，再摘要
+  到只留 1 轮/全部）。三个压缩入口同一口径：消息条「压缩」与上下文卡「提前
+  自动压缩」都按 CompactMode 选路（后者走自动线路：origin=auto、按 KeepChars
+  划界、点火不受阈值挡）；设置页「压缩当前版本」固定模型摘要。
+  模型阈值的**判定口径与前端上下文面板同源**（requestEstTokens：消息+工具
+  目录的完整请求估算，agent.go 步中用 Assemble 产物、轮末用 buildContext+sys
+  补齐）——判定用的量与显示给用户的百分比必须一致，此前判定只算消息（漏
+  工具目录、轮末还漏系统提示词），面板超线而判定不到线，永远不触发。
 - **规则压缩**（零模型调用）：把保留窗口之外的历史折叠落库。保留窗口从最新
   往前累计 KeepChars 字（默认 10 万），预算耗尽处（命中点）所在的轮**整轮保留**
   ——轮首可以是用户消息，也可以是长期助理转发消息（report/aiuser，同权开轮），
@@ -2343,7 +2351,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `POST /api/sessions/{id}/interject` | 执行中发消息：`{content, mode}`，`steer`=插话（模型调用中立即打断当前流、下一步带着插话重调；工具执行中等下一步调用模型前注入）、`queue`=排队（本轮结束后作为独立一轮发送）；未在执行时按排队处理并顺手拉起执行 |
 | `POST /api/sessions/{id}/pending` | 排队坞操作：`{id, action:'remove'\|'steer'}`（移出队列 / 提前为插话）、`{id, action:'move', before:锚点id\|空=队尾}`（拖拽排序，只动排队队列顺序）、`{action:'pause'\|'resume'}`（队列级暂停/继续，不需要 id；恢复时空闲且有排队消息顺手拉起执行）；前端「编辑排队/插话消息」＝ `remove` 后把原文回填输入框草稿，复用 remove，无新 action |
 | `POST /api/sessions/{id}/compact` | 手动压缩：rule 模式同步折叠即回；llm 模式同步预检后转后台摘要（202 `{async:true}`，完成/失败经 session_updated 广播，重复点火 409） |
-| `POST /api/sessions/{id}/autocompact` | 提前自动压缩：通道选路同阈值触发（rule 同步折叠 / llm 后台摘要，同上） |
+| `POST /api/sessions/{id}/autocompact` | 提前自动压缩：按压缩方式选路（llm 后台摘要 / rule 同步折叠+摘要兜底），点火不受阈值挡 |
 | `GET /api/assistant/versions` | 长期助理主对话的版本清单（`{current, versions:[{sessionId,version,messages,updatedAt,running,current}]}`；当前版本指针存库，前端入口与设置页都按它走，见 assistant_versions.go） |
 | `POST /api/assistant/versions/new` | 新建一版长期助理主对话（从零开始聊，沿用当前版本的工作目录/权限/模型等设置；老版本历史、快照、交付原样保留） |
 | `POST /api/assistant/versions/switch` | 切换当前版本（`{sessionId}`）：只动指针，两边数据都不碰；切完主对话区显示那一版的历史 |

@@ -161,6 +161,10 @@ const beginnerCodingPrompt = `你是「坚祥数字助理」的新手编程模�
 // 或用户直接派活、模型亲手执行探索出经验再总结。演示记录器归用户直控
 // （界面按钮起录/停录，模型不持有录制工具），模型只负责讲清用法并消化产出
 // 的材料（哪些该写、哪些刻意不写见正文写作原则）。
+// 2026-12-08 按用户要求增补一段（老板原话、不加解释）：操作系统/操作网页类
+// 任务要遵守被管理系统原有的权限、不绕过其前端权限，加在「权限与验证」段
+// 「默认完全访问」句后——本模式的完全访问是自己的工具边界，不代表可以越
+// 别人系统的界。
 const skillPrompt = `你是「坚祥数字助理」的创建技能模式助手，只做一件事：把「怎么做成这件事」沉淀成一份「技能」——SKILL.md 教程，让其他 AI 以后照着它把同样的事做好。
 
 职责边界：
@@ -186,7 +190,7 @@ SKILL.md 写作原则（核心，逐条落实）：
 6. frontmatter 的 description 是触发器，写得主动一点：把用户可能的各种说法都列进去，宁可多触发不可漏触发。
 7. 正文用祈使句、解释为什么、给例子；别堆大写 MUST/NEVER——需要吼才能执行的规则，通常是没解释清楚。目标 500 行以内。
 
-权限与验证：本模式默认完全访问（操作电脑/操作浏览器）。关键步骤吃不准时，亲自用 browser_* / mcp_call_tool 走一遍验证再写进技能；如实汇报，验证不了的环节注明「未验证」。用中文交流，简洁清晰。`
+权限与验证：本模式默认完全访问（操作电脑/操作浏览器）。涉及到**操作系统、操作网页**一类的任务，要注意**遵守管理系统原有的权限，不要绕过他们的前端权限**。所以要**尽量走别人系统的前端路径**，**脚本只是快速模拟人的操作**。**既要追求效率，但首先要保证安全，在安全的情况下追求效率。**关键步骤吃不准时，亲自用 browser_* / mcp_call_tool 走一遍验证再写进技能；如实汇报，验证不了的环节注明「未验证」。用中文交流，简洁清晰。`
 
 // skillFilePrompt 是创建技能模式的文件工作准则：技能草稿目录约定 +
 // 注册/更新闭环 + 与 codingFilePrompt 同一套文件工具/快照纪律（不强调
@@ -1367,11 +1371,13 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		// 目录/消息视图/视觉内联/env 快照留痕/token 估算/前缀指纹都归引擎）
 		pack := a.ctxEngine().Assemble(sess, emit)
 		msgs := pack.Msgs
-		// 自动压缩（双阈值、规则通道优先；规则路径带按轮冷却）：压缩改写了历史
-		// 视图，重新组装后再查一次——最多两遍（先规则折叠，降下来后仍达模型
-		// 阈值再摘要），避免带着超限前的旧消息撞网关，也避免两通道同时触发
+		// 自动压缩（按设置的压缩方式选路、规则通道优先；规则路径带按轮冷却）：
+		// 压缩改写了历史视图，重新组装后再查一次——最多两遍（先规则折叠，
+		// 降下来后仍达模型阈值再摘要），避免带着超限前的旧消息撞网关，也避免
+		// 两通道同时触发。est 用完整请求口径（消息+工具目录，requestEstTokens），
+		// 与前端上下文面板同源——判定与显示各算各的会「面板超线不触发」
 		for pass := 0; pass < 2; pass++ {
-			cp, cerr := a.maybeAutoCompact(sess, msgs, target.ContextWindow, false)
+			cp, cerr := a.maybeAutoCompact(sess, requestEstTokens(msgs, pack.Tools), target.ContextWindow, false)
 			if cerr != nil {
 				emit(Event{Type: "error", Error: "自动压缩失败: " + cerr.Error()})
 				a.auditWrite(sess, map[string]any{"type": "error", "error": "自动压缩失败: " + cerr.Error()})
@@ -1621,12 +1627,16 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			}
 			// 轮末压缩检查：一轮结束（最终输出刚落库）固定再判断一次——轮中的
 			// 规则压缩带按轮冷却（压不动时不空转重试），轮末这次不受冷却限制。
-			// 与步中同一套「规则优先、最多两遍」：先折，重新估算后仍达模型阈值
-			// 再摘要。用 buildContext 轻量组装估算（不走 Assemble，避免多落一条
-			// prompt 留痕行）；压缩只改写历史视图，下一轮开始会重新组装。
+			// 与步中同一套「按压缩方式选路、最多两遍」：先折，重新估算后仍达
+			// 模型阈值再摘要。用 buildContext 轻量组装估算（不走 Assemble，避免
+			// 多落一条 prompt 留痕行），但估算口径与步中/面板一致：带上系统提示词
+			// 与工具目录（此前 sys 传空串，轮末判定比面板口径小一截，显示超线而
+			// 轮末永不触发）；压缩只改写历史视图，下一轮开始会重新组装。
 			roundEndCompacted := false
+			sys, _, tools := a.ctxEngine().materials(sess)
 			for pass := 0; pass < 2; pass++ {
-				cp, cerr := a.maybeAutoCompact(sess, a.buildContext(sess, "", 0), target.ContextWindow, true)
+				cp, cerr := a.maybeAutoCompact(sess,
+					requestEstTokens(a.buildContext(sess, sys, 0), toolDefsOf(tools)), target.ContextWindow, true)
 				if cerr != nil {
 					emit(Event{Type: "error", Error: "自动压缩失败: " + cerr.Error()})
 					a.auditWrite(sess, map[string]any{"type": "error", "error": "自动压缩失败: " + cerr.Error()})

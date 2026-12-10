@@ -69,17 +69,18 @@ type Config struct {
 	AllowShell bool          `json:"allowShell"`
 	DataDir    string        `json:"dataDir"`
 	SkillsDir  string        `json:"skillsDir"` // 技能目录；空 = 可执行文件旁的 技能/（不可写时落数据目录）
-	// 上下文压缩设置。规则自动压缩为**间隔制**：自上次压缩边界起新增未压缩
-	// 内容达到 CompactInterval（随 CompactUnit 取字数或 token）就触发一次零
-	// 成本规则折叠；模型摘要阈值（CompactLlmPct，默认 80%）仍按窗口百分比，
-	// 作为更晚的兜底（先折后摘）。CompactMode 只决定手动「压缩」按钮的默认
-	// 行为，不参与自动选路；CompactInterval=0 表示关闭规则自动压缩。
-	CompactMode      string  `json:"compactMode"`      // 手动压缩按钮的默认行为：llm=模型摘要(默认) rule=规则折叠；旧值 off 读入时归一为当前默认
+	// 上下文压缩设置。压缩方式（CompactMode）统领选路：llm（默认）＝模型摘要
+	// ——手动压缩、提前自动压缩、自动触发全走模型摘要；rule＝规则折叠——
+	// 规则自动压缩为**间隔制**：自上次压缩边界起新增未压缩内容达到
+	// CompactInterval（随 CompactUnit 取字数或 token）就触发一次零成本规则
+	// 折叠，模型摘要阈值（CompactLlmPct，默认 80%）按窗口百分比作为兜底
+	//（先折后摘）。CompactInterval=0 表示关闭规则自动压缩。
+	CompactMode      string  `json:"compactMode"`      // 压缩方式：llm=模型摘要(默认) rule=规则折叠；旧值 off 读入时归一为当前默认
 	KeepChars        int     `json:"keepChars"`        // 自动压缩的保留预算（字）：从最新往前累计模型可见字数，预算耗尽处（命中点）所在的轮整轮保留——轮首可以是用户消息，也可以是长期助理转发消息；命中轮自身超预算（巨轮）时回退行级窗口，至少保最近一条原文
-	CompactInterval  int     `json:"compactInterval"`  // 规则自动压缩间隔：自上次压缩边界起新增未压缩内容达到该值触发一次规则折叠（0=关闭）。单位随 CompactUnit，默认 400000 字
+	CompactInterval  int     `json:"compactInterval"`  // 规则自动压缩间隔（rule 模式下生效）：自上次压缩边界起新增未压缩内容达到该值触发一次规则折叠（0=关闭）。单位随 CompactUnit，默认 400000 字
 	CompactUnit      string  `json:"compactUnit"`      // 间隔计量单位：chars=字数（默认，模型无关）| tokens=token（用模型返回的 usage 真值，不估算）
 	CompactThreshold float64 `json:"compactThreshold"` // 旧版单阈值（0.8/0.9）：新逻辑不读它，仅保留字段让旧版 exe 回滚时还能用
-	CompactLlmPct    int     `json:"compactLlmPct"`    // 模型自动压缩阈值（%）：0=不启用（默认 80）——默认压缩方式，到线即摘要
+	CompactLlmPct    int     `json:"compactLlmPct"`    // 模型自动压缩阈值（%）：0=不启用（默认 80）——到线即摘要（判定口径=消息+工具目录，与上下文面板同源）
 	// 文件快照保留策略：按天超龄清理是主力（旧配置缺省回落默认值；-1 = 该项关闭）。
 	// 自动池管 write/edit 的小快照；手动池（snapshot_file，往往是
 	// Office 文档等大文件）默认不限量——清理靠 7 天过期；确有磁盘压力时再配

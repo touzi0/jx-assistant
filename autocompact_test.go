@@ -59,10 +59,13 @@ func foldedUpto(t *testing.T, a *App, sid string) int64 {
 
 // 按设置字数划界：保留预算很小（KeepChars=10）时只保最近一轮，前两轮折叠，
 // 折叠边界正好落在第三轮起始行之前（与自动压缩同一保留窗口口径）。
+// 规则路径在 rule 模式下测（llm 模式下规则通道不参与自动线路，见
+// TestAutoCompactLlmModeIgnoresRuleInterval）。
 func TestAutoCompactButtonFollowsKeepChars(t *testing.T) {
 	a := newCompactTestApp(t)
 	a.initRuntime()
-	a.Cfg.CompactInterval = 1 // 规则通道启用（不等到没到间隔，按钮就是提前点火）
+	a.Cfg.CompactMode = "rule" // 规则路径
+	a.Cfg.CompactInterval = 1  // 规则通道启用（不等到没到间隔，按钮就是提前点火）
 	a.Cfg.CompactLlmPct = 0
 	a.Cfg.KeepChars = 10
 	starts := seedAutoSession(t, a, "autok")
@@ -92,6 +95,7 @@ func TestAutoCompactButtonFollowsKeepChars(t *testing.T) {
 func TestAutoCompactKeepCharsChangeMovesBoundary(t *testing.T) {
 	a := newCompactTestApp(t)
 	a.initRuntime()
+	a.Cfg.CompactMode = "rule" // 规则路径
 	a.Cfg.CompactInterval = 1
 	a.Cfg.CompactLlmPct = 0
 	a.Cfg.KeepChars = 100000
@@ -161,10 +165,12 @@ func TestAutoCompactLlmChannelAutoOrigin(t *testing.T) {
 	}
 }
 
-// 两个通道都没启用（间隔 0 且摘要阈值 0）时按钮报错并说明去哪开，历史不动。
+// 两个通道都没启用（间隔 0 且摘要阈值 0）时按钮报错并说明去哪开，历史不动
+//（rule 模式下的语义；llm 模式直接走模型摘要，见 TestAutoCompactLlmModeIgnoresRuleInterval）。
 func TestAutoCompactChannelsOffIsError(t *testing.T) {
 	a := newCompactTestApp(t)
 	a.initRuntime()
+	a.Cfg.CompactMode = "rule" // 规则路径：两通道全关=自动压缩未启用
 	a.Cfg.CompactInterval = 0
 	a.Cfg.CompactLlmPct = 0
 	seedAutoSession(t, a, "autooff")
@@ -179,5 +185,52 @@ func TestAutoCompactChannelsOffIsError(t *testing.T) {
 	}
 	if n := msgCount(t, a, "autooff"); n != before {
 		t.Fatalf("不该改动历史, %d -> %d", before, n)
+	}
+}
+
+// 2026-12-10 修的 bug 回归：设置压缩方式=模型摘要（llm，默认）时，「提前
+// 自动压缩」必须走模型摘要——即使规则间隔开着（CompactInterval=1、历史
+// 足够折叠）也不得被规则通道抢跑成零成本折叠。修复前 autoCompactKick 只看
+// CompactInterval>0 就先折，用户设置的「模型压缩」完全被无视。
+func TestAutoCompactLlmModeIgnoresRuleInterval(t *testing.T) {
+	a := newCompactTestApp(t)
+	a.initRuntime()
+	a.Cfg.Providers = []ProviderCfg{{
+		ID: "mock", Name: "离线演示", BaseURL: "mock",
+		Models: []ModelCfg{{ID: "mock-1", Name: "演示模型"}},
+	}}
+	a.Cfg.CompactMode = "llm"  // 设置：模型摘要（老板的场景）
+	a.Cfg.CompactInterval = 1  // 规则通道也开着（默认 40 万同>0），历史足够折叠
+	a.Cfg.CompactLlmPct = 80   // 模型阈值正常
+	a.Cfg.KeepChars = 10       // 保留窗口极小：规则通道若抢跑必然折出东西
+	seedAutoSession(t, a, "llmrule")
+
+	w := postAutoCompact(t, a, "llmrule")
+	if w.Code != 202 {
+		t.Fatalf("llm 模式+规则间隔开着应仍走模型摘要（202 后台）, got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"async":true`) {
+		t.Fatalf("响应应带 async=true, got %s", w.Body.String())
+	}
+	// 后台摘要落库（origin=auto）；期间不得产生任何折叠标记（不走规则通道）
+	auto := 0
+	for i := 0; i < 100; i++ {
+		all, _ := a.Store.RawMessagesAll("llmrule")
+		auto = 0
+		for _, m := range all {
+			if m.Kind == kindSummary && m.Origin == "auto" {
+				auto++
+			}
+		}
+		if auto > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if auto != 1 {
+		t.Fatalf("应落 1 条 origin=auto 的摘要, got %d", auto)
+	}
+	if got := foldedUpto(t, a, "llmrule"); got != 0 {
+		t.Fatalf("llm 模式下不该有规则折叠标记, got folded up to %d", got)
 	}
 }

@@ -667,6 +667,28 @@ func estimateTokens(msgs []Message) int {
 	return total
 }
 
+// toolsEstTokens 估算工具目录的 token 量（序列化后的 JSON 体积，与消息同一
+// rune*3/4 启发式）。tools 与消息平级发送、同样吃 prompt 预算，估请求占用
+// 时必须计入。空目录返回 0（nil 序列化成 "null" 不算体积）。
+func toolsEstTokens(defs []ToolDef) int {
+	if len(defs) == 0 {
+		return 0
+	}
+	raw, err := json.Marshal(defs)
+	if err != nil {
+		return 0
+	}
+	return len([]rune(string(raw))) * 3 / 4
+}
+
+// requestEstTokens 估算一次模型请求的完整上下文占用：消息 + 工具目录。
+// 与 contextStats（前端上下文面板）同一口径——自动压缩的触发判定与显示
+// 给用户的百分比必须一致（此前判定只算消息、漏了工具目录，编程模式下
+// 工具目录动辄几万 token，面板 91% 时判定仍不足线，永远不触发）。
+func requestEstTokens(msgs []Message, tools []ToolDef) int {
+	return estimateTokens(msgs) + toolsEstTokens(tools)
+}
+
 // ---------- 上下文占用统计（前端「上下文」面板的数据源） ----------
 
 type ctxCategory struct {
@@ -710,12 +732,9 @@ func (a *App) contextStats(sess *SessionMeta) ctxStats {
 	sys := a.systemPrompt(sess)
 	add("系统提示词", TextMessage("system", sys))
 
-	// 工具定义按序列化后的 JSON 体积估算（与消息同一 rune*3/4 启发式）
-	if tools := a.toolsFor(sess.Mode); len(tools) > 0 {
-		if raw, err := json.Marshal(toolDefsOf(tools)); err == nil {
-			cats["系统工具"] += len([]rune(string(raw))) * 3 / 4
-		}
-	}
+	// 工具定义按序列化后的 JSON 体积估算（与消息同一 rune*3/4 启发式；与
+	// requestEstTokens 同一口子——判定与显示共用）
+	cats["系统工具"] += toolsEstTokens(toolDefsOf(a.toolsFor(sess.Mode)))
 
 	var out ctxStats
 	if raw, err := a.Store.RawMessagesAll(sess.ID); err == nil {
@@ -1841,33 +1860,43 @@ func (a *App) summarizeDirective(sess *SessionMeta, origin string, boundary, seg
 // callSummarizer 已并入上下文引擎（ContextEngine.CallSummarizer）：摘要调用
 // 要把对话历史发给模型，拼装与发送归引擎统一口径，此处不再保留旁路。
 
-// maybeAutoCompact 在每次请求组装后检查自动压缩——间隔制规则通道优先：
-//   - 自上次压缩边界起新增未压缩内容 ≥ CompactInterval（0=关闭）→ 先做零
-//     成本规则折叠（chars 单位按可见字数累计；tokens 单位用模型返回的
-//     usage 真值差值，见 noteCompactUsage）。折出东西就交回调用方重查——
-//     压缩后增量归零，间隔天然节流，不需要冷却参数。
-//   - 估算 token ≥ 模型阈值（CompactLlmPct>0）→ 生成模型摘要兜底。规则关闭
-//     （0）、规则压不动（折无可折）、间隔未到，都自然落到这条通道——它是
-//     最后防线。
+// maybeAutoCompact 在每次请求组装后检查自动压缩，按设置的压缩方式
+// （CompactMode）选路——2026-12-10 用户口径：设置「模型摘要」时自动线路
+// 不再被规则通道抢跑，规则间隔只在「规则折叠」模式下生效：
+//   - CompactMode=rule（规则折叠）：间隔制规则通道优先——自上次压缩边界起
+//     新增未压缩内容 ≥ CompactInterval（0=关闭）→ 先做零成本规则折叠（chars
+//     单位按可见字数累计；tokens 单位用模型返回的 usage 真值差值，见
+//     noteCompactUsage）。折出东西就交回调用方重查——压缩后增量归零，间隔
+//     天然节流，不需要冷却参数；折无可折/间隔未到/规则关闭都落到模型阈值。
+//   - CompactMode=llm（模型摘要，默认）：模型摘要是唯一自动通道，直接看
+//     模型阈值。
+//   - 模型阈值（CompactLlmPct>0）：估算 token ≥ 窗口百分比 → 生成模型摘要。
 //
 // 间隔与保留共用同一计量单位（CompactUnit：chars 默认 / tokens 真值），不
 // 做估算、不混用口径；模型阈值仍按窗口百分比（硬约束须对窗口比较）。
+// est 是调用方传入的下一次请求完整估算（消息+工具目录，见 requestEstTokens），
+// 与前端上下文面板同一口径——判定用的量必须和显示给用户的量一致，否则
+// 会出现「面板 91% 但判定没到线、永远不触发」。
 // 返回是否发生了压缩：true 时调用方应重新组装请求（并再查一次，最多两遍：
 // 先规则、后模型），避免带着超限前的旧消息发出。
-func (a *App) maybeAutoCompact(sess *SessionMeta, msgs []Message, ctxWindow int, roundEnd bool) (bool, error) {
+func (a *App) maybeAutoCompact(sess *SessionMeta, est int, ctxWindow int, roundEnd bool) (bool, error) {
 	if ctxWindow <= 0 {
 		return false, nil
 	}
 	// 规则通道：间隔制——新增未压缩量达到间隔即折（零成本；roundEnd 不再
 	// 参与：间隔触发与轮边界无关，压完增量归零即天然节流）
-	if a.Cfg.CompactInterval > 0 && a.intervalReached(sess) {
+	if a.Cfg.CompactMode == "rule" && a.Cfg.CompactInterval > 0 && a.intervalReached(sess) {
 		if a.ruleCompactAuto(sess, -1) > 0 {
 			return true, nil
 		}
 	}
-	est := estimateTokens(msgs)
 	if a.Cfg.CompactLlmPct > 0 && est >= windowPctTokens(ctxWindow, a.Cfg.CompactLlmPct) {
 		_, err := a.doSummarize(sess, "auto", -1, 0)
+		if err != nil && strings.HasPrefix(err.Error(), "没有可压缩的区间") {
+			// 到线但历史已压干净（固定开销——系统提示词+工具目录——自身超线）：
+			// 不是失败，静默返回；否则每一步都弹「自动压缩失败」错误条
+			return false, nil
+		}
 		return err == nil, err
 	}
 	return false, nil

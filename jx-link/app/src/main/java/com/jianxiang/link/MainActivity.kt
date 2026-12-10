@@ -158,12 +158,16 @@ class MainActivity : Activity() {
             Toast.makeText(this, "不是有效的连接二维码（应为电脑端 设置·网络访问 的入口码）", Toast.LENGTH_LONG).show()
             return
         }
-        if (!DeviceStore.add(this, dev)) {
-            Toast.makeText(this, "「${dev.name}」已经添加过了", Toast.LENGTH_SHORT).show()
-            refresh()
-            return
+        // 扫码即 upsert：新设备添加；老设备直接更新链接（换二维码/换网关场景），
+        // 提示里优先显示备注名——用户认识的是他起的名字
+        when (DeviceStore.upsert(this, dev)) {
+            UpsertResult.ADDED ->
+                Toast.makeText(this, "已添加「${dev.displayName()}」", Toast.LENGTH_SHORT).show()
+            UpsertResult.UPDATED ->
+                Toast.makeText(this, "已更新「${dev.displayName()}」的链接", Toast.LENGTH_SHORT).show()
+            UpsertResult.UNCHANGED ->
+                Toast.makeText(this, "「${dev.displayName()}」已经添加过了", Toast.LENGTH_SHORT).show()
         }
-        Toast.makeText(this, "已添加「${dev.name}」", Toast.LENGTH_SHORT).show()
         refresh()
     }
 

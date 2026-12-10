@@ -11,8 +11,8 @@ android {
         applicationId = "com.jianxiang.link"
         minSdk = 26          // 与主壳一致（Android 8.0 起）
         targetSdk = 34       // 无 W^X 需求，锚新一些；35 会强制 edge-to-edge，34 免处理
-        versionCode = 2026120301
-        versionName = "20261203-1"
+        versionCode = 2026120701
+        versionName = "20261207-1"
     }
 
     signingConfigs {

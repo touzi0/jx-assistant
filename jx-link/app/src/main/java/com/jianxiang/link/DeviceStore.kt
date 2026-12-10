@@ -54,6 +54,9 @@ data class Dev(
     }
 }
 
+/** 扫码落库结果：新增 / 就地更新了链接（配对密钥或网关换了新二维码）/ 原样已存在且链接没变 */
+enum class UpsertResult { ADDED, UPDATED, UNCHANGED }
+
 /** 设备列表 + 「上次所在电脑」记忆，SharedPreferences 落 JSON（设备量级个位数，无需数据库） */
 object DeviceStore {
     private const val PREFS = "jxlink"
@@ -100,13 +103,64 @@ object DeviceStore {
             .putString(KEY_DEVS, arr.toString()).apply()
     }
 
-    /** 返回 false = 同 id 已存在 */
-    fun add(ctx: Context, dev: Dev): Boolean {
-        val devs = load(ctx)
-        if (devs.any { it.id == dev.id }) return false
-        devs.add(dev)
-        save(ctx, devs)
-        return true
+    /**
+     * 扫码落库（upsert，计算见 mergeUpsert）。
+     * 设计意图（2026-12-07 老板口径）：同一台设备换了链接/新二维码，用户扫码就该直接
+     * 更新原条目——要求别人「先删再加」不合理；备注名是用户自己起的名，更新链接绝不能丢。
+     */
+    fun upsert(ctx: Context, dev: Dev): UpsertResult {
+        val (merged, r) = mergeUpsert(load(ctx), dev)
+        save(ctx, merged)
+        return r
+    }
+
+    /**
+     * upsert 的核心计算（不碰 Context，JVM 可单测）：
+     * - 不存在 → 追加，ADDED；
+     * - 已存在 → 就地更新链接字段（scheme/host/port/pairKey/url），备注名、显示名、
+     *   添加时间原样保留——链接有变化 UPDATED，没变化 UNCHANGED（重复扫码不打扰）；
+     * - 顺手合并历史遗留的同 id 重复条目（见 dedup）——所以 UNCHANGED 也可能带出合并后的列表。
+     */
+    internal fun mergeUpsert(devs: List<Dev>, dev: Dev): Pair<List<Dev>, UpsertResult> {
+        val base = dedup(devs)
+        val i = base.indexOfFirst { it.id == dev.id }
+        if (i < 0) return (base + dev) to UpsertResult.ADDED
+        val old = base[i]
+        val updated = old.copy(
+            scheme = dev.scheme, host = dev.host, port = dev.port,
+            pairKey = dev.pairKey, url = dev.url,
+        )
+        if (updated == old) return base to UpsertResult.UNCHANGED
+        val out = base.toMutableList()
+        out[i] = updated
+        return out to UpsertResult.UPDATED
+    }
+
+    /**
+     * 同 id 合并为一条：其余字段取最早添加那条（保留添加时间），链接字段取最新那条
+     * （保最新可用入口），备注取按添加时间最早的 non 空值（用户起的名不能丢）。
+     * id 唯一键：relay=设备号、lan=host:port，同 id 必同 kind/name。
+     */
+    private fun dedup(devs: List<Dev>): List<Dev> {
+        if (devs.size < 2) return devs
+        val out = mutableListOf<Dev>()
+        for (group in devs.groupBy { it.id }.values) {
+            if (group.size == 1) {
+                out.add(group[0])
+                continue
+            }
+            val sorted = group.sortedBy { it.addedAt }
+            val oldest = sorted.first()
+            val newest = sorted.last()
+            out.add(
+                oldest.copy(
+                    scheme = newest.scheme, host = newest.host, port = newest.port,
+                    pairKey = newest.pairKey, url = newest.url,
+                    alias = sorted.firstOrNull { it.alias.isNotBlank() }?.alias ?: "",
+                )
+            )
+        }
+        return out
     }
 
     fun remove(ctx: Context, id: String) {

@@ -253,6 +253,7 @@ func TestRuleCompactScopeAndIdempotent(t *testing.T) {
 // 间隔触发线 = 间隔(1000) + 保留(2000) = 3000 字：四轮 ≈ 3500 → 触发。
 func TestAutoCompactThresholdAndOverflow(t *testing.T) {
 	a := newCompactTestApp(t)
+	a.Cfg.CompactMode = "rule" // 专测规则路径：llm 模式（默认）下规则通道不参与自动线路
 	a.Cfg.KeepChars = 2000
 	a.Cfg.CompactInterval = 1000
 	a.Cfg.CompactLlmPct = 0 // 专测规则路径：模型阈值关闭（默认 80% 会抢先把请求引去摘要）
@@ -265,8 +266,8 @@ func TestAutoCompactThresholdAndOverflow(t *testing.T) {
 	_, _, _, final3 := seedRound(t, a, "s1", "三轮", true)
 	seedRound(t, a, "s1", "四轮", true)
 
-	// 未折叠 ≈ 3500 字 ≥ 间隔1000+保留2000 → 触发规则折叠（msgs 不再参与规则触发）
-	cp, err := a.maybeAutoCompact(sess, []Message{TextMessage("user", strings.Repeat("长", 10000))}, 5000, false)
+	// 未折叠 ≈ 3500 字 ≥ 间隔1000+保留2000 → 触发规则折叠（est 不参与规则触发）
+	cp, err := a.maybeAutoCompact(sess, 7500, 5000, false)
 	if err != nil || !cp {
 		t.Fatalf("间隔到线应触发 rule 折叠, got cp=%v err=%v", cp, err)
 	}
@@ -283,7 +284,7 @@ func TestAutoCompactThresholdAndOverflow(t *testing.T) {
 		t.Fatalf("保留窗口内不应折叠, got %q", got)
 	}
 	// 再次触发：压缩后增量归零（未折叠 ≈ 2630 < 3000）→ 间隔天然节流，不触发
-	cp, err = a.maybeAutoCompact(sess, []Message{TextMessage("user", strings.Repeat("长", 10000))}, 5000, false)
+	cp, err = a.maybeAutoCompact(sess, 7500, 5000, false)
 	if err != nil || cp {
 		t.Fatalf("压缩后间隔未到不应再触发, got cp=%v err=%v", cp, err)
 	}
@@ -536,7 +537,8 @@ func TestForkPreservesCompactAndThinking(t *testing.T) {
 // 间隔 0 即关闭规则路。
 func TestMaybeAutoCompactIntervalThenSummary(t *testing.T) {
 	a := newCompactTestApp(t)
-	// 显式固定间隔/模型线，锁住「间隔到线先折、折后仍超走摘要」的时序语义
+	// 显式固定间隔/模型线与规则模式，锁住「间隔到线先折、折后仍超走摘要」的时序语义
+	a.Cfg.CompactMode = "rule"
 	a.Cfg.CompactInterval = 1000
 	a.Cfg.CompactLlmPct = 80
 	a.Cfg.Providers = []ProviderCfg{{
@@ -556,7 +558,7 @@ func TestMaybeAutoCompactIntervalThenSummary(t *testing.T) {
 	seedRound(t, a, "s1", "二轮", true)
 	seedRound(t, a, "s1", "三轮", true)
 	// 未折叠 ≈ 2600 字 ≥ 间隔1000+保留1000 → 规则折叠；est 7500 token < 8000（1万窗口×80%）不摘要
-	cp, err := a.maybeAutoCompact(s1, []Message{TextMessage("user", strings.Repeat("长", 10000))}, 10000, false)
+	cp, err := a.maybeAutoCompact(s1, 7500, 10000, false)
 	if err != nil || !cp {
 		t.Fatalf("间隔到线应走规则折叠, got cp=%v err=%v", cp, err)
 	}
@@ -566,18 +568,18 @@ func TestMaybeAutoCompactIntervalThenSummary(t *testing.T) {
 	if raw, _ := a.Store.RawMessagesAll("s1"); countKind(raw, kindSummary) != 0 {
 		t.Fatal("间隔触发不该生成摘要")
 	}
-	// 折后增量归零（未折叠 < 2000 不再折），但 est 11000 字 ≈ 8250 ≥ 8000 → 摘要兜底
+	// 折后增量归零（未折叠 < 2000 不再折），但 est 8250 ≥ 8000 → 摘要兜底
 	for _, label := range []string{"甲", "乙", "丙"} {
 		seedRound(t, a, "s2", label, true)
 	}
-	cp, err = a.maybeAutoCompact(s2, []Message{TextMessage("user", strings.Repeat("长", 11000))}, 10000, false)
+	cp, err = a.maybeAutoCompact(s2, 8250, 10000, false)
 	if err != nil || !cp {
 		t.Fatalf("间隔与模型线同超时第一遍应先折叠, got cp=%v err=%v", cp, err)
 	}
 	if raw, _ := a.Store.RawMessagesAll("s2"); countKind(raw, kindSummary) != 0 {
 		t.Fatal("第一遍只折叠，不该生成摘要")
 	}
-	cp, err = a.maybeAutoCompact(s2, []Message{TextMessage("user", strings.Repeat("长", 11000))}, 10000, false)
+	cp, err = a.maybeAutoCompact(s2, 8250, 10000, false)
 	if err != nil || !cp {
 		t.Fatalf("第二遍（间隔未到、仍超模型线）应走摘要, got cp=%v err=%v", cp, err)
 	}
@@ -593,7 +595,7 @@ func TestMaybeAutoCompactIntervalThenSummary(t *testing.T) {
 	seedRound(t, a, "s3", "一轮", true)
 	seedRound(t, a, "s3", "二轮", true)
 	a.Cfg.CompactInterval = 0
-	cp, err = a.maybeAutoCompact(s3, []Message{TextMessage("user", strings.Repeat("长", 10000))}, 10000, false)
+	cp, err = a.maybeAutoCompact(s3, 7500, 10000, false)
 	if err != nil || cp {
 		t.Fatalf("间隔 0 且未达模型线应不压缩, got cp=%v err=%v", cp, err)
 	}
@@ -606,7 +608,7 @@ func TestMaybeAutoCompactIntervalThenSummary(t *testing.T) {
 	seedRound(t, a, "s4", "二轮", true)
 	seedRound(t, a, "s4", "三轮", true)
 	a.Cfg.CompactLlmPct = 60
-	cp, err = a.maybeAutoCompact(s4, []Message{TextMessage("user", strings.Repeat("长", 8700))}, 10000, false)
+	cp, err = a.maybeAutoCompact(s4, 6525, 10000, false)
 	if err != nil || !cp {
 		t.Fatalf("达模型线应走摘要, got cp=%v err=%v", cp, err)
 	}
@@ -630,6 +632,109 @@ func countKind(msgs []*StoredMessage, kind string) int {
 		}
 	}
 	return n
+}
+
+// 2026-12-10 修的 bug 回归：模型阈值的判定口径必须与前端上下文面板同源
+//（requestEstTokens：消息+工具目录；面板 contextStats 同一估算）。此前判定
+// 只算消息、漏了工具目录（轮末还漏系统提示词），工具目录大的模式下面板 91%
+// 而判定不足线，永远不触发。这里拿面板口径的 total 当 est、按 91% 对 90% 的
+// 场景调判定：面板超线即触发；llm 模式下规则间隔开着（默认即 >0）也不抢跑。
+func TestMaybeAutoCompactEstMatchesPanelTotal(t *testing.T) {
+	a := newCompactTestApp(t)
+	a.initRuntime()
+	a.Cfg.Providers = []ProviderCfg{{
+		ID: "mock", Name: "离线演示", BaseURL: "mock",
+		Models: []ModelCfg{{ID: "mock-1", Name: "演示模型"}},
+	}}
+	a.Cfg.CompactMode = "llm" // 默认：模型摘要；规则通道不参与自动线路
+	a.Cfg.CompactInterval = 1 // 规则间隔开着（同默认 40 万 >0）
+	a.Cfg.CompactLlmPct = 90  // 老板的场景：阈值 90%
+	a.Cfg.KeepChars = 10
+	sess := &SessionMeta{ID: "pct", Mode: "task", Workspace: a.Cfg.Workspace}
+	if err := a.Store.Create(sess); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, a, "pct", "一轮", true)
+	seedRound(t, a, "pct", "二轮", true)
+	seedRound(t, a, "pct", "三轮", true)
+
+	// 面板口径的估算：消息+系统提示词+工具目录，total 即前端圆环的分子。
+	// 工具目录（task 模式全量工具的 JSON）必须计入——这是本回归锁的口径。
+	stats := a.contextStats(sess)
+	if stats.Total <= 0 {
+		t.Fatal("面板估算应大于 0")
+	}
+	msgs := a.buildContext(sess, a.systemPrompt(sess), 0)
+	est := requestEstTokens(msgs, toolDefsOf(a.toolsFor(sess.Mode)))
+	if est != stats.Total {
+		t.Fatalf("判定口径(requestEstTokens)应与面板口径(contextStats)一致, est=%d total=%d", est, stats.Total)
+	}
+	// 造 91% 场景：窗口取 total/0.91 → 面板显示 91%，判定 est ≥ 90% 线 → 触发摘要
+	window := stats.Total * 100 / 91
+	cp, err := a.maybeAutoCompact(sess, est, window, false)
+	if err != nil || !cp {
+		t.Fatalf("面板 91%% 超过阈值 90%% 应触发模型摘要, got cp=%v err=%v", cp, err)
+	}
+	raw, _ := a.Store.RawMessagesAll("pct")
+	if countKind(raw, kindSummary) != 1 {
+		t.Fatalf("应落 1 条自动摘要, got %d", countKind(raw, kindSummary))
+	}
+	for _, m := range raw {
+		if m.Kind != kindSummary && m.Compact != "" {
+			t.Fatalf("llm 模式触发不该动折叠标记, seq=%d got %q", m.Seq, m.Compact)
+		}
+	}
+	// 不足线不触发：窗口放大到 est 只占 85%（90% 线在 est 之上）→ 静默返回
+	sess2 := &SessionMeta{ID: "pct2", Mode: "task", Workspace: a.Cfg.Workspace}
+	if err := a.Store.Create(sess2); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, a, "pct2", "一轮", true)
+	cp, err = a.maybeAutoCompact(sess2, est, stats.Total*100/85, false)
+	if err != nil || cp {
+		t.Fatalf("面板 85%% 未达 90%% 阈值线不该触发, got cp=%v err=%v", cp, err)
+	}
+}
+
+// 到线但历史已压干净（固定开销自身超线）：静默跳过、不报「自动压缩失败」
+//——否则病态配置（阈值低于系统提示词+工具目录的占用）下每步都弹错误条。
+func TestMaybeAutoCompactNothingLeftIsSilent(t *testing.T) {
+	a := newCompactTestApp(t)
+	a.Cfg.CompactMode = "llm"    // 默认：模型摘要唯一通道
+	a.Cfg.CompactLlmPct = 80     // 到线
+	a.Cfg.KeepChars = 100000      // 全部历史都在保留窗口内 → keepStart=1 → 无可压区间
+	sess := &SessionMeta{ID: "silent", Mode: "task"}
+	if err := a.Store.Create(sess); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, a, "silent", "一轮", true)
+	seedRound(t, a, "silent", "二轮", true)
+	before := 0
+	if raw, _ := a.Store.RawMessagesAll("silent"); true {
+		before = len(raw)
+	}
+	// est 超线（8000=80%×10000）但区间空：应静默返回（cp=false err=nil）
+	cp, err := a.maybeAutoCompact(sess, 10000, 10000, false)
+	if err != nil || cp {
+		t.Fatalf("无可压区间应静默跳过, got cp=%v err=%v", cp, err)
+	}
+	if raw, _ := a.Store.RawMessagesAll("silent"); len(raw) != before {
+		t.Fatalf("历史不该变动, %d -> %d", before, len(raw))
+	}
+}
+
+// requestEstTokens 把工具目录计入请求估算：tools 与消息平级发送、同样吃
+// prompt 预算——判定口径漏了它会比面板/真实请求小一截。
+func TestRequestEstTokensIncludesTools(t *testing.T) {
+	msgs := []Message{TextMessage("user", strings.Repeat("长", 400))} // 300 token
+	tools := []ToolDef{{Type: "function", Function: ToolSpec{Name: "write", Description: strings.Repeat("写", 400)}}}
+	est := requestEstTokens(msgs, tools)
+	if est <= estimateTokens(msgs) {
+		t.Fatalf("工具目录应计入请求估算, est=%d msgs=%d", est, estimateTokens(msgs))
+	}
+	if got := toolsEstTokens(nil); got != 0 {
+		t.Fatalf("空目录应为 0, got %d", got)
+	}
 }
 
 // 间隔制计量：chars 单位按未折叠可见字数（触发线=间隔+保留）；tokens 单位用
@@ -817,6 +922,7 @@ func TestKeepStartSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ = a.Store.RawMessagesAll("s1")
+	a.Cfg.CompactMode = "rule" // 间隔触发属规则通道（llm 模式下不参与）
 	a.Cfg.KeepChars = 10000
 	a.Cfg.CompactInterval = 5000 // 触发线 15000：未折叠 ≈ 5 万字，必然到线
 	a.Cfg.CompactLlmPct = 0      // 专测规则路径
@@ -824,7 +930,7 @@ func TestKeepStartSeq(t *testing.T) {
 		t.Fatalf("命中轮应整轮保留（起点=轮首 7）, got %d", got)
 	}
 	// 端到端：间隔触发后只折命中轮之前的旧轮，命中轮（7-8）整轮原文保留
-	cp, err := a.maybeAutoCompact(sess, []Message{TextMessage("user", strings.Repeat("长", 10000))}, 5000, false)
+	cp, err := a.maybeAutoCompact(sess, 7500, 5000, false)
 	if err != nil || !cp {
 		t.Fatalf("阈值应触发折叠, cp=%v err=%v", cp, err)
 	}
@@ -1152,6 +1258,7 @@ func TestCompactResendsFullEnvSnapshot(t *testing.T) {
 // 最后一轮也不保留）；间隔触发线随预算收窄（=间隔本身），触发即全量折叠。
 func TestKeepCharsZeroFoldsEverything(t *testing.T) {
 	a := newCompactTestApp(t)
+	a.Cfg.CompactMode = "rule" // 间隔触发属规则通道
 	a.Cfg.KeepChars = 0
 	a.Cfg.CompactInterval = 1000
 	a.Cfg.CompactLlmPct = 0 // 专测规则路径
@@ -1167,7 +1274,7 @@ func TestKeepCharsZeroFoldsEverything(t *testing.T) {
 		t.Fatalf("KeepChars=0 应返回 last+1（保留区为空）, got %d want %d", got, last+1)
 	}
 	// 两轮 ≈1740 ≥ 间隔1000+0 → 触发；全压：最后一轮也折（正文按保留规则存视图）
-	cp, err := a.maybeAutoCompact(sess, []Message{}, 5000, false)
+	cp, err := a.maybeAutoCompact(sess, 0, 5000, false)
 	if err != nil || !cp {
 		t.Fatalf("间隔到线应触发全压, cp=%v err=%v", cp, err)
 	}

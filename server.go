@@ -352,8 +352,9 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	a.apiRoute(mux, "POST /api/sessions/{id}/pending", a.handlePending, apiMeta{Summary: "排队坞操作", Params: "action=remove|steer|move|pause|resume", Perm: permWorkspace})
 	a.apiRoute(mux, "POST /api/sessions/{id}/compact", a.handleCompact, apiMeta{Summary: "手动压缩会话历史为摘要（模型摘要后台执行，立即返回）", Params: "upTo=压缩到哪条", Perm: permWorkspace})
 	// 右键上下文菜单「提前自动压缩」：对当前会话手动点火一次自动压缩线路
-	//（autoCompactKick），与上面的手动全量压缩是并存的两条线路。
-	a.apiRoute(mux, "POST /api/sessions/{id}/autocompact", a.handleAutoCompact, apiMeta{Summary: "提前自动压缩：不等阈值到点，按设置的保留字数手动点火一次自动压缩线路", Perm: permWorkspace})
+	//（autoCompactKick，按设置的压缩方式选路），与上面的手动全量压缩是
+	// 并存的两条线路。
+	a.apiRoute(mux, "POST /api/sessions/{id}/autocompact", a.handleAutoCompact, apiMeta{Summary: "提前自动压缩：不等阈值到点，按设置的压缩方式与保留字数手动点火一次自动压缩线路", Perm: permWorkspace})
 	// 设置 · 对话历史与压缩：长期助理主对话按「版本」管理（见 assistant_versions.go）。
 	// 当前是哪一版由库里的指针决定，前端只照版本清单显示与切换；压缩固定走
 	// 模型摘要；清空只作用于当前这一版（设置页已换成「新建一版」，接口留着）。
@@ -2795,9 +2796,9 @@ func (a *App) startupIntegrityLabelRestore(primary string) {
 }
 
 // handleCompact 手动压缩：按按钮位置（body.upTo）压缩该回合及更早的内容。
-// CompactMode（设置页「手动压缩按钮的默认行为」）决定走哪条路：rule 即时规则
-// 折叠（零模型调用，毫秒级）；llm 生成覆盖到该轮的摘要。空请求体时按自动压缩
-// 的同一字数预算划保留范围。已有摘要永不重压，多次叠加。
+// CompactMode（设置页「压缩方式」）决定走哪条路：rule 即时规则折叠（零模型
+// 调用，毫秒级）；llm 生成覆盖到该轮的摘要。空请求体时按自动压缩的同一
+// 字数预算划保留范围。已有摘要永不重压，多次叠加。
 func (a *App) handleCompact(w http.ResponseWriter, r *http.Request) {
 	m := a.sessionFromPath(w, r)
 	if m == nil {
@@ -2926,22 +2927,26 @@ func (a *App) handleAutoCompact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": 1, "scope": "auto", "folded": folded})
 }
 
-// autoCompactKick 提前点火一次自动压缩线路（通道选择、先后顺序、调用参数与
-// 阈值触发一字不差，只是不做「到没到阈值」的判定）：规则通道零模型调用、
-// 同步折完即返回；模型摘要通道返回 async=true 由调用方放后台（同一会话级
-// 互斥与事件通知，见 summarizeAsync）。规则通道折到内容即止（与自动线路
-// 同样提前返回，不再试摘要）；两通道都没启用时报错，通道启用但预算内没东西
-// 可压的报错由下层透传（没有可折叠的回合 / 没有可压缩的区间）。
+// autoCompactKick 提前点火一次自动压缩线路，按设置的压缩方式（CompactMode）
+// 选路——与 maybeAutoCompact 自动触发同一选路（2026-12-10 用户口径：设置
+// 「模型摘要」时这条线路不再被规则通道抢跑）：llm 直接走模型摘要（CompactLlmPct
+// 只管自动触发的时机，「提前」点火不受阈值挡）；rule 保持规则通道优先，折无可
+// 折回落摘要兜底。规则通道零模型调用、同步折完即返回；模型摘要通道返回
+// async=true 由调用方放后台（同一会话级互斥与事件通知，见 summarizeAsync）。
+// 规则通道折到内容即止（与自动线路同样提前返回，不再试摘要）；rule 模式下
+// 两个通道都没启用时报错，通道启用但预算内没东西可压的报错由下层透传
+//（没有可折叠的回合 / 没有可压缩的区间）。
 func (a *App) autoCompactKick(m *SessionMeta) (folded int, async bool, err error) {
-	if a.Cfg.CompactInterval > 0 {
+	if a.Cfg.CompactMode != "rule" {
+		// llm（模型摘要）：直接走摘要线路；llm 模式下规则间隔不参与提前点火
+	} else if a.Cfg.CompactInterval > 0 {
 		if folded = a.ruleCompactAuto(m, -1); folded > 0 {
 			return folded, false, nil
 		}
 		if a.Cfg.CompactLlmPct <= 0 {
 			return 0, false, fmt.Errorf("没有可折叠的回合（保留最近约 %d 字）", a.Cfg.KeepChars)
 		}
-	}
-	if a.Cfg.CompactLlmPct <= 0 {
+	} else if a.Cfg.CompactLlmPct <= 0 {
 		return 0, false, fmt.Errorf("自动压缩未启用：在 设置 · 对话历史与压缩 里把「规则压缩间隔」或「模型摘要阈值」设为大于 0")
 	}
 	if a.compactBusyOf(m.ID) {
