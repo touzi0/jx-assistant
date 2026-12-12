@@ -415,19 +415,33 @@ func (a *App) loadAttachment(rel string) ([]byte, string, error) {
 	return data, mt, nil
 }
 
-// inlineCache 老版本入库、没经过体检的大图：内联时现场缩一次并按附件路径
-// 缓存（同一张图在上下文里会随每一步请求反复出现，不能每步都重缩）。App
-// 级，不随会话；值是「缩后仍超预算」的也照样缓存（空字节），避免反复尝试。
-var inlineCache sync.Map // rel → []byte（已缩好的字节；空=不可内联）
+// inlineCache 老版本入库、没经过体检的大图：内联时现场缩一次并按缓存键缓存
+// （同一张图在上下文里会随每一步请求反复出现，不能每步都重缩）。App 级，不随
+// 会话；值是「缩后仍超预算」的也照样缓存（空字节），避免反复尝试。信封路径的
+// 键是附件相对路径；多模态消息里的图没有附件路径，键用 "mm:"+内容哈希。
+var inlineCache sync.Map // string → []byte（已缩好的字节；空=不可内联）
 
-// inlineSized 取内联用字节：预算内的原样返回；超预算的走 fitForInline 缩一次。
-// 返回 ok=false 表示这张图给不了模型（webp 这类解不了码又超预算的）。
+// inlineDimsOK 内联口径的「原样可用」判定：字节在预算内且边长不超上限。
+// 解不出宽高的（webp 没有标准库解码器）只看字节——fitForInline 同口径。
+func inlineDimsOK(raw []byte) bool {
+	if base64Len(len(raw)) > attachmentMaxInlineB64 {
+		return false
+	}
+	w, h := imageDims(raw)
+	return w <= 0 || h <= 0 || max(w, h) <= attachmentMaxEdge
+}
+
+// inlineSized 取内联用字节：预算与边长双合规的（老图里也有「字节小但边长
+// 超限」的）原样返回；任一超限的走 fitForInline 缩一次并缓存。返回 ok=false
+// 表示这张图给不了模型（webp 这类解不了码又超预算的、像素超限的——解码一张
+// 上亿像素的图要几百 MB 内存，不值得）。fitForInline 的错误不再忽略：超像素
+// 图曾把 nil 字节当 ok=true 返回，请求体里出现空 data URL 被网关 400 拒收。
 func (a *App) inlineSized(rel string) (data []byte, mt string, ok bool) {
 	raw, mt, err := a.loadAttachment(rel)
 	if err != nil {
 		return nil, "", false
 	}
-	if base64Len(len(raw)) <= attachmentMaxInlineB64 {
+	if inlineDimsOK(raw) {
 		return raw, mt, true
 	}
 	if v, hit := inlineCache.Load(rel); hit {
@@ -436,8 +450,8 @@ func (a *App) inlineSized(rel string) (data []byte, mt string, ok bool) {
 		}
 		return nil, "", false
 	}
-	shrunk, smt, _ := fitForInline(raw, mt)
-	if base64Len(len(shrunk)) > attachmentMaxInlineB64 {
+	shrunk, smt, ferr := fitForInline(raw, mt)
+	if ferr != nil || base64Len(len(shrunk)) > attachmentMaxInlineB64 {
 		inlineCache.Store(rel, []byte{})
 		return nil, "", false
 	}
@@ -465,6 +479,176 @@ func inlineNote(att *Attachment, target LLMTarget) string {
 		return fmt.Sprintf("\n（原图 %s，已缩到 %d×%d 后内联给你，细节看不清时可用 OCR 工具识别原文）", att.ShrunkFrom, att.Width, att.Height)
 	}
 	return ""
+}
+
+// parseDataURL 解出 data:image/…;base64,… 的媒体类型与字节。只认 base64 形态
+// 的图片 data URL；http(s) 与非 base64 的返回 false（调用方原样保留不动）。
+func parseDataURL(u string) (mt string, data []byte, ok bool) {
+	const prefix = "data:"
+	if !strings.HasPrefix(u, prefix) {
+		return "", nil, false
+	}
+	head, payload, cut := strings.Cut(strings.TrimPrefix(u, prefix), ",")
+	if !cut {
+		return "", nil, false
+	}
+	mt = strings.TrimSpace(strings.Split(head, ";")[0])
+	if !strings.HasPrefix(mt, "image/") || !strings.HasSuffix(head, "base64") {
+		return "", nil, false
+	}
+	b, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", nil, false
+	}
+	return mt, b, true
+}
+
+// gateMultipartImages 把消息 content 里躺着的图片 base64（多模态 image_url
+// 块——历史消息里的形态）过一遍内联闸门：合规的原样保留（不重编码，字节
+// 不动，前缀缓存不受影响）；超预算或超边长的现场缩一次并按内容哈希缓存；
+// 缩不动的换成一行文字标注（不能让模型以为它「看过」）。这是请求组装的
+// 最后一道闸门，与信封路径（inlineSized）同一口径——进请求体的视觉内容
+// 没有例外（2026-12-11 老板现场：上下文里的大图第一次请求原样发出，网关
+// 400 报「服务暂时异常」，重试才正常——不能靠失败一次来兜）。inlined 是
+// 本次请求已内联的张数（与信封路径共用张数上限），超限的图换成标注。
+// 返回 (新消息, 是否改动)；无图片块或全部合规时返回 (原消息, false)。
+// content 兼容两种形态：内存构造的 []ContentPart 与库读回的 []any(map)，
+// 输出保持原形态。
+func gateMultipartImages(app *App, m Message, inlined *int) (Message, bool) {
+	switch parts := m.Content.(type) {
+	case []ContentPart:
+		out, changed := make([]ContentPart, 0, len(parts)), false
+		for _, p := range parts {
+			if np, ichanged := gateImagePart(app, p, inlined); ichanged {
+				changed = true
+				out = append(out, np)
+			} else {
+				out = append(out, p)
+			}
+		}
+		if !changed {
+			return m, false
+		}
+		m.Content = out
+		return m, true
+	case []any:
+		out, changed := make([]any, 0, len(parts)), false
+		for _, it := range parts {
+			np, ichanged := gateImagePartAny(app, it, inlined)
+			if ichanged {
+				changed = true
+				out = append(out, np)
+			} else {
+				out = append(out, it)
+			}
+		}
+		if !changed {
+			return m, false
+		}
+		m.Content = out
+		return m, true
+	}
+	return m, false
+}
+
+// gateImagePart []ContentPart 形态的单块闸门：缩得动的换 URL，缩不动/超张数
+// 的换文字块；其余原样返回。
+func gateImagePart(app *App, p ContentPart, inlined *int) (ContentPart, bool) {
+	if p.Type != "image_url" || p.ImageURL == nil || p.ImageURL.URL == "" {
+		return p, false
+	}
+	newURL, note, acted := gateDataURL(app, p.ImageURL.URL, inlined)
+	if !acted {
+		return p, false
+	}
+	if note != "" {
+		return ContentPart{Type: "text", Text: note}, true
+	}
+	np := p
+	np.ImageURL = &ImageURL{URL: newURL}
+	return np, true
+}
+
+// gateImagePartAny []any(map) 形态的单块闸门（库读回的消息）：非图片块原样
+// 返回；图片块过 gateDataURL，缩得动的换 URL，缩不动/超张数的换文字块。
+func gateImagePartAny(app *App, it any, inlined *int) (any, bool) {
+	mm, ok := it.(map[string]any)
+	if !ok || mm["type"] != "image_url" {
+		return it, false
+	}
+	u, _ := mm["image_url"].(map[string]any)
+	url, _ := u["url"].(string)
+	if url == "" {
+		return it, false
+	}
+	newURL, note, acted := gateDataURL(app, url, inlined)
+	if !acted {
+		return it, false
+	}
+	if note != "" {
+		return map[string]any{"type": "text", "text": note}, true
+	}
+	nu := map[string]any{}
+	for k, v := range u {
+		nu[k] = v
+	}
+	nu["url"] = newURL
+	nm := map[string]any{}
+	for k, v := range mm {
+		nm[k] = v
+	}
+	nm["image_url"] = nu
+	return nm, true
+}
+
+// gateDataURL 单个图片 data URL 的闸门：合规原样保留（"", "", false）；缩得动
+// 的返回新 data URL（newURL, "", true）；缩不动/超张数的返回标注文案
+// （"", note, true）。inlined 计数由调用方持有（成功内联才 +1）。
+func gateDataURL(app *App, u string, inlined *int) (newURL, note string, acted bool) {
+	mt, raw, ok := parseDataURL(u)
+	if !ok {
+		return "", "", false // 非 data URL / 解不动：原样保留，不碰
+	}
+	if *inlined >= attachmentMaxPerRequest {
+		return "", fmt.Sprintf("（第 %d 张图超出单次内联张数上限（%d），本次没有发给你；需要看内容请让用户分批发送）", *inlined+1, attachmentMaxPerRequest), true
+	}
+	if inlineDimsOK(raw) {
+		*inlined++
+		return "", "", false
+	}
+	key := "mm:" + sha256Hex(raw)
+	if v, hit := inlineCache.Load(key); hit {
+		if b, _ := v.([]byte); len(b) > 0 {
+			*inlined++
+			return dataURL(sniffImageMediaType(b), b), "", true
+		}
+		return "", inlineFailNote(len(raw)), true
+	}
+	shrunk, smt, err := fitForInline(raw, mt)
+	if err != nil || base64Len(len(shrunk)) > attachmentMaxInlineB64 {
+		inlineCache.Store(key, []byte{})
+		return "", inlineFailNote(len(raw)), true
+	}
+	inlineCache.Store(key, shrunk)
+	*inlined++
+	return dataURL(smt, shrunk), "", true
+}
+
+// inlineFailNote 缩不动时的占位说明（对齐 inlineNote 的口径：不能让模型
+// 以为它「看过」这张图）。
+func inlineFailNote(rawLen int) string {
+	return fmt.Sprintf("（这张图 %s 超出模型单图预算且无法本地压缩（格式或像素超限），本次没有发给你；需要看内容请让用户转成 jpg/png，或改用 OCR 识别文字）", humanSize(int64(rawLen)))
+}
+
+// dataURL 拼内联用的 data URL。
+func dataURL(mt string, b []byte) string {
+	return "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(b)
+}
+
+// sha256Hex 字节的内容哈希（缓存键用）。
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // mcpImagesEnvelope 把 MCP 工具结果携带的图片入库为附件并生成注入文本段
@@ -498,7 +682,9 @@ func mcpImagesEnvelope(app *App, images []mcpImage) string {
 
 // inlineImagesForRequest 是发给模型前的最后一步变换：当前模型支持视觉时，
 // 把历史里工具结果携带的图片信封内联为 user 角色的 base64 内容块
-// （紧跟该步全部工具结果之后；部分兼容端不接受 tool 角色直接携带图片）。
+// （紧跟该步全部工具结果之后；部分兼容端不接受 tool 角色直接携带图片）；
+// 消息 content 里直接躺着的多模态 image_url 块（历史消息形态）也在这里过
+// 预算闸门（gateMultipartImages）——进请求体的视觉内容没有例外。
 // 纯文本模型原样返回——信封文本本身就是对图片的描述。超过单次张数上限的
 // 图片留在信封里不内联（最老的先被卸载）；超预算又缩不动的也不内联。
 func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Message {
@@ -517,6 +703,9 @@ func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Messag
 	for _, m := range msgs {
 		if m.Role != "tool" {
 			flush()
+			if m2, changed := gateMultipartImages(app, m, &inlined); changed {
+				m = m2
+			}
 			out = append(out, m)
 			continue
 		}

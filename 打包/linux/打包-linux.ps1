@@ -2,6 +2,7 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File 打包\linux\打包-linux.ps1
 #   powershell ... -NoRuntime     # 只出纯二进制包（无技能区，约 19MB）
+#   powershell ... -Version 20261210-1   # 注入 appVersion（缺省不注入=默认 20261013-1）
 #
 # 产物：打包\linux\jx-assistant-linux-amd64.tar.gz
 #   布局：jx-assistant-linux-amd64 / README-Linux.md / jx-assistant.service 平铺
@@ -18,7 +19,8 @@
 param(
   [string]$OutDir = "$PSScriptRoot",
   [switch]$NoRuntime,
-  [string]$WSLDistro = "Ubuntu-24.04"
+  [string]$WSLDistro = "Ubuntu-24.04",
+  [string]$Version = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,9 +40,22 @@ New-Item $stage -ItemType Directory | Out-Null
 
 Write-Host "== 交叉编译 linux/amd64"
 $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
-go build -trimpath -ldflags "-s -w" -o (Join-Path $stage 'jx-assistant-linux-amd64') .
+# appVersion 注入与 Windows/mac 打包同律（-X main.appVersion=<版本>）：传 -Version 时
+# 产物自检必须命中版本串，扫不到=注入丢失，拒绝出包（对齐 打包安装包.ps1 口径）。
+$ldflags = "-s -w"
+if ($Version) { $ldflags = "$ldflags -X main.appVersion=$Version" }
+go build -trimpath -ldflags $ldflags -o (Join-Path $stage 'jx-assistant-linux-amd64') .
 if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
 $env:GOOS = ''; $env:GOARCH = ''; $env:CGO_ENABLED = ''
+if ($Version) {
+  $binPath = Join-Path $stage 'jx-assistant-linux-amd64'
+  $bytes = [IO.File]::ReadAllBytes($binPath)
+  $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+  if ($ascii.IndexOf($Version) -lt 0) {
+    throw "产物里扫不到版本串「$Version」——appVersion 注入丢失，拒绝出包"
+  }
+  Write-Host "版本自检: 产物含版本串 $Version"
+}
 
 Copy-Item (Join-Path $OutDir 'README-Linux.md') $stage
 Copy-Item (Join-Path $OutDir 'jx-assistant.service') $stage

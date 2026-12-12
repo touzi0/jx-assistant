@@ -135,6 +135,12 @@ func TestRunPythonSandboxBlocksOutsideWrite(t *testing.T) {
 	if !strings.Contains(combined, "denied") && !strings.Contains(combined, "PermissionError") {
 		t.Fatalf("workspace-write 档写工作区外应被沙箱拒绝:\n%s\nerr=%v", out, err)
 	}
+	// [sandbox: …] marker 必须真的送达模型侧（runChild → runDeniedMarker 链路）：
+	// 漏了的话模型只看到 traceback、错过同轮升级出路——2026-12-11 用户主诉
+	// 「run_python 收不到沙箱拒绝通知」的排查起点。
+	if !strings.Contains(combined, "[sandbox: file access denied") {
+		t.Fatalf("拒绝输出应带 [sandbox: …] marker 与升级出路:\n%s\nerr=%v", out, err)
+	}
 }
 
 func TestCleanupPySessionDirs(t *testing.T) {

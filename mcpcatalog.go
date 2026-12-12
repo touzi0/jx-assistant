@@ -54,7 +54,7 @@ var mcpCatalog = []*mcpCatalogItem{
 		Requirement: "本机装有 SolidWorks（建模工具调用经 COM 驱动；未装软件时服务器可启动但建模调用会失败）",
 		install: func(r *MCPServersRegistry) (string, []string, error) {
 			dst := filepath.Join(r.Root(), "solidworks")
-			if err := mcpFetchRepo(dst, "yimu0824", "solidworks-mcp"); err != nil {
+			if err := mcpFetchRepo(dst, "yimu0824", "solidworks-mcp", "server.py", "sw_bridge.py"); err != nil {
 				return "", nil, err
 			}
 			// 上游代码按 mcp 1.x 低层 API 写（mcp 2.x 改了 Server 装饰器），
@@ -84,7 +84,7 @@ var mcpCatalog = []*mcpCatalogItem{
 		Requirement: "本机装有中望 ZWCAD 或 AutoCAD 等任一受支持 CAD，使用前先打开它",
 		install: func(r *MCPServersRegistry) (string, []string, error) {
 			dst := filepath.Join(r.Root(), "multicad")
-			if err := mcpFetchRepo(dst, "AnCode666", "multiCAD-mcp"); err != nil {
+			if err := mcpFetchRepo(dst, "AnCode666", "multiCAD-mcp", "src/server.py"); err != nil {
 				return "", nil, err
 			}
 			// 依赖清单取自 pyproject（flat 布局，pip install . 会因多顶层模块
@@ -197,7 +197,7 @@ var mcpCatalog = []*mcpCatalogItem{
 		Requirement: "本机装有 AutoCAD 并打开（经 pyautocad/COM 驱动）",
 		install: func(r *MCPServersRegistry) (string, []string, error) {
 			dst := filepath.Join(r.Root(), "autocad")
-			if err := mcpFetchRepo(dst, "vigneshpbmenon", "autocad-mcp-server"); err != nil {
+			if err := mcpFetchRepo(dst, "vigneshpbmenon", "autocad-mcp-server", "server.py"); err != nil {
 				return "", nil, err
 			}
 			// 上游 requirements 写的 pyautocad>=2.0.0 不存在（PyPI 最高
@@ -270,9 +270,14 @@ func (r *MCPServersRegistry) InstallCatalog(id string) (string, []string, error)
 // ---------- 安装器基础设施 ----------
 
 // mcpFetchRepo 从 GitHub codeload 拉 tar.gz 源码包解压到 dst（main/master
-// 依次尝试）；dst 已有内容则视为已下载直接复用（重装不重复下载）。
-func mcpFetchRepo(dst, owner, repo string) error {
-	if entries, err := os.ReadDir(dst); err == nil && len(entries) > 0 {
+// 依次尝试）；dst 已完整下载则直接复用（重装不重复下载）。
+//
+// 「完整」不能只看目录非空：曾被清理软件/杀软/手工清理删剩几个 .pyd/.dll 的
+// 半残目录，非空判定会让安装器以为已就位、永远不再拉源码（表现为连接器启动
+// 即退出、MCP 报 EOF，怎么重装都好不了）。所以这里要求关键文件齐全，且存在
+// .venv 时要求 venv 结构完整（pyvenv.cfg 在）。
+func mcpFetchRepo(dst, owner, repo string, mustExist ...string) error {
+	if entries, err := os.ReadDir(dst); err == nil && len(entries) > 0 && mcpRepoIntact(dst, mustExist) {
 		return nil // 已就位
 	}
 	if err := os.RemoveAll(dst); err != nil {
@@ -308,6 +313,23 @@ func mcpFetchRepo(dst, owner, repo string) error {
 		return nil
 	}
 	return fmt.Errorf("下载 %s/%s 失败（codeload main/master 均未成功）: %w", owner, repo, lastErr)
+}
+
+// mcpRepoIntact 判断连接器目录是否真的完整：关键文件都在，并且如果已经有
+// .venv，就得是建好的虚拟环境（缺 pyvenv.cfg 的 .venv 是残缺品，pip 跑不起来）。
+func mcpRepoIntact(dst string, mustExist []string) bool {
+	for _, rel := range mustExist {
+		if _, err := os.Stat(filepath.Join(dst, filepath.FromSlash(rel))); err != nil {
+			return false
+		}
+	}
+	venv := filepath.Join(dst, ".venv")
+	if st, err := os.Stat(venv); err == nil && st.IsDir() {
+		if _, err := os.Stat(filepath.Join(venv, "pyvenv.cfg")); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // mcpExtractTarGz 解 tar.gz 流到 dst，剥掉 GitHub 包的第一层目录。

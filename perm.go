@@ -730,6 +730,18 @@ func browserLaunchHit(cmd string) string {
 	return ""
 }
 
+// comLaunchRe COM 启动特征：PowerShell 的 New-Object -ComObject（含
+// -ComObject: 冒号形态）与 GetTypeFromProgID 反射形态。cscript/vbs 的
+// CreateObject 藏在脚本文件内容里，命令面看不见，不硬猜。
+var comLaunchRe = regexp.MustCompile(`(?i)(-comobject\b|\bGetTypeFromProgID\b)`)
+
+// comLaunchHit 命令试图创建 COM 对象时 true。与 browserLaunchHit 同一层
+// 「确定性失败路径的快速失败」：受限令牌沙箱内 COM 客户端挂起或报 429，
+// 直接跑只会换来超时与模型误判「命令通道坏了」；COM 的正道是 run_python
+// 的 com 通道（office_skill kind=com 分册）。不是安全预检（与危险命令护栏
+// 语义不同），full 档不拦——沙箱外 COM 可以正常跑。
+func comLaunchHit(cmd string) bool { return comLaunchRe.MatchString(cmd) }
+
 // ---------- 危险命令护栏（可开关组件） ----------
 
 // destructiveCmds 危险命令拦截表：不可逆破坏在任何模式下都拒绝。
@@ -1205,6 +1217,14 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 					"它们由助手进程直接驱动本机 Edge/Chrome，不经命令沙箱，当前权限档即可用；若「操作浏览器」能力未开启，重试 browser_* 时带 request_capability=true 与一句 justification 向用户申请。"+
 					"不要改试其他浏览器命令或参数（沙箱内同样必败）；确有「必须在命令行里跑浏览器」的罕见场景，才带 sandbox_permissions=full 申请沙箱外执行（弹审批由用户决定）。",
 					policy, name)
+			}
+			// COM 预拦（与浏览器预拦同一层、同一理由）：沙箱内 New-Object
+			// -ComObject 挂起或报 429，白跑换超时。指路 com 通道而不是升级。
+			if comLaunchHit(act.Command) {
+				return nil, fmt.Errorf("[sandbox: COM automation blocked under %s mode]\n"+
+					"命令试图创建 COM 对象（New-Object -ComObject / GetTypeFromProgID），已被预拦、没有执行：受限令牌沙箱内 COM 客户端会挂起或报 429，跑了只会超时白等。\n"+
+					"出路：COM 驱动 Office/WPS/其他软件一律走 run_python 的 com 通道——先调 office_skill(kind=com) 取分册指南（含 ProgID 与纪律）；"+
+					"docx/xlsx/pptx 常规处理用 openpyxl/python-docx/python-pptx（无需 COM）。不要为跑 COM 申请 sandbox_permissions 升级。", policy)
 			}
 		}
 		return t.app.issueGrant(t.sess.ID, act.Tool, "exec", truncateRunes(act.Command, 200), policy), nil

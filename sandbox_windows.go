@@ -587,6 +587,37 @@ func (c *confinedChild) kill() {
 	windows.TerminateProcess(c.proc, 1)
 }
 
+// joBasicAccounting 对应 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION（class=1）。
+// 只为取 ActiveProcesses：主进程已 Wait 返回后查询，剩的就是「命令结束时
+// 还活着的子进程」——kill-on-close 收口即将把它们清掉。
+type joBasicAccounting struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
+var procQueryInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryInformationJobObject")
+
+// lingeringProcs 此刻仍挂在 Job 里的进程数（主进程已退出、cleanup 未调用时
+// 调用）。查询失败按 0：收口注记是可观测性增强，不做硬保证。
+func (c *confinedChild) lingeringProcs() int {
+	if c == nil || c.job == 0 {
+		return 0
+	}
+	var info joBasicAccounting
+	r1, _, _ := procQueryInformationJobObject.Call(
+		uintptr(c.job), 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
+	if r1 == 0 {
+		return 0
+	}
+	return int(info.ActiveProcesses)
+}
+
 // cleanup 释放句柄并删除私有临时目录（授权 ACE 随目录消失）。
 // 关闭 Job 句柄即触发 kill-on-close：子进程派生的残留孙进程一并清场。
 func (c *confinedChild) cleanup() {
@@ -911,6 +942,10 @@ func spawnConfinedWindows(ctx context.Context, r sandboxRun) (string, error) {
 	var buf syncBuffer
 	go child.drain(&buf)
 	timedOut := child.wait(ctx, r.Timeout)
+	// 收口前查残留：命令主体已退出但 Job 里还有活着的子进程（Start-Process
+	// 脱离 shell 的 GUI 程序、adb server 这类守护进程），cleanup 的 kill-on-close
+	// 会把它们清掉——不注明的话模型只看到「命令成功」而程序凭空消失。
+	lingering := child.lingeringProcs()
 	res := strings.TrimRight(decodeCmdOutput(buf.Bytes()), "\r\n")
 	if len(res) > 64*1024 {
 		// 解码后按字节切会切断末尾一个字符、产出非法 UTF-8；对齐到字符边界再截（H1 形态之一）。
@@ -918,6 +953,9 @@ func spawnConfinedWindows(ctx context.Context, r sandboxRun) (string, error) {
 	}
 	if timedOut {
 		res += "\n[命令超时或被取消，已终止]"
+	}
+	if lingering > 0 {
+		res += "\n" + lingeringProcNote(lingering)
 	}
 	if strings.TrimSpace(res) == "" {
 		res = "（命令执行完成，无输出）"

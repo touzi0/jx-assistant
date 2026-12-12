@@ -199,7 +199,13 @@ Python 依赖按「谁用谁带走」归位，禁止混装：
   换纯文本模型才「好了」）。现在 `storeAttachment` 入库前统一 `fitForInline`：
   单图 base64 ≤ 400K 字符、最大边 ≤ 2048（必要时降质再降分辨率，PNG 截图缩边后
   仍存 PNG，EXIF 转正），解不了码又超预算的 webp 不内联并在结果里说明；
-  `inlineSized` 对老版本入库的大图现场缩一次并缓存；**历史查询与折叠视图这类
+  `inlineSized` 对老版本入库的大图现场缩一次并缓存（口径与入库体检一致：
+  字节与边长双合规才原样用；`fitForInline` 的错误不忽略——超像素图曾把 nil
+  字节当 ok 返回，请求体里出现空 data URL）；**消息 content 里躺着的多模态
+  image_url base64（历史消息形态）同在 `inlineImagesForRequest` 过闸门**
+  （`gateMultipartImages`，2026-12-11 老板现场：上下文里的大图第一次请求
+  原样发出被网关 400，不能靠失败一次重试来兜——合规图原样保留不重编码、
+  超限现场缩并按内容哈希缓存、缩不动换文字标注）；**历史查询与折叠视图这类
   「文字回看」一律把信封换成引用标注**（`replaceImageEnvelopes`），不带原图；
   网关 413 与带图的 400/415/422 不重试、报错条带图片线索。本机复现时四个视觉
   模型都吞下了 8MB 请求——拒收是那台机器的网关/模型特有的，所以闸门必须在本端。
@@ -564,6 +570,11 @@ WebView2 内核渲染（浏览器组件已全部内嵌进 exe，整个程序就
   服务的正道是 `run_in_background`（命令直接写服务本体，作业挂 kill-on-close
   Job、台账登记、进度面板可见可停）；`Start-Process` 类脱离 shell 的进程
   会随命令结束连坐清理——runUnconfinedLocal 的 ErrWaitDelay 提示会指路。
+  2026-12-11 起两条前台路径（沙箱 `spawnConfinedWindows` / 完全访问
+  `runUnconfinedLocal`）都在收口前用 Job 会计信息（QueryInformationJobObject
+  的 ActiveProcesses）查存活子进程，>0 时附 `lingeringProcNote` 注记：
+  被终止数 + 出路（run_in_background 服务本体长驻 / windows-mcp 启动应用
+  开可见软件）——不再静默清场，模型对着「命令成功但软件没开起来」猜。
 - **敏感字段静态加密**：API Key 与 SSH 密码落盘前 DPAPI 加密
   （`dpapi:v1:` 前缀，绑定当前 Windows 用户），读取时透明解密、首启自动
   迁移——沙箱读不受限语义下 `type config.json` 看到的只是密文。
@@ -654,6 +665,21 @@ WebView2 内核渲染（浏览器组件已全部内嵌进 exe，整个程序就
   对着空输出反复重试打扰用户。full 档（用户知情批准的沙箱外执行）不拦。
   这条已写进环境快照的「能力」段（`agent.go` `envPrompt`：开关状态逐项列出，关着时
   说明后果与正确出路）。
+- **沙箱内 COM 预拦**（2026-12-11，与浏览器预拦同层「确定性失败路径的快速失败」）：
+  run_command 侧 `comLaunchHit`（`New-Object -ComObject` / `GetTypeFromProgID`）在
+  authorize exec 分支拦；run_python 侧 `pySandboxPrecheck` 扫脚本内容（win32com/
+  comtypes/pythoncom/xlwings、EnsureDispatch/GetActiveObject 等调用、Office/WPS
+  ProgID 字符串；刻意不收裸 `Dispatch(`——大小写不敏感下会误伤脚本自定义的
+  dispatch() 函数），code 与 path 重跑都生效，放在联网装配运行时之前秒回。
+  动机：受限令牌下 COM 客户端挂起或报 429，直接跑只会换来 60 秒超时与模型
+  误判「命令通道坏了」（用户 2026-12-11 主诉）；报错指路 office_skill(kind=com)
+  的 com 通道，明示不要为跑 COM 申请升级。com=true 与 full 档不拦。同款预检
+  也拦脚本里的浏览器/GUI 启动（复用 browserLaunchRes + webbrowser.open /
+  os.startfile），指路 browser_* / windows-mcp 启动应用。
+- **后台回报的拒绝 marker**（2026-12-11）：`reportPythonJob` / `reportCommandJob`
+  的自动回报正文补 `runDeniedMarker`（对齐 job_output 的既有口径）——后台
+  脚本被沙箱拒时，模型的第一入口（【后台脚本回报】）就能看到标记与同轮
+  升级出路，不用主动 job_output 才发现。
   **能力门控有自己的升级参数**（`perm.go` `requireCapability`）：能力关着被拦后，
   模型同轮带 `request_capability=true` + `justification` 重试同一工具即弹审批卡——
   「允许」=本次放行（不点亮开关），「始终允许」=点亮对应能力开关（常设授权）。
@@ -1296,11 +1322,20 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 工具过程）与进上下文的中断卡片（见下）。正常完成**不产生任何附加内容**；模型调用因
 网络失败（连接失败/超时/流中断/网关 5xx/限流 429）先**自动重试**：总共尝试 5 次（间隔
 1s/2s/3s/4s 递增，输入区上方提示条显示进度，期间可随时点停止），仍不通才收手；请求级
-错误（鉴权失败/余额不足/模型不存在）与上下文超限不自动重试。自动重试耗尽后：**一个字
+错误（鉴权失败/余额不足/模型不存在）与上下文超限不自动重试。调用成功但**只返回了思考、
+没有任何正文与工具调用**（或干脆空响应——部分模型/网关间歇性这样收尾）同样**自动重试**
+（2026-12-11 老板要求）：独立计数 `thinkingRetries=2` 次（每次都是完整的计费调用，代价
+比网络重试高，收紧）；重试**不带上一次的不完整思考**——它没落库、也不在本步的请求里，
+模型从上一次成功收口的历史重新作答，不是接着半截思考往下想（老板口径：重试要排除掉
+最后那条不完整信息）；耗尽后收尾为 `errContentless`（报错文案带重试次数）进报错条，
+上一次的思考行落库只给前端折叠展示、组装时空正文行整行跳过，模型永远见不到它。
+自动重试耗尽后：**一个字
 没出就失败**的（余额不足、限流、鉴权失败、连不上、超时，以及模型一条都没输出、只出
 思考、达到最大步数）显示在**输入框上方的报错条**里：原样呈现模型侧返回的原因，配重试
 按钮（`POST /retry`——不重复落库用户消息，直接带着当前上下文再跑一轮；连接类错误按钮叫
-「重试连接」，其余叫「重试」，类型码 `errorKind=conn|other`）与关闭按钮；**输出到一半才
+「重试连接」，其余叫「重试」，类型码 `errorKind=conn|other`；只返回思考与步数上限按
+`runErrKindOf` 的错误类型显式归 `other`——不是连接问题，别误导用户去查网络）与关闭按钮；
+**输出到一半才
 断**的归「继续」（见下文中断卡片的【执行中断】）。重试开始时会
 先补齐历史里残留的悬空工具结尾（`repairDanglingToolCalls`），保证重发的历史配对完整。
 报错原因存在服务端会话上（内存缓存 + meta 表 `sessdata:runerror:<id>`，**服务重启后还在**），
@@ -1441,8 +1476,11 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
   划界、点火不受阈值挡）；设置页「压缩当前版本」固定模型摘要。
   模型阈值的**判定口径与前端上下文面板同源**（requestEstTokens：消息+工具
   目录的完整请求估算，agent.go 步中用 Assemble 产物、轮末用 buildContext+sys
-  补齐）——判定用的量与显示给用户的百分比必须一致，此前判定只算消息（漏
-  工具目录、轮末还漏系统提示词），面板超线而判定不到线，永远不触发。
+  补齐；面板 contextStats 的 total 同样基于 buildContext 的真实组装输出+工具
+  目录，不再自己重放组装规则——2026-12-11 老板主对话实测旧重放口径比真实
+  请求虚高 2.6 万 token：残缺工具配对（repairToolPairing 剔除的孤儿响应/悬空
+  调用）与只留思考的空正文行被面板计入而实际请求不发，面板 92.3% 显示超线、
+  判定 89.7% 不到线，仍不触发）——判定用的量与显示给用户的百分比必须一致。
 - **规则压缩**（零模型调用）：把保留窗口之外的历史折叠落库。保留窗口从最新
   往前累计 KeepChars 字（默认 10 万），预算耗尽处（命中点）所在的轮**整轮保留**
   ——轮首可以是用户消息，也可以是长期助理转发消息（report/aiuser，同权开轮），

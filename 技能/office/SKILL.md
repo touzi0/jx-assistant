@@ -22,6 +22,9 @@ pptx → `python-pptx`。由助手的 `office_skill` 工具获取对应分册要
 - **生成后必须跑结构校验**（见下），校验通过才算完成。
 - 校验器只保证包结构与文字内容；分页、截断、字体渲染它管不了，
   交付前把摘要与用户需求对一遍。
+- 不要用「打开软件」来查看/校验文档：读内容用 read 与下面的结构校验
+  命令；要给用户看时，交付后由他自己打开，或用 windows-mcp 的启动应用
+  打开——别反复起停 Office 在用户桌面弹窗。
 
 ## docx 分册要点
 
@@ -64,9 +67,19 @@ pptx → `python-pptx`。由助手的 `office_skill` 工具获取对应分册要
   PPT=`PowerPoint.Application`；WPS 文字/表格/演示=`KWPS.Application` /
   `Ket.Application` / `KWPP.Application`（拿不准用 com-probe 技能探测）。
   报「无效的类字符串」= 该软件未装或 ProgID 不对，换一个或如实告知用户。
-- 纪律：`Visible=False`、`DisplayAlerts=False`；try/finally 里必须
-  `Quit()`（漏了会残留 WINWORD/WPS 进程占住文件句柄）；改既有文件前先
-  snapshot_file 打快照。
+- 纪律：`Visible=False`、`DisplayAlerts=False`（后台用，不在用户桌面弹窗）；
+  改既有文件前先 snapshot_file 打快照。
+- **复用与收尾（别反复起停 Office）**：每 Dispatch 一次就是启动一个全新
+  Excel/Word 进程（要数秒、慢，还可能在用户桌面弹窗）。同一任务的多个
+  操作优先合并进**一个脚本**做完：一次 Dispatch、结尾一次 Quit。必须分
+  多步时：首步 Dispatch 起实例并在结尾**不 Quit**（脚本注释写明留给后续
+  步骤复用），把实例主窗口句柄 `app.Hwnd` 记进 .jxai/tmp/<会话id>/ 下的
+  小文件；后续脚本用 `win32com.client.GetActiveObject("Excel.Application")`
+  接上同一实例——接之前核对 Hwnd 与记录一致（防止接到用户自己开的
+  Excel；不一致就新起实例并更新记录）；整个系列完成（交付前）跑最后
+  一步只做 Quit 收尾。引擎不会自动清理残留的 Office 进程（分不清用户
+  自己开的），「系列结束必 Quit」是硬纪律——漏了会残留 WINWORD/WPS
+  进程占住文件句柄。
 - 常规套路：老 .doc 先 `SaveAs` 另存 .docx（wdFormatXMLDocument=16）、
   .xls 另存 .xlsx（xlWorkbookDefault=51），再交给 python-docx/openpyxl 处理；
   转换必有细节损耗，重要版式先向用户说明。

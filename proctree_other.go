@@ -35,3 +35,7 @@ func armTreeKill(cmd *exec.Cmd) *procTree {
 func (t *procTree) attach(*exec.Cmd) {} // 进程组由内核维护，无需挂接
 
 func (t *procTree) finish() {} // 无 job 句柄；组内残留进程随组语义自然收
+
+// lingering 非 Windows 无 Job 句柄可查：残留注记是 Windows 专属的可观测性
+// 增强，这里恒 0（调用方据此跳过）。
+func (t *procTree) lingering() int { return 0 }

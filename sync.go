@@ -72,8 +72,9 @@ type announcePayload struct {
 	// RegistryURL 总服务器地址（服务端「模型」页签配置，空=不下发）：收到即覆盖
 	// 本地设置里的「总服务器地址」——公司换总服务器不用逐台改客户端（2026-10-29）。
 	RegistryURL string `json:"registryURL,omitempty"`
-	// RelayHost / RelayPort 远程接入（公网中继）的网关：服务端下发。客户端只在"当前值
-	// 还是出厂默认 jxaizz.com"时才跟随，手改过的不动（2026-10-29）。
+	// RelayHost / RelayPort 远程接入（公网中继）的网关：服务端下发。客户端只在
+	// 网关尚未配置（Host 空）时才跟随，手改/向导配过的保留（2026-10-29 口径）；
+	// 落位即重建中继连接（2026-12-11：拿到公司地址必须自动连，不等手动开关）。
 	RelayHost string `json:"relayHost,omitempty"`
 	RelayPort int    `json:"relayPort,omitempty"`
 	// Quota 该员工的额度快照（按人下发：剩余/已用/重置规则/下次重置，见服务端
@@ -249,8 +250,8 @@ func applyAnnounce(a *App, ann *announcePayload, server string, fromPublic bool)
 		changed = append(changed, "公司名→"+ann.Company)
 	}
 	// 企业小程序地址不再随公告下发（2026-11-03 用户口径）：一律从市场地址推导，
-	// 远程接入网关：出厂默认（jxaizz.com）才跟随服务端下发，手改过的保留
-	// 网关尚未配置（空）才跟随服务端下发；配过的（手改/向导）保留
+	// 远程接入网关：网关尚未配置（空）才跟随服务端下发；配过的（手改/向导）保留
+	oldRA := a.Cfg.RemoteAccess // 快照：本公告若落位了网关地址，收尾要重建中继连接
 	if ann.RelayHost != "" && a.Cfg.RemoteAccess.Host == "" {
 		if a.Cfg.RemoteAccess.Host != ann.RelayHost {
 			a.Cfg.RemoteAccess.Host = ann.RelayHost
@@ -332,6 +333,12 @@ func applyAnnounce(a *App, ann *announcePayload, server string, fromPublic bool)
 		return
 	}
 	log.Printf("[公司同步] 已跟随服务端变化：%s", strings.Join(changed, "、"))
+	// 网关地址在本次公告被落位（新装机首轮同步「拿到公司地址」的这一刻）：
+	// 立即重建中继连接，不等用户手动开关（与 wizard.go applyProvisionPayload
+	// 同一口径——2026-12-11 用户口径：拿到公司地址必须自动连网关）
+	if a.Cfg.RemoteAccess != oldRA {
+		a.syncRemoteAccess()
+	}
 	a.broadcast(Event{Type: "providers"}) // 模型清单变了：前端刷新模型菜单
 }
 

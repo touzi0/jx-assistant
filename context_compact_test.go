@@ -696,6 +696,61 @@ func TestMaybeAutoCompactEstMatchesPanelTotal(t *testing.T) {
 	}
 }
 
+// 2026-12-11 修的口径回归：contextStats 的 total 必须基于 buildContext 的
+// 真实组装输出（与判定/请求同一条路径），不能自己重放组装规则——重放漏了
+// 组装侧剔除（repairToolPairing 丢的孤儿响应/悬空调用、空正文跳过的只留思考行），
+// 面板比实际请求虚高（老板主对话实测虚高 26325 token：面板 92.3% 显示超线而
+// 判定 89.7% 不到线、自动压缩永不触发）。这里专造三类残缺行锁口径。
+func TestContextStatsMatchesRequestWithDanglingRows(t *testing.T) {
+	a := newCompactTestApp(t)
+	a.initRuntime()
+	sess := &SessionMeta{ID: "dangling", Mode: "task", Workspace: a.Cfg.Workspace}
+	if err := a.Store.Create(sess); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, a, "dangling", "正常轮", true) // 配对完整的基线
+	// ① 孤儿 tool 响应：库里存在、组装修复时整条丢弃（面板旧口径照算）
+	if err := a.Store.AppendRow(sess.ID, &StoredMessage{
+		Message: Message{Role: "tool", Content: "孤儿响应" + strings.Repeat("内", 400), ToolCallID: "c-nope"},
+		Kind:    kindChat, CreatedAt: "2026-01-02 10:01:00",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// ② 悬空 tool_call：调用无响应，组装时从 assistant 行剔除
+	args, _ := json.Marshal(map[string]any{"path": "x.txt", "content": strings.Repeat("字", 600)})
+	if err := a.Store.AppendRow(sess.ID, &StoredMessage{
+		Message: Message{Role: "assistant", ToolCalls: []ToolCall{{
+			ID: "c-dangling", Type: "function", Function: ToolCallFunc{Name: "write", Arguments: string(args)},
+		}}, Content: "调用后没有正文"}, Kind: kindChat, CreatedAt: "2026-01-02 10:01:01",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// ③ 只留思考的空正文行：组装时整条跳过
+	if err := a.Store.AppendRow(sess.ID, &StoredMessage{
+		Message: Message{Role: "assistant", Content: ""}, Thinking: strings.Repeat("思", 500),
+		Kind: kindChat, CreatedAt: "2026-01-02 10:01:02",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stats := a.contextStats(sess)
+	msgs := a.buildContext(sess, a.systemPrompt(sess), 0)
+	est := requestEstTokens(msgs, toolDefsOf(a.toolsFor(sess.Mode)))
+	if stats.Total != est {
+		t.Fatalf("面板口径应与判定口径一致（含残缺配对/空正文行的剔除）, total=%d est=%d", stats.Total, est)
+	}
+	if stats.Total <= 0 {
+		t.Fatal("面板估算应大于 0")
+	}
+	// 分类账与 total 自洽：各分类之和 = total（面板仍能给用户完整的构成拆解）
+	sum := 0
+	for _, c := range stats.Categories {
+		sum += c.Tokens
+	}
+	if sum != stats.Total {
+		t.Fatalf("分类之和应等于 total, sum=%d total=%d", sum, stats.Total)
+	}
+}
+
 // 到线但历史已压干净（固定开销自身超线）：静默跳过、不报「自动压缩失败」
 //——否则病态配置（阈值低于系统提示词+工具目录的占用）下每步都弹错误条。
 func TestMaybeAutoCompactNothingLeftIsSilent(t *testing.T) {

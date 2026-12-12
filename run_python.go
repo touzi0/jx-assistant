@@ -55,6 +55,78 @@ func (b *flexBool) UnmarshalJSON(v []byte) error {
 	return nil
 }
 
+// pyCOMImportRe / pyCOMCallRe / pyCOMProgIDRe COM 特征三类并集（import 名 /
+// COM 专属调用 / ProgID 字符串）——命中其一即在沙箱内必败。刻意不收裸
+// Dispatch(/CreateObject(：大小写不敏感下会误伤脚本里自定义的 dispatch()
+// 函数（常见词），真用 COM 的脚本必然带 import 或 ProgID，足够覆盖。
+var (
+	pyCOMImportRe = regexp.MustCompile(`(?i)\b(win32com|comtypes|pythoncom|xlwings)\b`)
+	pyCOMCallRe   = regexp.MustCompile(`(?i)\b(EnsureDispatch|GetActiveObject|CoInitialize\w*|CoCreateInstance\w*)\b`)
+	pyCOMProgIDRe = regexp.MustCompile(`(?i)\b(excel|word|powerpoint|outlook|kwps|ket|kwpp)\.application\b`)
+)
+
+// pyLaunchRe 脚本里「拉起浏览器/默认程序」的调用形态（webbrowser.open 走默认
+// 浏览器、os.startfile 走关联程序），与 browserLaunchRes 的可执行名特征互补。
+var pyLaunchRe = regexp.MustCompile(`(?i)\b(webbrowser\.open|os\.startfile)\s*\(`)
+
+// pySandboxPrecheck 沙箱内必败路径预检（对齐 run_command 的 browserLaunchHit
+// 预拦：确定性失败快速失败）：COM 在受限令牌下挂起/报 429，浏览器静默秒退，
+// GUI 程序起不来或随命令收口被清——直接跑只会换来超时与空输出，模型对着
+// 猜「命令通道坏了」。com=true 与沙箱外档（full / 允许工作区外执行命令）不
+// 检：那两条路 COM 与 GUI 都能跑。code 为空时读 scriptPath（path 重跑同样
+// 要扫）。查的是会话档位而非 authorize 结果：COM 的正道是 com 通道而非
+// sandbox_permissions 升级（环境提示词已公告），提前拦下正是产品语义。
+func pySandboxPrecheck(t *toolContext, code, scriptPath string, com bool) error {
+	if com {
+		return nil
+	}
+	script := code
+	if strings.TrimSpace(script) == "" && scriptPath != "" {
+		if b, err := os.ReadFile(scriptPath); err == nil {
+			script = string(b)
+		}
+	}
+	if strings.TrimSpace(script) == "" {
+		return nil
+	}
+	policy := sandboxPolicyForMode(permModeOf(t.sess))
+	if hasCapability(t.sess, capUnsandboxed) {
+		policy = permFull
+	}
+	if policy == permFull {
+		return nil
+	}
+	if pyCOMImportRe.MatchString(script) || pyCOMCallRe.MatchString(script) || pyCOMProgIDRe.MatchString(script) {
+		return fmt.Errorf("[sandbox: COM automation blocked under %s mode]\n"+
+			"脚本含 COM 自动化特征（win32com/comtypes/Dispatch/Excel.Application 等）。受限令牌沙箱内 COM 客户端会挂起或报 429，直接跑只会超时白等——这不是命令通道故障。\n"+
+			"出路：① 老式 Office/WPS 文档或需要真实 Excel/Word/WPS 的操作——先调 office_skill(kind=com) 取 com 分册，按分册用 run_python 的 com 通道执行；"+
+			"② docx/xlsx/pptx 常规处理用 openpyxl/python-docx/python-pptx（无需 COM、无需真实软件）。"+
+			"不要为跑 COM 申请 sandbox_permissions 升级。", policy)
+	}
+	if hit := pyLaunchSignature(script); hit != "" {
+		return fmt.Errorf("[sandbox: browser/app launch blocked under %s mode]\n"+
+			"脚本试图启动浏览器或外部程序（命中特征：%s）。OS 沙箱内浏览器进程起不来（静默秒退、无任何报错输出），其他 GUI 程序多半起不来、或随命令结束被收口清掉。\n"+
+			"出路：① 看网页/操作浏览器→browser_* 工具（助手进程直接驱动本机 Edge/Chrome，不经命令沙箱）；"+
+			"② 给用户打开可见的软件/文件→windows-mcp 的启动应用工具（先 mcp_read_connector 读工具清单；宿主通道）；"+
+			"③ 长驻服务/服务器→run_in_background=true 且 command 直接写服务本体。"+
+			"确有「必须沙箱内跑」的罕见场景才带 sandbox_permissions=full 申请沙箱外执行（弹审批由用户决定）", policy, hit)
+	}
+	return nil
+}
+
+// pyLaunchSignature 脚本里的浏览器/程序启动特征，返回命中的词供报错展示。
+func pyLaunchSignature(script string) string {
+	for _, re := range browserLaunchRes {
+		if m := re.FindString(script); m != "" {
+			return m
+		}
+	}
+	if pyLaunchRe.MatchString(script) {
+		return "webbrowser.open / os.startfile"
+	}
+	return ""
+}
+
 // pySessionDir 本会话的脚本目录：工作区 .jxai/tmp/<会话id>/。按会话分目录
 // 让多会话并行互不覆盖，删除会话时也能整目录回收。
 func pySessionDir(t *toolContext) string {
@@ -90,7 +162,7 @@ func runPythonTool() Tool {
 				"name":                strProp("脚本文件名，可选：字母数字与 -_（如 http_test）；缺省按时间戳命名"),
 				"path":                strProp("重跑本会话已落盘的脚本（.jxai/tmp/<会话id>/ 下的相对或绝对路径；与 code 二选一）"),
 				"timeout_sec":         intProp("超时秒数，默认 60，上限 600；后台作业忽略"),
-				"run_in_background":   boolProp("true 时后台执行并立即返回作业 id（仅本地）：不限时、可继续做别的事，结束后自动收到【后台脚本回报】并被唤醒继续；可 job_output 中途查看、job_kill 终止"),
+				"run_in_background":   boolProp("true 时后台执行并立即返回作业 id（仅本地）：不限时、可继续做别的事，结束后自动收到【后台脚本回报】并被唤醒继续；可 job_output 中途查看、job_kill 终止；脚本里要给用户打开可见软件/网页的（os.startfile、subprocess 起浏览器等）不走本参数——用 windows-mcp 的启动应用 / browser_*，命令通道起的 GUI 程序会随命令收口被清掉"),
 				"sandbox_permissions": strProp("仅用于被沙箱拒绝后的同轮重试：请求的更宽档位（workspace-write 或 danger-full-access），必须搭配 justification"),
 				"justification":       strProp("与 sandbox_permissions 搭配：一句话向用户解释为什么需要更宽权限"),
 			})),
@@ -170,6 +242,11 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 			return "", err
 		}
 	}
+	// 沙箱内必败路径预检（COM/浏览器/GUI 启动，见 pySandboxPrecheck）：放在
+	// 装配运行时之前——秒回，不为必败的运行白付联网装配等待。
+	if perr := pySandboxPrecheck(t, p.Code, scriptPath, bool(p.Com)); perr != nil {
+		return "", perr
+	}
 	py, err := t.app.ensureSkillRuntime(nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("内置 Python 运行时不可用（%v）。装配需联网（首次约几分钟）：稍后重试，或先调用 pdf / ocr / office_skill 之一触发装配；不要改用系统的 python/py", err)
@@ -245,6 +322,11 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 	if err != nil {
 		return "", sandboxErrHint(err)
 	}
+	// 超时指路：预检拦掉了 COM，剩下的超时多是慢任务/死循环/等待输入——
+	// 给模型出路而不是让它对着「已终止」猜通道坏了。
+	if strings.Contains(out, "[命令超时或被取消") {
+		out += "\n[提示：脚本超时被终止。慢任务把 timeout_sec 调大（上限 600）或 run_in_background=true 后台跑；怀疑卡死（等待输入/外部程序）先检查脚本——COM 自动化必须走 office_skill(kind=com) 的 com 通道，沙箱内会挂起]"
+	}
 	return "脚本：" + scriptPath + "\n" + out, nil
 }
 
@@ -258,6 +340,12 @@ func (a *App) reportPythonJob(t *toolContext, j *jobRun, scriptPath, bridgeKey s
 	out := j.buf.String()
 	if len(out) > jobBufMax {
 		out = clipUTF8Tail(out, jobBufMax) // 解码后切字符串也要对齐字符边界（H1）
+	}
+	// 沙箱拒绝 marker 对齐 job_output 的口径补上（后台作业仅本地，remote 恒
+	// false）：自动回报是模型看后台脚本失败的第一入口，漏了 marker 它就只能
+	// 对着 traceback 猜「通道坏了」，错过同轮升级出路。
+	if j.Policy != "" && j.Policy != permFull {
+		out += runDeniedMarker(j.Policy, out, false)
 	}
 	text := fmt.Sprintf("【后台脚本回报】作业 %s 已结束（%s，运行 %s）。\n脚本：%s\n\n输出：\n%s\n"+
 		"（run_python 后台启动；job_output 可再查。脚本若派了 jx.dispatch 子任务，它们的回报在上面输出里或已单独转交。）",
@@ -281,6 +369,10 @@ func (a *App) reportCommandJob(t *toolContext, j *jobRun, command, cwd string) {
 	out := j.buf.String()
 	if len(out) > jobBufMax {
 		out = clipUTF8Head(out, jobBufMax) // 命令输出取末尾：报错与结论都在尾部（并保证不切在字符中间）
+	}
+	// 沙箱拒绝 marker 对齐 job_output（见 reportPythonJob 同款注释）
+	if j.Policy != "" && j.Policy != permFull {
+		out += runDeniedMarker(j.Policy, out, false)
 	}
 	text := fmt.Sprintf("【后台命令回报】作业 %s 已结束（%s，运行 %s）。\n命令：%s\n工作目录：%s\n\n输出%s：\n%s\n"+
 		"（run_command 后台启动；job_output 可再查，job_list 看全部作业。）",

@@ -97,7 +97,7 @@ type provisionPayload struct {
 	UpdateURL string `json:"updateURL"`
 	// RegistryURL 总服务器地址（服务端下发；空=不变）
 	RegistryURL string `json:"registryURL,omitempty"`
-	// RelayHost / RelayPort 远程接入网关（服务端下发；空=不变，且只跟随出厂默认）
+	// RelayHost / RelayPort 远程接入网关（服务端下发；Host 为空才跟随，配过的保留）
 	RelayHost string `json:"relayHost,omitempty"`
 	RelayPort int    `json:"relayPort,omitempty"`
 	// Quota 额度快照（服务端下发；老服务端没有该字段 = 不显示额度）
@@ -149,6 +149,8 @@ func fetchProvision(server, user, deviceID, deviceSecret string) (provisionPaylo
 // models[0]=公司默认模型），市场/更新一键配好。重跑向导与公司通道被删后的
 // 自动重建（sync.go）共用；返回应用的模型目录（未配模型通道时为 nil）。
 func (a *App) applyProvisionPayload(payload *provisionPayload) []ModelCfg {
+	// 远程接入快照：网关地址在本包中被落位（空→服务端下发值）则收尾重建连接
+	oldRA := a.Cfg.RemoteAccess
 	var models []ModelCfg
 	if payload.API != nil && len(payload.API.Models) > 0 {
 		models = buildWizardModels(payload.API.Models)
@@ -204,6 +206,12 @@ func (a *App) applyProvisionPayload(payload *provisionPayload) []ModelCfg {
 	// 后续 provision/announce 自动携带。空 = 老服务端，保留旧值不动。
 	if payload.DeviceSecret != "" {
 		a.Cfg.WizardDeviceSecret = payload.DeviceSecret
+	}
+	// 网关地址在本包被落位（新装机「连上公司的这一刻」）：立即重建中继连接，
+	// 不等用户手动开关——启动时 Host 为空没连上的通道，此刻就该自己起来
+	//（2026-12-11 用户口径：拿到公司地址必须自动连网关，手动开关一次才通太别扭）
+	if a.Cfg.RemoteAccess != oldRA {
+		a.syncRemoteAccess()
 	}
 	return models
 }

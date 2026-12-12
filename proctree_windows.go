@@ -26,6 +26,7 @@ package main
 import (
 	"os/exec"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -81,4 +82,20 @@ func (t *procTree) finish() {
 	}
 	windows.CloseHandle(t.job)
 	t.job = 0
+}
+
+// lingering 此刻仍挂在 Job 里的进程数（Wait 已返回、finish 未调用时调用：
+// 剩的是即将被 kill-on-close 清场的残留孙进程）。查询失败按 0——收口注记
+// 是可观测性增强，不做硬保证。沙箱路径的同类查询见 confinedChild.lingeringProcs。
+func (t *procTree) lingering() int {
+	if t == nil || t.job == 0 {
+		return 0
+	}
+	var info joBasicAccounting
+	r1, _, _ := procQueryInformationJobObject.Call(
+		uintptr(t.job), 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
+	if r1 == 0 {
+		return 0
+	}
+	return int(info.ActiveProcesses)
 }

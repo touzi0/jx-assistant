@@ -608,3 +608,73 @@ func TestBrowserLaunchBlocked(t *testing.T) {
 		t.Fatalf("已是命令最宽档再申请升级应被退回，得到：%v", err)
 	}
 }
+
+// ---------- 沙箱内 COM 预拦（comLaunchHit：确定性失败路径的快速失败） ----------
+
+// TestComLaunchBlocked 非完全访问档下，创建 COM 对象的命令（New-Object
+// -ComObject / GetTypeFromProgID）在执行前被拦下并指路 run_python 的 com
+// 通道；full 档（沙箱外 COM 可正常跑）与「允许工作区外执行命令」放行；
+// 非 COM 的 New-Object 不误拦。
+func TestComLaunchBlocked(t *testing.T) {
+	a := newCapTestApp(t, "data-com-block-test")
+	ws := roTestWS(t)
+	rw := &SessionMeta{ID: "s1", Mode: "task", Permission: permWorkspace, Workspace: ws, CreatedAt: "2026-12-11 18:00:00"}
+	ro := &SessionMeta{ID: "s2", Mode: "task", Permission: permReadOnly, Workspace: ws, CreatedAt: "2026-12-11 18:00:00"}
+	full := &SessionMeta{ID: "s3", Mode: "task", Permission: permFull, Workspace: ws, CreatedAt: "2026-12-11 18:00:00"}
+	mustCreateSession(t, a, rw)
+	mustCreateSession(t, a, ro)
+	mustCreateSession(t, a, full)
+	mk := func(sess *SessionMeta) *toolContext {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		t.Cleanup(cancel)
+		return &toolContext{ctx: ctx, app: a, sess: sess, toolName: "run_command"}
+	}
+
+	// 1. 各形态的 COM 创建命令：workspace-write / read-only 档都拦，
+	//    错误带预拦标记与 com 通道出路，命令不执行（无凭证签发）
+	for _, cmd := range []string{
+		`New-Object -ComObject Excel.Application`,
+		`$xl = New-Object -ComObject:WScript.Shell`,
+		`New-Object -comobject Ket.Application`,
+		`[activator]::CreateInstance([type]::GetTypeFromProgID('Word.Application'))`,
+	} {
+		for _, tc := range []*toolContext{mk(rw), mk(ro)} {
+			_, err := tc.authorize(permAction{Op: "exec", Tool: "run_command", Command: cmd})
+			if err == nil {
+				t.Fatalf("沙箱内创建 COM 对象应被预拦：%s", cmd)
+			}
+			wantAll(t, err.Error(), "COM 预拦", "COM automation blocked", "office_skill(kind=com)", "不要为跑 COM 申请")
+		}
+	}
+
+	// 2. 不误拦：非 COM 的 New-Object 与常规命令正常签发凭证
+	for _, cmd := range []string{
+		`git status`,
+		`New-Object System.Net.WebClient`,
+		`New-Object -TypeName PSObject -Property @{a=1}`,
+	} {
+		g, err := mk(rw).authorize(permAction{Op: "exec", Tool: "run_command", Command: cmd})
+		if err != nil {
+			t.Fatalf("非 COM 命令不应被预拦：%s → %v", cmd, err)
+		}
+		if g == nil || g.Policy != permWorkspace {
+			t.Fatalf("凭证应按 workspace-write 签发：%s → %+v", cmd, g)
+		}
+	}
+
+	// 3. full 档与「允许工作区外执行命令」放行：沙箱外 COM 可以正常跑
+	for _, sess := range []*SessionMeta{full, {ID: "s4", Mode: "task", Permission: permWorkspace,
+		Workspace: ws, Tools: []string{capUnsandboxed}, CreatedAt: "2026-12-11 18:00:00"}} {
+		if sess.ID == "s4" {
+			mustCreateSession(t, a, sess)
+		}
+		g, err := mk(sess).authorize(permAction{Op: "exec", Tool: "run_command",
+			Command: `New-Object -ComObject Excel.Application`})
+		if err != nil {
+			t.Fatalf("%s：沙箱外 COM 不应被预拦：%v", sess.ID, err)
+		}
+		if g == nil || g.Policy != permFull {
+			t.Fatalf("%s：凭证应按 full 签发，得到 %+v", sess.ID, g)
+		}
+	}
+}

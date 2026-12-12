@@ -719,18 +719,16 @@ type ctxStats struct {
 	} `json:"speed"`
 }
 
-// contextStats 按与 buildContext 完全相同的组装规则，把下一次请求的上下文
-// 拆成分类 token 估算（同一启发式）。注意：buildContext 的组装规则改动时需同步此处。
+// contextStats 统计下一次请求的上下文占用：total 直接基于 buildContext 的
+// 真实组装输出 + 工具目录（与自动压缩判定 requestEstTokens、实际请求同一条
+// 路径）。此前这里自己重放一遍组装规则，漏了组装侧的剔除——残缺工具配对
+// （repairToolPairing 丢弃的孤儿响应/悬空调用）与只留思考的空正文行都被算
+// 进去，面板比实际请求口径虚高几万 token，出现「面板 92% 超线而判定 89%
+// 不到线、自动压缩永不触发」（2026-12-11 老板主对话实测虚高 26325 token）。
+// 分类只是展示：摘要/环境快照行按 buildContext 生成的内容精确匹配（同库
+// 同函数算出的值必然逐字节相等），认不出的落「消息」，不影响 total。
 func (a *App) contextStats(sess *SessionMeta) ctxStats {
 	cats := map[string]int{}
-	add := func(name string, msgs ...Message) {
-		for _, m := range msgs {
-			cats[name] += estimateTokens([]Message{m})
-		}
-	}
-
-	sys := a.systemPrompt(sess)
-	add("系统提示词", TextMessage("system", sys))
 
 	// 工具定义按序列化后的 JSON 体积估算（与消息同一 rune*3/4 启发式；与
 	// requestEstTokens 同一口子——判定与显示共用）
@@ -745,50 +743,28 @@ func (a *App) contextStats(sess *SessionMeta) ctxStats {
 				boundary = s.CoversUpTo
 			}
 		}
+		// 分类匹配集：摘要/环境快照按 buildContext 生成的内容精确比对
+		summaryTexts := map[string]bool{}
 		for _, s := range summaries {
-			add("摘要", TextMessage("user", s.Text()))
+			summaryTexts[s.Text()] = true
 		}
-		envRenders := renderEnvRows(raw, boundary) // 与 buildContext 同一次计算的环境快照渲染
-		foldSeen := false                          // 与 buildContext 同一折叠边界口径：交界处注入提示标签
-		for _, m := range raw {
-			if m.Seq <= boundary || m.Kind == "summary" || m.Kind == "prompt" || m.Kind == inheritKind || m.Kind == "request" || m.Kind == "audit" {
-				continue
-			}
-			if m.Compact == "" && foldSeen {
-				add("消息", TextMessage("user", foldBoundaryNote))
-				foldSeen = false
-			}
-			if m.Compact != "" {
-				foldSeen = true
-			}
-			// 与 buildContext 同一折叠口径：omit 行（含压缩区环境快照）不进上下文
-			if m.Compact == compactOmit {
-				continue
-			}
-			if m.Kind == "env" {
-				if r, ok := envRenders[m.Seq]; ok {
-					add("环境快照", TextMessage("user", r.Text))
-				}
-				continue
-			}
-			if m.Compact != "" {
-				add("消息", Message{Role: m.Role, Content: m.Compact})
-				// 与 buildContext 同一派生口径：折叠的用户侧行同样跟时间消息
-				for _, tm := range a.timeAfter(m) {
-					add("消息", tm)
-				}
-				continue
-			}
-			add("消息", m.Message)
-			// 时间提示词与 buildContext 同一派生口径（用户侧对话消息后跟一条
-			// 时间消息），计入「消息」类——它确实随请求发出、占 token
-			for _, tm := range a.timeAfter(m) {
-				add("消息", tm)
-			}
+		envTexts := map[string]bool{}
+		for _, r := range renderEnvRows(raw, boundary) {
+			envTexts[r.Text] = true
 		}
-		// 与 buildContext 同一口径：整段可见历史都已折叠时提示标签缀尾
-		if foldSeen {
-			add("消息", TextMessage("user", foldBoundaryNote))
+		msgs := a.buildContext(sess, a.systemPrompt(sess), 0)
+		for _, m := range msgs {
+			est := estimateTokens([]Message{m})
+			switch {
+			case m.Role == "system":
+				cats["系统提示词"] += est
+			case m.Role == "user" && summaryTexts[strings.TrimSpace(m.Text())]:
+				cats["摘要"] += est
+			case m.Role == "user" && envTexts[strings.TrimSpace(m.Text())]:
+				cats["环境快照"] += est
+			default:
+				cats["消息"] += est
+			}
 		}
 		// 输出速度：倒序找最近一次有效的成功输出——audit 行带输出窗口 outMs 且
 		// 厂家报了 completion_tokens。窗口过短（<100ms，瞬发完成）与纯工具调用

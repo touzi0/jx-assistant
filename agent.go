@@ -5,7 +5,6 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -650,6 +649,9 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 	// 工具说明里随请求前缀稳定命中 KV 缓存；会话档位差异由调用时的权限闸
 	// 校验。环境快照只装易变信息，不再渲染该区块。
 	b.WriteString("- 沙箱拒绝是正常工作方式：命令/写入直接尝试，被拒会得到 [sandbox: … denied under <mode> mode] 标记。若更宽权限能让它成功，在同一轮内带 sandbox_permissions（够用的最宽档：workspace-write / danger-full-access / 文件写边界外用 full）与一句 justification 重试一次；重试会弹审批由用户批准\n")
+	// 沙箱内确定性失败的预告（2026-12-11 用户主诉：模型不知道为什么失败、
+	// 误以为命令通道坏了）：会失败什么、失败长什么样、出路在哪，说在前面。
+	b.WriteString("- 沙箱内运行的命令/脚本（run_command/run_python）写沙箱外文件、启动外部程序（浏览器/GUI 软件）、跑 COM（win32com / New-Object -ComObject）都会失败或挂起——被拦的输出带 [sandbox: …] 标记与出路，照着换通道即可，这不是命令通道故障，别对着超时或空输出反复重试\n")
 	b.WriteString("- 审批卡上用户点「始终允许」= 常设授权：命令升级点亮对应能力开关（如「允许工作区外执行命令」），工作区外写入把会话权限提升为完全访问（捆绑能力一并点亮），之后该类动作不再逐次审批\n")
 	b.WriteString("- 未经真实拒绝不要请求升级；升级被拒后该动作本轮终局：如实说明并停止，不要换法绕过；其他动作不受影响\n")
 	b.WriteString("- 任何模式都禁止访问助手自身的配置与数据目录（含 API Key）；不可逆的破坏性命令会被危险命令护栏拦截（护栏默认开启，用户可在设置中关闭）\n")
@@ -659,7 +661,7 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 	// 隐藏参数本身，也不再把完全访问当出路（仅本地桌面会话注入；
 	// SSH 远程与安卓没有本机 Office COM 一说）。
 	if sess.Remote == nil && !isAndroidRuntime {
-		b.WriteString("- 老式 Office 格式（.doc/.xls/.ppt）与 WPS 专有格式（.wps/.et/.dps）的文档处理：先调 office_skill(kind=com) 取老格式分册指南，按分册的专用执行通道处理；命令沙箱内直接跑 COM（pywin32/comtypes 的 Dispatch）会挂起或报错，不要用 run_command/run_python 硬试，也不要为跑 COM 申请完全访问\n")
+		b.WriteString("- 老式 Office 格式（.doc/.xls/.ppt）与 WPS 专有格式（.wps/.et/.dps）的文档处理：先调 office_skill(kind=com) 取老格式分册指南，按分册的专用执行通道处理；命令沙箱内直接跑 COM（pywin32/comtypes 的 Dispatch）会挂起或报错，不要用 run_command/run_python 硬试，也不要为跑 COM 申请完全访问；同一任务系列尽量合并进一个脚本做完（一次 Dispatch、结尾一次 Quit），不要一步一脚本反复起停 Office——每起一个进程要数秒、还可能在用户桌面弹窗\n")
 	}
 	// 提问等待的「状态公告」：当前默认档位（questionTTL 变量）、停表行为与
 	// 声光提醒的触发点（随设置变——模型据此知道用户会被自动叫回来，不必
@@ -693,6 +695,9 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		}
 		if hasCapability(sess, capComputer) {
 			b.WriteString("- 能力：已开启「操作电脑」——环境快照的「MCP 连接器清单」里有 cua（Cua 桌面驱动：截屏、点击、输入、滚动、窗口与无障碍树）与 windows-mcp（UIAutomation 全套：点击/输入/快捷键/滚动/拖拽/等待/启动应用）。两者都**不占工具目录**：先 mcp_read_connector 读工具清单与参数，再用 mcp_call_tool 执行；连接器平时不运行，首次调用自动启动（约数秒）\n")
+			// 桌面软件复用纪律（2026-12-11 用户要求：不要反复打开关闭应用、反复
+			// 弹前台）：先查有没有已开的实例，有就复用；给用户开软件走宿主通道。
+			b.WriteString("- 桌面软件复用纪律：操作 SolidWorks/AutoCAD/Excel 等桌面软件优先复用已打开的实例——先用 cua 窗口快照 / windows-mcp 的进程与窗口工具（或 Get-Process）确认它已开着，开着就直接操作，没开再启动一次并全程复用；不要反复新开实例反复弹前台打扰用户。给用户打开可见软件用 windows-mcp 的启动应用（宿主通道、不随命令收口），网页一律 browser_*（会话内浏览器实例自动复用）——别用命令行 Start-Process 开软件：命令一结束软件就被连坐关闭\n")
 		} else {
 			b.WriteString("- 能力：未开启「操作电脑」——本会话**有这个能力**，只是用户还没授权：cua / windows-mcp 都不会出现在连接器清单里，调用也会被拦下；命令沙箱里的命令同样替代不了它（截不了屏、模拟不了键鼠）。要操作桌面时：调 mcp_call_tool 并带 request_capability=true 与一句 justification 向用户申请开启（弹审批卡），或请用户在权限芯片勾选「允许操作电脑」\n")
 		}
@@ -1250,6 +1255,24 @@ var modelRetryDelays = [modelTries - 1]time.Duration{
 	1 * time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second,
 }
 
+// thinkingRetries 是「调用成功但没有正文也没有工具调用」（只返回了思考、或干脆
+// 空响应——报错条「模型本轮只返回了思考内容…」那类）的自动重试次数（2026-12-11
+// 老板要求：这类报错最近频发，别再让用户手点重试）。与网络瞬断共用尝试循环但
+// 独立计数：每次尝试都是一次完整的计费调用，代价比网络重试高，收紧到 2 次。
+// 重试天然不带上一次的不完整思考——它没落库、也不在本步的请求里，模型从上一
+// 次成功收口的历史重新作答，不是接着半截思考往下想（老板原话：重试要排除掉
+// 最后那条不完整信息）。
+const thinkingRetries = 2
+
+// modelRetryDelayOf 取第 attempt 次尝试失败后的重试等待：沿用递增间隔表；
+// attempt 超出表长（思考类重试与网络重试共用尝试计数时的长尾）取最后一档。
+func modelRetryDelayOf(attempt int) time.Duration {
+	if attempt-1 < len(modelRetryDelays) {
+		return modelRetryDelays[attempt-1]
+	}
+	return modelRetryDelays[len(modelRetryDelays)-1]
+}
+
 // interruptNoteNotRun / interruptNoteAborted 是会话被中断时给未执行 / 被中止的
 // 工具调用补的合成结尾（对齐 DSH 的 "tool call aborted before dispatch" /
 // "tool call aborted"——每个 tool_call 都必须有结果，历史与回放才不留悬空）。
@@ -1282,6 +1305,23 @@ type errStreamCut struct{ err error }
 
 func (e *errStreamCut) Error() string { return e.err.Error() }
 func (e *errStreamCut) Unwrap() error { return e.err }
+
+// errContentless 是「模型返回里没有任何正文与工具调用（只返回了思考，或连思考
+// 都没有）」的收尾错误：自动重试 thinkingRetries 次也没拿到正文才落到这里，进
+// 报错条配「重试」。思考行落库只给前端展示，组装时空正文行整行跳过——用户点
+// 「重试」或另发新消息，模型都见不到这段不完整思考，从干净上下文重新生成
+// （2026-12-11 老板要求：重试要排除掉最后那条不完整信息）。
+type errContentless struct {
+	thinking bool // true=只返回了思考；false=连思考都没有（全空响应）
+	retries  int  // 落到这之前已自动重试的次数
+}
+
+func (e errContentless) Error() string {
+	if e.thinking {
+		return fmt.Sprintf("模型本轮只返回了思考内容，没有给出正文（已自动重试 %d 次），可点重试", e.retries)
+	}
+	return fmt.Sprintf("模型本轮没有返回任何内容（已自动重试 %d 次），可点重试", e.retries)
+}
 
 // RunAgent 是核心主循环：向上下文引擎取包 → 流式请求模型 → 执行工具 → 回填结果，
 // 循环直到模型不再发起工具调用、用户中断或（仅在用户自己设了上限时）达到步数上限。
@@ -1406,11 +1446,14 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		// 1s/2s/3s/4s 递增；等待可用停止按钮打断。瞬态网络故障（连接失败、
 		// 超时、流中途断开、网关 5xx/限流 429）自动重试；请求级错误（鉴权/
 		// 余额/模型不存在/请求非法）与上下文超限重试无益，直接交给下方兜底。
-		// 每次尝试都从零累积输出：上一次失败尝试流出的半截作废（前端收到
-		// retry 事件也同步清掉），成功后从完整输出继续。
+		// 调用成功但没有正文也没有工具调用（只返回了思考/空响应）同样自动
+		// 重试（thinkingRetries 次，独立计数）。每次尝试都从零累积输出：上一
+		// 次失败尝试流出的半截作废（前端收到 retry 事件也同步清掉），成功后
+		// 从完整输出继续。
 		var err error
 		attempt := 0       // 本步模型调用已尝试次数（循环外的收尾判断重试是否发生过）
 		streamCut := false // 最近一次失败的尝试里模型是否已经开始输出（正文/思考）：是＝传输中断，不是调用时失败
+		thinkTries := 0    // 本步「只返回思考/空响应」已自动重试次数（上限 thinkingRetries，独立于网络重试计数）
 		for {
 			attempt++
 			text.Reset()
@@ -1476,8 +1519,27 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			a.ctxEngine().RecordCall(sess, target.AuditModel(), step+1, len(msgs), pack.EstTokens, pack.SysHash, pack.EnvHash, time.Since(callStart).Milliseconds(),
 				usage, len([]rune(text.String())), toolNamesOf(calls), err, outMs)
 			if err == nil {
+				// 只返回了思考、没有正文也没有工具调用（部分模型/网关间歇性这样收尾，
+				// 空响应同列）：调用本身成功，但对这一步是无用输出。按失败尝试处理，
+				// 自动重试 thinkingRetries 次——重试不带这一次的不完整思考（它没落库、
+				// 也不在本步的请求里，模型从上一次成功收口的历史重新作答，不是接着
+				// 半截思考往下想）；等待期间可被停止/插话打断。
+				if len(calls) == 0 && strings.TrimSpace(text.String()) == "" && thinkTries < thinkingRetries && stepCtx.Err() == nil {
+					thinkTries++
+					delay := modelRetryDelayOf(attempt)
+					emit(Event{Type: "retry"}) // 已流出的思考作废：前端清掉，下一次尝试从头输出
+					emit(Event{Type: "auto_retry", Output: fmt.Sprintf("模型只返回了思考、没有给出正文；%d 秒后自动重试（第 %d/%d 次）…",
+						int(delay/time.Second), thinkTries, thinkingRetries)})
+					select {
+					case <-stepCtx.Done(): // 等待期间被停止或被插话打断：不再重试，走下方的收尾
+						err = stepCtx.Err()
+					case <-time.After(delay):
+						continue
+					}
+					break
+				}
 				if attempt > 1 {
-					emit(Event{Type: "auto_retry"}) // 重试成功：收掉重试提示条
+					emit(Event{Type: "auto_retry"}) // 重试结束（成功或思考类重试耗尽）：收掉重试提示条
 				}
 				break
 			}
@@ -1502,7 +1564,7 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			if attempt >= modelTries || stepCtx.Err() != nil || !isRetryableModelErr(err) {
 				break
 			}
-			delay := modelRetryDelays[attempt-1]
+			delay := modelRetryDelayOf(attempt)
 			emit(Event{Type: "retry"}) // 半截流式作废：前端清掉，下一次尝试从头输出
 			emit(Event{Type: "auto_retry", Output: fmt.Sprintf("网络异常（%s）；%d 秒后自动重试（第 %d/%d 次）…",
 				truncateRunes(strings.Join(strings.Fields(err.Error()), " "), 120), int(delay/time.Second), attempt+1, modelTries)})
@@ -1611,12 +1673,13 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				sm := a.appendMessageThinking(sess, msg, reasoning.String())
 				emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
 			} else if strings.TrimSpace(reasoning.String()) != "" {
-				// 只出了思考没出正文：思考原文落盘（前端折叠展示），本轮按失败收尾
+				// 只出了思考没出正文（自动重试也没拿到正文）：思考原文落盘（前端折叠
+				// 展示），本轮按 errContentless 收尾——不完整思考不进上下文（见类型注释）
 				sm := a.appendMessageThinking(sess, TextMessage("assistant", ""), reasoning.String())
 				emit(Event{Type: "message", Message: &sm.Message, Thinking: reasoning.String(), Seq: sm.Seq, Kind: kindChat})
-				return errors.New("模型本轮只返回了思考内容，没有给出正文，可点重试")
+				return errContentless{thinking: true, retries: thinkTries}
 			} else {
-				return errors.New("模型本轮没有返回任何内容，可点重试")
+				return errContentless{thinking: false, retries: thinkTries}
 			}
 			// 收尾前再消费一次撤回：最终输出刚落库时撤回才到达，这一步同样回到撤回点重来
 			if srun != nil && srun.hasRetract() {

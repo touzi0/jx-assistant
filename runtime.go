@@ -1566,8 +1566,15 @@ func stopKindOf(err error) string {
 
 // runErrKindOf 把失败原因归类成报错条按钮的类型码：连接类（连不上/超时/流中断/
 // 网关 5xx/限流——会自动重试的那一类，再试一次往往就通）叫「重试连接」，其余
-// （步数上限、只返回思考、鉴权/余额…）叫「重试」。
+// （步数上限、只返回思考、鉴权/余额…）叫「重试」。前两类是 harness 自身的
+// 收尾错误，不走 isRetryableModelErr 的「未命中 4xx 即可重试」口径（那会误归
+// conn，按钮变「重试连接」误导用户去查网络），按错误类型显式归 other。
 func runErrKindOf(err error) string {
+	var ec errContentless
+	var mse errMaxSteps
+	if errors.As(err, &ec) || errors.As(err, &mse) {
+		return runErrOther
+	}
 	if isRetryableModelErr(err) || isConnFailure(err) {
 		return runErrConn
 	}

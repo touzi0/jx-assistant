@@ -1103,7 +1103,7 @@ func runCommandTool() Tool {
 				"shell":               strProp("本地执行时的 shell：Windows 默认 powershell（或 cmd），其他平台默认 sh；远程执行忽略"),
 				"cwd":                 strProp("工作目录（可选，默认会话工作区；是否可写由沙箱决定，cwd 本身不受限）"),
 				"timeout_sec":         intProp("超时秒数，默认 60，上限 600；后台作业忽略"),
-				"run_in_background":   boolProp("true 时后台执行并立即返回作业 id（仅本地）；**跑完会自动给你【后台命令回报】并唤醒你**，不用轮询（job_output 仍可中途查看）。长驻服务（开发服务器、监控程序等）也用它：command 直接写服务本体（如 node server.js、python -m http.server 8000），它会一直跑到你 job_kill、会话停止或软件退出（关软件时连其子进程一并清场）；不要套 Start-Process——shell 退出即作业连坐清理；作业会显示在进度面板「运行中的程序」，用户可手动停止"),
+				"run_in_background":   boolProp("true 时后台执行并立即返回作业 id（仅本地）；**跑完会自动给你【后台命令回报】并唤醒你**，不用轮询（job_output 仍可中途查看）。长驻服务（开发服务器、监控程序等）也用它：command 直接写服务本体（如 node server.js、python -m http.server 8000），它会一直跑到你 job_kill、会话停止或软件退出（关软件时连其子进程一并清场）；不要套 Start-Process——shell 退出即作业连坐清理；给用户打开可见的软件/文件不走本参数——用 windows-mcp 的启动应用（宿主通道、不随命令收口；先 mcp_read_connector 读工具清单），网页用 browser_*；作业会显示在进度面板「运行中的程序」，用户可手动停止"),
 				"visible":             boolProp("一般别用：只有确实需要用户盯着这个命令窗口时才置 true（默认 false = 后台悄悄跑，不弹任何窗口）"),
 				"sandbox_permissions": strProp("仅用于被沙箱拒绝后的同轮重试：请求的更宽档位（workspace-write 或 danger-full-access），必须搭配 justification；会弹审批由用户决定"),
 				"justification":       strProp("与 sandbox_permissions 搭配：一句话向用户解释为什么这条命令需要更宽权限"),
@@ -1214,6 +1214,18 @@ func sandboxErrHint(err error) error {
 	return err
 }
 
+// lingeringProcNote 前台命令结束时 Job 里还有存活子进程的注记。kill-on-close
+// 纪律会把这些进程清掉（防无人认领的后台残留），但不注明的话模型只看到
+// 「命令成功」、它启动的软件却凭空消失——用户的主诉就是「命令行一执行完，
+// 软件就跟着关掉了」。注记同时给出两条正确出路（后台作业本体长驻 / 宿主
+// 通道开可见软件），与工具描述里的引导同源。
+func lingeringProcNote(n int) string {
+	return fmt.Sprintf("[命令已结束：它启动的 %d 个子进程已随命令收口被一并终止（kill-on-close 纪律，防无人认领的后台残留）。要让程序在本命令结束后继续运行："+
+		"① 长驻服务/服务器→用 run_in_background=true，且 command 直接写服务本体（如 node server.js）；"+
+		"② 给用户打开可见的软件/文件→用 windows-mcp 的启动应用工具（先 mcp_read_connector 读工具清单；宿主通道不随命令收口），网页用 browser_*。"+
+		"Start-Process/后台子进程脱离 shell 救不了——会随命令结束被连坐清理]", n)
+}
+
 // runUnconfinedLocal 不受限本地执行（full 策略）。
 func runUnconfinedLocal(ctx context.Context, r sandboxRun) (string, error) {
 	if info, serr := os.Stat(r.Dir); serr != nil || !info.IsDir() {
@@ -1273,6 +1285,9 @@ func runUnconfinedLocal(ctx context.Context, r sandboxRun) (string, error) {
 	}
 	tree.attach(cmd)
 	err := cmd.Wait()
+	// finish 前查残留孙进程数（收口注记用）：与沙箱路径的 confinedChild.
+	// lingeringProcs 同一目的——被 kill-on-close 清场的进程要向模型说明白。
+	lingering := tree.lingering()
 	tree.finish() // 残留孙进程（adb server 这类守护进程）随 job 句柄关闭清场
 	out := buf.Bytes()
 	note := ""
@@ -1281,6 +1296,9 @@ func runUnconfinedLocal(ctx context.Context, r sandboxRun) (string, error) {
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		note += "\n[命令进程已退出，但残留的后台子进程占着输出管道，已强制收口并终止其进程树。如需进程在本命令结束后继续运行：改用 run_in_background=true，且 command 直接写服务本体（如 node server.js / python -m http.server 8000）；不要用 Start-Process 把进程脱离 shell——脱离的进程会随本命令结束被连坐清理]"
+	}
+	if lingering > 0 {
+		note += "\n" + lingeringProcNote(lingering)
 	}
 	if len(out) > 64*1024 {
 		// 解码前按字节截尾会把最后一个字符切成两半 → utf8.Valid 失败 → 整段被当成
