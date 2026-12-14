@@ -37,6 +37,10 @@ func androidPathAlias(p string) string {
 }
 
 func main() {
+	// macOS：AppKit 主线程必须在进程初始主线程上（NSWindow/NSApp 实例化
+	// 的硬约束），而 main goroutine 在任何一次阻塞唤醒后都可能被调度器迁到
+	// 别的线程——必须在第一句可阻塞语句之前锁定（其他平台空操作）。
+	desktopLockMainThread()
 	// 安卓 x86_64：modernc sqlite 的 lstat 会被应用 seccomp 杀死（SIGSYS），
 	// 必须在首次打开数据库前替换为 newfstatat 实现（其他平台空操作）。
 	patchSqliteSyscallsForAndroid()
@@ -94,8 +98,12 @@ func main() {
 	// 桌面/安装版：cwd 由快捷方式「起始位置」决定、不可靠，把工作目录
 	// 锚到 exe 旁，config/data/技能 等相对路径全部随之落位。开发目录
 	// （有 go.mod，含 go run 的临时目录场景之外）不搬迁，避免扰动调试。
+	// mac 例外见下方 darwinAnchorDataDir：exe 旁只读（.app 装进 /Applications），
+	// DataDir 不跟 exe 走、重锚 ~/Library/Application Support；cwd 仍锚到
+	// exe 旁（组件/内置组件 等只读资产按相对路径寻址）。
 	if anchored {
 		if _, err := os.Stat("go.mod"); err != nil {
+			desktopInstalled = true
 			if exe, err := os.Executable(); err == nil {
 				if err := os.Chdir(filepath.Dir(exe)); err != nil {
 					log.Printf("切换到安装目录失败（按当前目录继续）: %v", err)
@@ -115,6 +123,10 @@ func main() {
 	}
 	var legacyWS string // 被迁移掉的旧默认工作区目录（空串 = 没有迁移）
 	if anchored {
+		// mac 桌面安装形态：DataDir 重锚 ~/Library/Application Support——
+		// exe 旁（.app Resources）只读，"data" 相对路径落不进去。绝对路径
+		// 尊重不动；开发形态（go.mod）不重锚。见 desktop_datadir_darwin.go。
+		darwinAnchorDataDir(cfg)
 		// 默认工作区规整：落在安装目录下的「默认工作区」，旧版的「工作区」
 		// 原地改名迁移过来；有改写就立即回写，设置页显示与实际保持一致
 		var wsChanged bool

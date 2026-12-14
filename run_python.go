@@ -72,7 +72,7 @@ var pyLaunchRe = regexp.MustCompile(`(?i)\b(webbrowser\.open|os\.startfile)\s*\(
 // pySandboxPrecheck 沙箱内必败路径预检（对齐 run_command 的 browserLaunchHit
 // 预拦：确定性失败快速失败）：COM 在受限令牌下挂起/报 429，浏览器静默秒退，
 // GUI 程序起不来或随命令收口被清——直接跑只会换来超时与空输出，模型对着
-// 猜「命令通道坏了」。com=true 与沙箱外档（full / 允许工作区外执行命令）不
+// 猜「命令通道坏了」。com=true 与沙箱外档（full / 允许使用其他软件）不
 // 检：那两条路 COM 与 GUI 都能跑。code 为空时读 scriptPath（path 重跑同样
 // 要扫）。查的是会话档位而非 authorize 结果：COM 的正道是 com 通道而非
 // sandbox_permissions 升级（环境提示词已公告），提前拦下正是产品语义。

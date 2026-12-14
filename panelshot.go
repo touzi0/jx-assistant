@@ -16,8 +16,21 @@ import (
 type panelViewReport struct {
 	X, Y, W, H float64
 	Dpr        float64
+	IW, IH     float64 // 前端视口 CSS 尺寸（innerWidth/innerHeight）：mac 壳用它量页面缩放比例
 	OK         bool // 右栏展开且有有效尺寸
 }
+
+// panelViewProbeJS 注入主界面的探针：读右栏（#rpanel）矩形并回传。右栏收起时
+// rect 为零 → ok=false。两平台桌面壳共用同一段（回传通道 POST
+// /api/shell/panel-view；Windows 用 dpr 换物理像素，mac 用 iw/ih 量缩放比例）。
+const panelViewProbeJS = `(function(){` +
+	`var p=document.getElementById('rpanel'),ok=false,x=0,y=0,w=0,h=0;` +
+	`if(p&&!p.classList.contains('hidden')){var r=p.getBoundingClientRect();` +
+	`x=r.x;y=r.y;w=r.width;h=r.height;ok=r.width>8&&r.height>8;}` +
+	`fetch('/api/shell/panel-view',{method:'POST',headers:{'Content-Type':'application/json'},` +
+	`body:JSON.stringify({x:x,y:y,w:w,h:h,dpr:window.devicePixelRatio||1,` +
+	`iw:window.innerWidth||0,ih:window.innerHeight||0,ok:ok})` +
+	`}).catch(function(){});})()`
 
 // handleShellPanelView 收前端探针回传（只服务本机主界面注入的 JS；跨平台，
 // 非 Windows 下通道不会被填充，工具侧自然报「仅桌面版支持」）。

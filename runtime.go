@@ -381,6 +381,11 @@ func (a *App) forceStopRun(id string, r *sessionRun) {
 	a.killSessionStreams(id)
 	a.stopSessionJobs(id)
 	killSessionChildren(id)
+	// 硬终结的键释放兜底：执行体卡死（多半卡在桌面连接器调用上）不再走
+	// executeRun 的终态收口，这里补一次。此刻该会话的 MCP 调用可能还挂着
+	// （desktopCalls>0，让路），等它 120 秒超时后 mcpclient 杀进程时会用
+	// force 版再兜一次——两层总有一层接得住。
+	releaseStuckKeys("force_stop")
 	a.finishRun(id) // 此刻注册表里还是这一轮，等价于按身份收口
 	// 中断卡片（进上下文、带「继续」）：硬终结路径执行体不会再交代终态，由这里落
 	if m, err := a.Store.Get(id); err == nil {
@@ -1472,6 +1477,12 @@ func (a *App) executeRun(m *SessionMeta, run *sessionRun, opening []Event) {
 		a.auditWrite(m, map[string]any{"type": "error", "error": err.Error()})
 		emit(Event{Type: "error", Error: err.Error(), ErrorKind: kind})
 	}
+	// 终态键释放兜底（2026-12-12 用户反馈「AI 操作过电脑就没法复制粘贴」）：
+	// 一轮走到这里＝本会话不再操作电脑，把桌面连接器可能遗留的按下状态
+	// （cua 的 SendInput 修饰键 / windows-mcp 的 keybd_event）抬掉。完成、
+	// 停止、出错、传输中断全算——卡键恰恰出现在中断路径上。有别的桌面调用
+	// 在跑则让路（见 keyrelease_windows.go），轮不到这里硬来。
+	releaseStuckKeys("run_end")
 	// 组件钩子通知：run.end（通知型）——一轮执行结束（含排队续跑全部完成），
 	// 订阅组件的 worker 收到事件帧即止，主流程不等应答（emitComponentHooks）
 	a.emitComponentHooks("run.end", map[string]any{

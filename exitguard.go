@@ -35,5 +35,10 @@ func (a *App) shutdownJobs() {
 	if stopped > 0 {
 		log.Printf("[退出收口] 已停止并结算 %d 个后台作业", stopped)
 	}
+	// 退出前的键释放兜底（全清版）：桌面连接器（cua / windows-mcp）按住又
+	// 没抬起的键此刻最后一次机会——进程退出后没有人再替用户清，键会一直
+	// 卡到用户物理再按一次那个键。此时全清不看窗口不看计数：进程都退出了，
+	// 用户此刻正物理按着修饰键的概率趋近于零。
+	releaseStuckKeysAll("exit")
 	logTopLevelJobRemaining()
 }

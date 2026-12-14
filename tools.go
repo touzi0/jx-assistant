@@ -113,7 +113,7 @@ func (a *App) toolsFor(mode string) []Tool {
 	// 各模式都有；组件关掉时为空。
 	todos := a.todoTools()
 	// Git 远程同步工具（组件 git-panel）：同一组件门控模式；只挂实操模式
-	// （沙箱内远程 git 全灭，git_sync 是修改工作区档下唯一的远程通道，
+	// （沙箱内远程 git 全灭，git_sync 是只改工作区档下唯一的远程通道，
 	// 见 gittools.go 文件头）。组件关掉时为空。
 	gits := a.gitTools()
 	// 组件的模型能力不再各占一个工具定义（用户拍板方案 A）：统一走基础工具
@@ -526,7 +526,7 @@ func runReadFile(t *toolContext, args json.RawMessage) (string, error) {
 
 func writeFileTool() Tool {
 	return Tool{
-		Spec: toolSpec("write", "创建文件或整体替换文件内容（UTF-8 无 BOM 文本）。content 按你提供的原样落盘（不做行尾/编码转换）——覆盖既有 GBK 等非 UTF-8 文件时会把它重写成 UTF-8 并在返回里提示（想保留原编码改用 edit）。既有文件本会话 read 过才能覆盖（观察策略；.jxai/tmp 下跨会话残留的旧文件除外）；局部修改优先用 edit。按会话权限模式的文件沙箱执行：修改工作区档只允许写工作区与系统临时目录内；只读档写入被拒后，工作区内目标带 sandbox_permissions=workspace-write、工作区外目标带 sandbox_permissions=full 与 justification 重试一次即可申请放行（弹审批）。",
+		Spec: toolSpec("write", "创建文件或整体替换文件内容（UTF-8 无 BOM 文本）。content 按你提供的原样落盘（不做行尾/编码转换）——覆盖既有 GBK 等非 UTF-8 文件时会把它重写成 UTF-8 并在返回里提示（想保留原编码改用 edit）。既有文件本会话 read 过才能覆盖（观察策略；.jxai/tmp 下跨会话残留的旧文件除外）；局部修改优先用 edit。按会话权限模式的文件沙箱执行：只改工作区档只允许写工作区与系统临时目录内；只读档写入被拒后，工作区内目标带 sandbox_permissions=workspace-write、工作区外目标带 sandbox_permissions=full 与 justification 重试一次即可申请放行（弹审批）。",
 			objSchema(map[string]any{
 				"path":                strProp("目标文件路径（相对或绝对）"),
 				"content":             strProp("要写入的完整内容"),

@@ -252,6 +252,11 @@ func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
 	}
 	// 文件快照保留策略：按天超龄清理 + 按会话限量驱逐（见 snapshot.go）
 	go a.snapshotJanitor()
+	// 遗留键看门狗（keyrelease_windows.go）：AI 用过桌面连接器后的时间窗口内
+	// 轮询修饰键/鼠标键的按下状态，判为遗留（按住超阈值）即自动抬起——
+	// 四个粗粒度挂点之外的最后兜底，覆盖「挂点之间的间隙里卡键」的场景。
+	// 同一周期顺带键账本轮询（keyheld.go：账本变化广播 keyboard_held）。
+	a.startStuckKeyWatchdog()
 	// 会话浏览器 profile 的按天回收（见 browser_cleanup.go）：启动先跑一轮，之后每天
 	go a.browserProfileJanitor()
 	// 公司接入自动同步（sync.go）：跟随服务端变化（模型/公司名/地址迁移）
@@ -381,6 +386,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	// 前端/自测用，flashOnly=true 只走任务栏闪烁 + 托盘通知那条兜底路径）
 	mux.HandleFunc("POST /api/desktop/front", a.handleDesktopFront)
 	mux.HandleFunc("POST /api/alert/screen", a.handleAlertScreenHide)
+	mux.HandleFunc("GET /api/keyboard/held", a.handleKeyboardHeld)   // 当前被按住的键（AI 账本，keyheld.go）
+	mux.HandleFunc("POST /api/keyboard/release", a.handleKeyboardRelease) // 一键释放 AI 按住的键
 	mux.HandleFunc("GET /api/pick-folder", a.handlePickFolder)
 	mux.HandleFunc("GET /api/pick-file", a.handlePickFile)
 	a.apiRoute(mux, "POST /api/sessions/{id}/fork", a.handleFork, apiMeta{Summary: "从某条消息分支新会话", Params: "seq=分支点", Perm: permWorkspace})

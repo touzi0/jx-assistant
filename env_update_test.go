@@ -13,7 +13,7 @@ func TestEnvUpdateMessageTiers(t *testing.T) {
 	prev := "# 运行环境快照（最新，取代更早的快照）\n" +
 		"- 操作系统：Windows 11\n" +
 		"- 工作区目录：D:\\demo\n" +
-		"- 权限模式：修改工作区——文件写入仅限工作区\n"
+		"- 权限模式：只改工作区——文件写入仅限工作区\n"
 
 	t.Run("纯新增走补充消息", func(t *testing.T) {
 		cur := prev + "- 能力：已开启「操作浏览器」——可用 browser_* 工具\n"
@@ -41,7 +41,7 @@ func TestEnvUpdateMessageTiers(t *testing.T) {
 		if !strings.HasPrefix(got, "# 环境更新（条目有增删/变更") {
 			t.Fatalf("有减应走变更清单，got 首行: %q", firstLine(got))
 		}
-		if !strings.Contains(got, "【移除】- 权限模式：修改工作区——文件写入仅限工作区") {
+		if !strings.Contains(got, "【移除】- 权限模式：只改工作区——文件写入仅限工作区") {
 			t.Fatalf("变更清单应整行点名被移除条目:\n%s", got)
 		}
 		if strings.Contains(got, "【新增】") {
@@ -56,7 +56,7 @@ func TestEnvUpdateMessageTiers(t *testing.T) {
 		cur := "# 运行环境快照（最新，取代更早的快照）\n" +
 			"- 操作系统：Windows 11\n" +
 			"- 工作区目录：D:\\other\n" + // 同 key 新值
-			"- 权限模式：修改工作区——文件写入仅限工作区\n"
+			"- 权限模式：只改工作区——文件写入仅限工作区\n"
 		got := envUpdateMessage(prev, cur)
 		if !strings.HasPrefix(got, "# 环境更新（条目有增删/变更") {
 			t.Fatalf("换值应走变更清单，got 首行: %q", firstLine(got))
@@ -98,7 +98,7 @@ func TestEnvUpdateMessageTiers(t *testing.T) {
 // envRowRender 的差分自愈：首条整份、差分计数到顶（envFullResendAfter）完整重发
 // 并清零，未到顶走差分并累加。全量重发是组装层决策，envUpdateMessage 自身不感知。
 func TestEnvRowRenderHeal(t *testing.T) {
-	base := "# 运行环境快照（最新，取代更早的快照）\n- 权限模式：修改工作区\n"
+	base := "# 运行环境快照（最新，取代更早的快照）\n- 权限模式：只改工作区\n"
 	t.Run("首条整份并清零计数", func(t *testing.T) {
 		s, n := envRowRender("", base, 3)
 		if s != base || n != 0 {

@@ -7,7 +7,7 @@ package main
 //      「命令通道坏了」（2026-12-11 用户主诉的主场景）；
 //   ② 浏览器/GUI 启动特征（webbrowser.open / os.startfile / 可执行名）同样
 //      预拦并指路 browser_* / windows-mcp；
-//   ③ com=true 与沙箱外档（full / 允许工作区外执行命令）不拦——那两条路
+//   ③ com=true 与沙箱外档（full / 允许使用其他软件）不拦——那两条路
 //      COM 与 GUI 都能跑；
 //   ④ path 重跑同样被扫（脚本内容从盘上读）；
 //   ⑤ 易混词不误拦：脚本自定义 dispatch() 函数、非 COM 的 New-Object。
@@ -77,7 +77,7 @@ func TestRunPythonPrecheckGating(t *testing.T) { // ③ + ⑤
 	if err := pySandboxPrecheck(tctx, comCode, "", true); err != nil {
 		t.Fatalf("com=true 不应预拦: %v", err)
 	}
-	// ③ 沙箱外档（full / 允许工作区外执行命令）同样放行
+	// ③ 沙箱外档（full / 允许使用其他软件）同样放行
 	for _, sess := range []*SessionMeta{
 		{ID: "s", Workspace: ws, Permission: permFull},
 		{ID: "s", Workspace: ws, Permission: permWorkspace, Tools: []string{capUnsandboxed}},

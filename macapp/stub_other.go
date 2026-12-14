@@ -1,0 +1,64 @@
+//go:build !darwin
+
+package macapp
+
+import "fmt"
+
+// 非 darwin 兜底桩：主包只在 darwin 的 desktop_darwin.go 里 import 本包
+// （ObjC 源码不受 build tag 控制，只能靠「不 import」隔离），这里的同名
+// 符号只为了让 go build ./... / go vet 在其他平台扫到本包时不报缺符号。
+
+func SetHandlers(h Handlers) {}
+
+func Init() error { return fmt.Errorf("mac 桌面壳仅支持 macOS") }
+
+func CreateMainWindow(title string, x, y, w, h float64) (int64, int64, error) {
+	return 0, 0, fmt.Errorf("mac 桌面壳仅支持 macOS")
+}
+
+func LoadURL(wv int64, url string) {}
+func Reload(wv int64)              {}
+func EvalJS(wv int64, js string)   {}
+func PageURL(wv int64) string      { return "" }
+func PageTitle(wv int64) string    { return "" }
+func ShowMainWindow(win int64)     {}
+func HideWindow(win int64)         {}
+func DestroyWindow(win int64)      {}
+func RequestStop()                 {}
+func Run()                         {}
+func SetupTray(iconPath string)    {}
+func TeardownTray()                {}
+func WatchActivate(name string)    {}
+func PostActivate(name string)     {}
+func IsStdoutTTY() bool            { return true }
+func DispatchAsync(f func())       { f() }
+
+func WindowFrame(win int64) (float64, float64, float64, float64) { return 0, 0, 0, 0 }
+func SetWindowFrame(win int64, x, y, w, h float64)               {}
+func FrameOnScreen(x, y, w, h float64) bool                      { return false }
+
+// 面板（右栏浏览器）桩：无壳构建没有 WKWebView，接口满足编译。
+
+func CreatePanel(storeUUID, blankJS string, cb PanelCallbacks) (int64, error) {
+	return 0, fmt.Errorf("本构建不含 macOS 桌面浏览器面板")
+}
+
+func PanelCloseEvents(id int64)                                 {}
+func PanelSetRect(id int64, x, y, w, h float64, visible bool)   {}
+func PanelNavigate(id int64, url string)                        {}
+func PanelNavAction(id int64, action int)                       {}
+func PanelReload(id int64)                                      {}
+func PanelURL(id int64) string                                  { return "" }
+func PanelTitle(id int64) string                                { return "" }
+func PanelClose(id int64)                                       {}
+func PanelReleaseSync(id int64)                                 {}
+func RemovePanelStore(uuid string)                              {}
+func MainWvSize() (float64, float64)                            { return 0, 0 }
+
+func PanelEvalJS(id int64, js string) (<-chan PanelResult, func()) {
+	return make(chan PanelResult), func() {}
+}
+
+func PanelSnapshot(id int64) (<-chan PanelResult, func()) {
+	return make(chan PanelResult), func() {}
+}

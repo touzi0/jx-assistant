@@ -111,3 +111,62 @@ func TestCleanupBrowserProfilesDisabled(t *testing.T) {
 		t.Fatal("保留天数配 0 = 不清理，超龄目录也应保留")
 	}
 }
+
+// TestCleanupBrowserProfileRemovedHook 删除前钩子（mac 面板 store 联动移除的
+// 平台扩展点）：只在确定要删的目录上调用、目录尚未删除（钩子里还能读到
+// store.txt）；fresh/白名单/0=不清理的目录一律不触发。
+func TestCleanupBrowserProfileRemovedHook(t *testing.T) {
+	d3 := 3
+	a := bpTestApp(t, &d3)
+	old := bpMkDir(t, filepath.Join(a.Cfg.DataDir, "webview-browsers"), "1122334455667788aa", 5*24*time.Hour)
+	_ = os.WriteFile(filepath.Join(old, "store.txt"), []byte("uuid=abc-def\n"), 0o644)
+	fresh := bpMkDir(t, filepath.Join(a.Cfg.DataDir, "webview-browsers"), "2233445566778899bb", 1*24*time.Hour)
+	_ = os.WriteFile(filepath.Join(fresh, "store.txt"), []byte("uuid=keep-me\n"), 0o644)
+
+	type hit struct {
+		key, marker string
+		store       string
+	}
+	var hits []hit
+	prev := browserProfileRemovedHook
+	browserProfileRemovedHook = func(key, markerDir string) {
+		b, _ := os.ReadFile(filepath.Join(markerDir, "store.txt"))
+		hits = append(hits, hit{key, markerDir, string(b)})
+	}
+	defer func() { browserProfileRemovedHook = prev }()
+
+	// store.txt 落盘后把 mtime 做旧——**连同顶层目录**：在 old/ 下新建文件会把
+	// 目录自身的 mtime 顶成「现在」（bpMkDir 的做旧发生在写入之前），树内
+	// 最新 mtime 判活跃会让超龄目录被误判成在用。
+	for _, p := range []struct {
+		path string
+		age  time.Duration
+	}{
+		{old, 5 * 24 * time.Hour},
+		{filepath.Join(old, "store.txt"), 5 * 24 * time.Hour},
+		{fresh, 1 * 24 * time.Hour},
+		{filepath.Join(fresh, "store.txt"), 1 * 24 * time.Hour},
+	} {
+		mod := time.Now().Add(-p.age)
+		if err := os.Chtimes(p.path, mod, mod); err != nil {
+			t.Fatalf("设置 %s 的旧 mtime 失败: %v", p.path, err)
+		}
+	}
+	a.cleanupBrowserProfiles(time.Now())
+
+	if len(hits) != 1 {
+		t.Fatalf("应恰好对 1 个被删目录调钩子（fresh 不触发），实际 %d 次", len(hits))
+	}
+	if hits[0].key != "1122334455667788aa" {
+		t.Fatalf("钩子应收到被删目录的键，实际 %q", hits[0].key)
+	}
+	if hits[0].store != "uuid=abc-def\n" {
+		t.Fatalf("钩子执行时目录尚未删除（应能读到 store.txt），实际读到 %q", hits[0].store)
+	}
+	if _, err := os.Stat(filepath.Join(old, "store.txt")); !os.IsNotExist(err) {
+		t.Fatal("超龄目录应已被清理")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("fresh 目录应保留且不触发钩子")
+	}
+}

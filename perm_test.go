@@ -78,31 +78,31 @@ func countEnvRows(t *testing.T, a *App, sid string) int {
 	return n
 }
 
-// 场景一：升档（修改工作区 → 完全访问，捆绑能力点亮）。
+// 场景一：升档（只改工作区 → 完全访问，捆绑能力点亮）。
 func TestPermChangeNoteUpgrade(t *testing.T) {
 	s := &SessionMeta{Permission: "full",
 		Tools: []string{capUnsandboxed, capBrowser, capComputer, capDevice}}
 	note := permChangeNote(permSrcPanel, "workspace-write", []string{capBrowser}, s)
 	wantAll(t, note, "升档注记",
 		"权限变更：",
-		"权限模式：修改工作区 → 完全访问",
+		"权限模式：只改工作区 → 完全访问",
 		"新增授权：完全访问——文件读写与命令执行不再受沙箱限制",
-		"取消授权：修改工作区——「文件写入仅限工作区",
+		"取消授权：只改工作区——「文件写入仅限工作区",
 		"来源："+permSrcPanel+"，立即生效")
 	if strings.Contains(note, "\n") {
 		t.Fatalf("注记必须是单行（追加进快照尾部的注记行）：\n%s", note)
 	}
 }
 
-// 场景二：降档（完全访问 → 修改工作区，捆绑能力随档位取消）。
+// 场景二：降档（完全访问 → 只改工作区，捆绑能力随档位取消）。
 func TestPermChangeNoteDowngrade(t *testing.T) {
 	s := &SessionMeta{Permission: "workspace-write", Tools: []string{capBrowser}}
 	note := permChangeNote(permSrcPanel, "full",
 		[]string{capUnsandboxed, capBrowser, capComputer, capDevice}, s)
 	wantAll(t, note, "降档注记",
-		"权限模式：完全访问 → 修改工作区",
+		"权限模式：完全访问 → 只改工作区",
 		"取消授权：完全访问——「文件读写与命令执行不再受沙箱限制（助手自身配置/数据仍受保护）」的旧规则不再适用",
-		"新增授权：修改工作区——文件写入仅限工作区")
+		"新增授权：只改工作区——文件写入仅限工作区")
 }
 
 // 场景三：仅能力开关变化（权限模式不变，逐项说新增/取消与效果）。
@@ -110,7 +110,7 @@ func TestPermChangeNoteCapsOnly(t *testing.T) {
 	s := &SessionMeta{Permission: "workspace-write", Tools: []string{capBrowser, capComputer}}
 	note := permChangeNote(permSrcApproval, "workspace-write", []string{capBrowser}, s)
 	wantAll(t, note, "能力开关注记",
-		"权限模式不变（修改工作区）",
+		"权限模式不变（只改工作区）",
 		"新增能力：「操作电脑」内置连接器 cua / windows-mcp 现在可用")
 
 	rev := permChangeNote(permSrcApproval, "workspace-write", []string{capBrowser, capDevice}, s)
@@ -140,7 +140,7 @@ func TestPermNoteRidesEnvSnapshot(t *testing.T) {
 		Tools: []string{capBrowser}, CreatedAt: "2026-10-08 09:00:00"}
 	mustCreateSession(t, a, sess)
 
-	env := "# 运行环境快照\n- 权限模式：修改工作区\n"
+	env := "# 运行环境快照\n- 权限模式：只改工作区\n"
 	if got := a.maybeAppendEnvSnapshot(sess, env, nil); got != env {
 		t.Fatalf("首份快照应原样落库，得到：\n%s", got)
 	}
@@ -155,7 +155,7 @@ func TestPermNoteRidesEnvSnapshot(t *testing.T) {
 	env2 := "# 运行环境快照\n- 权限模式：完全访问\n"
 	got := a.maybeAppendEnvSnapshot(sess, env2, nil)
 	wantAll(t, got, "升档后的快照",
-		"- 权限模式：完全访问", "（权限变更：权限模式：修改工作区 → 完全访问")
+		"- 权限模式：完全访问", "（权限变更：权限模式：只改工作区 → 完全访问")
 	if n := countEnvRows(t, a, "s1"); n != 2 {
 		t.Fatalf("注记应随新快照落第二条 env 行，行数 = %d", n)
 	}
@@ -168,11 +168,11 @@ func TestPermNoteRidesEnvSnapshot(t *testing.T) {
 		t.Fatalf("无变化时 env 行数 = %d，期望仍是 2", n)
 	}
 
-	// 正文没变、注记待落（如仅点亮「允许工作区外执行命令」这类不进快照正文
+	// 正文没变、注记待落（如仅点亮「允许使用其他软件」这类不进快照正文
 	// 的能力开关）：仍落一条「正文相同 + 注记新行」的快照
-	a.stashPermNote("s1", "权限变更：新增能力：「允许工作区外执行命令」")
+	a.stashPermNote("s1", "权限变更：新增能力：「允许使用其他软件」")
 	got3 := a.maybeAppendEnvSnapshot(sess, env2, nil)
-	if got3 != env2+"\n（权限变更：新增能力：「允许工作区外执行命令」）" {
+	if got3 != env2+"\n（权限变更：新增能力：「允许使用其他软件」）" {
 		t.Fatalf("注记独落一条的快照内容不符：\n%s", got3)
 	}
 	if n := countEnvRows(t, a, "s1"); n != 3 {
@@ -223,7 +223,7 @@ func TestPatchSessionLandsEnvImmediately(t *testing.T) {
 	}
 	row := lastEnvRow(t, a, "s1")
 	wantAll(t, row, "PATCH 即落的快照",
-		"权限模式：完全访问", "（权限变更：权限模式：修改工作区 → 完全访问", permSrcPanel)
+		"权限模式：完全访问", "（权限变更：权限模式：只改工作区 → 完全访问", permSrcPanel)
 
 	// 注记已随行消费，不留暂存；没有 report 行（走 env 通道）
 	if note := a.takePermNote("s1"); note != "" {
@@ -480,7 +480,7 @@ func TestRequestPermissionTool(t *testing.T) {
 	if e := <-errc; e != nil {
 		t.Fatalf("替用户点「允许」失败: %v", e)
 	}
-	if !strings.Contains(out, "修改工作区") {
+	if !strings.Contains(out, "只改工作区") {
 		t.Fatalf("成功文案应说明新档：%s", out)
 	}
 	if permModeOf(sess) != permWorkspace {
@@ -586,7 +586,7 @@ func TestBrowserLaunchBlocked(t *testing.T) {
 		t.Fatalf("full 档凭证应按 full 签发，得到 %+v", g)
 	}
 
-	// 4. 「允许工作区外执行命令」= 关闭命令沙箱：勾选的会话命令默认沙箱外
+	// 4. 「允许使用其他软件」= 关闭命令沙箱：勾选的会话命令默认沙箱外
 	//    执行（policy 直接 full），浏览器预拦不再适用（沙箱外浏览器可正常
 	//    启动）；此时再带 sandbox_permissions 申请升级会被「无需升级」退回
 	esc := &SessionMeta{ID: "s4", Mode: "task", Permission: permWorkspace, Workspace: ws,
@@ -613,7 +613,7 @@ func TestBrowserLaunchBlocked(t *testing.T) {
 
 // TestComLaunchBlocked 非完全访问档下，创建 COM 对象的命令（New-Object
 // -ComObject / GetTypeFromProgID）在执行前被拦下并指路 run_python 的 com
-// 通道；full 档（沙箱外 COM 可正常跑）与「允许工作区外执行命令」放行；
+// 通道；full 档（沙箱外 COM 可正常跑）与「允许使用其他软件」放行；
 // 非 COM 的 New-Object 不误拦。
 func TestComLaunchBlocked(t *testing.T) {
 	a := newCapTestApp(t, "data-com-block-test")
@@ -662,7 +662,7 @@ func TestComLaunchBlocked(t *testing.T) {
 		}
 	}
 
-	// 3. full 档与「允许工作区外执行命令」放行：沙箱外 COM 可以正常跑
+	// 3. full 档与「允许使用其他软件」放行：沙箱外 COM 可以正常跑
 	for _, sess := range []*SessionMeta{full, {ID: "s4", Mode: "task", Permission: permWorkspace,
 		Workspace: ws, Tools: []string{capUnsandboxed}, CreatedAt: "2026-12-11 18:00:00"}} {
 		if sess.ID == "s4" {

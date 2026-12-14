@@ -207,19 +207,32 @@ def install_mac_pydeps(macos, arch):
     --platform/--python-version 取 mac 的 wheel（纯二进制包，解包即用，不需要
     在 Windows 上跑 mac 的 Python）。
 
-    版本跟 Windows 侧对齐：sherpa-onnx 2.0.3（与 技能/_runtime/python 里装的是
-    同一个版本线，模型与 API 才一致）。
+    版本跟 Windows 侧基线对齐：sherpa-onnx 1.13.8 + numpy 2.5.4（与
+    技能/_runtime/python 里装的是同一条版本线；asr_worker.py 自愈装的同版本——
+    2.x 的 onnxruntime API 与识别链路不配套，2026-11-14 实测新版预热即崩
+    "API version [28] not available"）。
+    仓库基线（技能/_runtime/macos，随 git 分发，2026-12-12 起已带这两个包）拷进
+    stage 后这里检测到即跳过——打包不依赖网络；基线被裁剪时才回退 pip 现装。
     """
-    py = os.path.join(ROOT, "技能", "_runtime", "python", "python.exe")
-    if not os.path.exists(py):
-        py = sys.executable  # 在 mac/linux 上跑本脚本时
-    plat = "macosx_11_0_arm64" if arch == "arm64" else "macosx_10_15_x86_64"
     sp = mac_site_packages(macos)
     os.makedirs(sp, exist_ok=True)
+    want = {"sherpa_onnx": "1.13.8", "sherpa_onnx_core": "1.13.8", "numpy": "2.5.4"}
+    found = {}
+    for name in os.listdir(sp) if os.path.isdir(sp) else []:
+        for pkg, ver in want.items():
+            if name == f"{pkg}-{ver}.dist-info":
+                found[pkg] = ver
+    if found == want:
+        print("   运行时基线已带 sherpa-onnx 1.13.8 + numpy 2.5.4，跳过 pip")
+        return
+    py = os.path.join(ROOT, "技能", "_runtime", "python", "python.exe")
+    if not os.path.exists(py) or not os.access(py, os.X_OK):
+        py = sys.executable  # 在 mac/linux 上跑本脚本时（Windows checkout 的 python.exe 不可执行）
+    plat = "macosx_11_0_arm64" if arch == "arm64" else "macosx_10_15_x86_64"
     run([py, "-m", "pip", "install", "--target", sp,
          "--platform", plat, "--python-version", "3.12",
          "--only-binary=:all:", "--upgrade", "--no-warn-script-location",
-         "sherpa-onnx==2.0.3", "numpy"])
+         "sherpa-onnx==1.13.8", "numpy==2.5.4"])
 
 
 # Cua 驱动（操作电脑）的 mac 版：同一份 Rust 工程的多平台构建（crates/platform-macos），

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // thinkingTestApp 搭假渠道 App 与一条已落库用户消息的会话（重试请求是否
@@ -238,5 +239,153 @@ func TestStreamCutAutoRetryRegeneratesFully(t *testing.T) {
 	}
 	if card := interruptCard(a, m.ID); card != "" {
 		t.Errorf("重试成功不该落中断卡片: %q", card)
+	}
+}
+
+// D. 只有工具调用、没有正文：不算「只返回思考」异常，不重试（2026-12-12 老板
+// 口径：工具调用是合理输出，真正的异常=既无正文也无工具调用）。
+func TestContentlessRetryIgnoresToolCallOnlyResponse(t *testing.T) {
+	shortenRetries(t)
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		n := hits
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch n {
+		case 1: // 只发起工具调用（write），正文一个字没有——正常，执行工具
+			fmt.Fprint(w, sseToolCall)
+			return
+		default: // 工具结果回填后正常收尾
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"工具后的正文\"}}]}\n\n")
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	a, m := thinkingTestApp(t, srv.URL)
+
+	events := []Event{}
+	err := a.RunAgent(context.Background(), m, func(ev Event) { events = append(events, ev) })
+
+	if err != nil {
+		t.Fatalf("工具调用是正常输出，本轮应成功, got %v", err)
+	}
+	// 每步正好一次调用（没有任何思考类重试）
+	if hits != 2 {
+		t.Errorf("只有工具调用不该触发思考重试：期望 2 次请求（每步一次）, got %d", hits)
+	}
+	for _, ev := range events {
+		if ev.Type == "auto_retry" || ev.Type == "retry" {
+			t.Errorf("不该出现重试事件: %+v", ev)
+		}
+	}
+	if !hasRow(a, m.ID, "a.txt") {
+		t.Errorf("第一步的 write 工具应已执行:\n%s", strings.Join(rowTexts(a, m.ID), "\n"))
+	}
+	if !hasRow(a, m.ID, "工具后的正文") {
+		t.Errorf("最终正文应落库:\n%s", strings.Join(rowTexts(a, m.ID), "\n"))
+	}
+}
+
+// E. 长思考不打断：流先吐思考、静默一段时间（真实场景=模型想几十秒；这里挂
+// 2 秒，已远超缩短后的重试间隔与一切内部计时），正文之后才来——判定只看流
+// 结束时有没有正文，与思考时长无关（2026-12-12 老板最在意的点：不能因为
+// 「几秒没正文」就打断正在思考的模型）。
+func TestContentlessRetryWaitsForLongThinking(t *testing.T) {
+	shortenRetries(t)
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"长思考：先想一会儿……\"}}]}\n\n")
+		fl.Flush() // 思考增量已到客户端，正文迟迟不来
+		time.Sleep(2 * time.Second)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"想好了的正文\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	a, m := thinkingTestApp(t, srv.URL)
+
+	events := []Event{}
+	err := a.RunAgent(context.Background(), m, func(ev Event) { events = append(events, ev) })
+
+	if err != nil {
+		t.Fatalf("思考久但最终给了正文，本轮应成功, got %v", err)
+	}
+	// 只有一次请求：静默思考期间没有任何打断或重试
+	if hits != 1 {
+		t.Errorf("长思考期间不该被打断/重试：期望 1 次请求, got %d", hits)
+	}
+	for _, ev := range events {
+		if ev.Type == "auto_retry" || ev.Type == "retry" || ev.Type == "error" {
+			t.Errorf("长思考不该触发任何打断事件: %+v", ev)
+		}
+	}
+	if !hasRow(a, m.ID, "想好了的正文") {
+		t.Errorf("最终正文应落库:\n%s", strings.Join(rowTexts(a, m.ID), "\n"))
+	}
+}
+
+// F. 记账成功清零：第 1 步失败一次后重试拿到工具调用（成功）→ 记账清零；
+// 第 2 步再遇「只返回思考」仍应有两轮完整额度（再重试 2 次、第 3 次耗尽落
+// 报错条）——2026-12-12 老板口径「只要他成功了一次，就清除掉这个小记账」。
+func TestContentlessRetryStreakResetsOnSuccess(t *testing.T) {
+	shortenRetries(t)
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		n := hits
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch n {
+		case 1: // 第 1 步第 1 次：只返回思考 → 记账 1，重试
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"第一回合的思考\"}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		case 2: // 第 1 步第 2 次：工具调用 → 成功（清零记账），执行 write
+			fmt.Fprint(w, sseToolCall)
+		default: // 第 2 步三次全只返回思考：额度应已恢复（1+2 次重试）后耗尽
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"第二回合的思考\"}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a, m := thinkingTestApp(t, srv.URL)
+
+	events := []Event{}
+	err := a.RunAgent(context.Background(), m, func(ev Event) { events = append(events, ev) })
+
+	mu.Lock()
+	if hits != 5 {
+		mu.Unlock()
+		t.Fatalf("成功清零后第 2 步应重新有两轮额度：期望共 5 次请求（1 失败+1 成功+3 失败）, got %d", hits)
+	}
+	mu.Unlock()
+	var ec errContentless
+	if !errors.As(err, &ec) || ec.retries != thinkingRetries {
+		t.Fatalf("第 2 步应收尾为 errContentless{retries:%d}, got %v", thinkingRetries, err)
+	}
+	// 第 1 步的工具确实执行过（那一步成功了）
+	if !hasRow(a, m.ID, "a.txt") {
+		t.Errorf("第 1 步重试成功后 write 工具应已执行:\n%s", strings.Join(rowTexts(a, m.ID), "\n"))
+	}
+	// 提示条：第 1 步 1 次 + 第 2 步 2 次
+	hints := 0
+	for _, ev := range events {
+		if ev.Type == "auto_retry" && strings.Contains(ev.Output, "只返回了思考") {
+			hints++
+		}
+	}
+	if hints != 1+thinkingRetries {
+		t.Errorf("重试提示应出现 %d 次（成功清零后额度恢复）, got %d", 1+thinkingRetries, hints)
 	}
 }

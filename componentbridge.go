@@ -194,6 +194,12 @@ func (m *bridgeManager) get(compID string, def ComponentWorkerDef) (*bridgeWorke
 	logger := pipeLineLogger{prefix: "[c/" + key + "] "}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
+	// 引擎数据目录（绝对路径）传给组件 worker：组件目录可能只读（mac .app
+	// 装进 /Applications，组件随包分发在 Resources 里）——worker 的可写产物
+	// （asr_worker 的分片模型拼回镜像）得落到数据目录，不能落组件目录。
+	if m.app != nil && m.app.Cfg != nil && strings.TrimSpace(m.app.Cfg.DataDir) != "" {
+		cmd.Env = append(os.Environ(), "JX_DATA_DIR="+filepathAbsOf(m.app.Cfg.DataDir))
+	}
 	cmd.Stderr = logger
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -77,7 +77,9 @@ func browserOpenTool() Tool {
 						return "", fmt.Errorf("预授权写入失败: %w", err)
 					}
 				}
-				// 面板形态未实现 ApplyGrants：静默跳过（该形态无此机制）
+				// 未实现 ApplyGrants 的形态静默跳过（桌面面板与 chromedp 宿主
+				// 均已实现：Windows 写 profile Preferences，mac 面板挂
+				// WKUIDelegate 热生效）
 			}
 			url, title, err := h.Navigate(p.URL)
 			if err != nil {

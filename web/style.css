@@ -469,6 +469,27 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 }
 .app-toast.hidden { display: none; }
 
+/* AI 按键状态提示（app-keyheld.js）：右下角常驻浮层——有 AI 按住的键超 2 秒
+   才出现。放 toast 上方 64px（不与短命 toast 抢位），层级压 toast 一头。 */
+.kh-toast {
+  position: fixed; right: 18px; bottom: 64px; z-index: calc(var(--z-toast) - 1);
+  max-width: min(80vw, 360px); padding: 10px 14px;
+  background: var(--card, #fff); color: var(--text);
+  border: 1px solid var(--warn, #d97706); border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.14); font-size: 13px;
+}
+.kh-toast.hidden { display: none; }
+.kh-head { display: flex; gap: 7px; align-items: baseline; font-weight: 600; }
+.kh-icon { color: var(--warn, #d97706); }
+.kh-src { margin: 4px 0 8px 21px; font-size: 12px; color: var(--text-3, #888); word-break: break-all; }
+.kh-btn {
+  margin-left: 21px; padding: 4px 12px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--warn, #d97706); background: transparent; color: var(--text);
+  font-size: 12.5px;
+}
+.kh-btn:hover { background: var(--warn, #d97706); color: #fff; }
+.kh-btn:disabled { opacity: .5; cursor: default; }
+
 /* 关于页「联系我们」：邮箱 + 微信二维码。二维码必须白底——深色主题下与背景
    混在一起就扫不出来，所以白底卡片不跟随主题变量。
    排版（2026-11-18 用户口径）：**靠左**；三行文字（邮箱/微信/备注）一段，

@@ -72,16 +72,6 @@ var procPanelClientToScreen = windows.NewLazySystemDLL("user32.dll").NewProc("Cl
 
 type panelViewPoint struct{ X, Y int32 }
 
-// panelViewProbeJS 注入主界面的探针：读右栏（#rpanel）矩形并回传。
-// 右栏收起时 rect 为零 → ok=false。
-const panelViewProbeJS = `(function(){` +
-	`var p=document.getElementById('rpanel'),ok=false,x=0,y=0,w=0,h=0;` +
-	`if(p&&!p.classList.contains('hidden')){var r=p.getBoundingClientRect();` +
-	`x=r.x;y=r.y;w=r.width;h=r.height;ok=r.width>8&&r.height>8;}` +
-	`fetch('/api/shell/panel-view',{method:'POST',headers:{'Content-Type':'application/json'},` +
-	`body:JSON.stringify({x:x,y:y,w:w,h:h,dpr:window.devicePixelRatio||1,ok:ok})` +
-	`}).catch(function(){});})()`
-
 // captureRightPanel 截右侧栏当前画面（PNG 字节）。
 func (a *App) captureRightPanel() ([]byte, error) {
 	if a.shellEval == nil || a.shellWnd == 0 {

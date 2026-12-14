@@ -5,7 +5,7 @@ package main
 //
 //  1. 三档沙箱策略（会话粒度，权限芯片可选）：read-only（沙箱内执行、
 //     无任何写授权）/ workspace-write（沙箱内执行、授权工作区+私有临时
-//     目录）/ full（不受限，且预设捆绑点亮「允许沙箱外执行/操作浏览器/
+//     目录）/ full（不受限，且预设捆绑点亮「允许使用其他软件/操作浏览器/
 //     操作电脑」能力，勾选置灰不可单独关闭）。强制力来自操作系统：
 //     Windows 受限令牌+ACL（sandbox_windows.go）、Linux Landlock（经
 //     sandboxhelper 自限制）、SSH 远程经上传到远端的同一 helper。
@@ -45,9 +45,9 @@ import (
 
 const (
 	permReadOnly    = "read-only"       // 全电脑只读（沙箱内执行但无任何写授权）
-	permWorkspace   = "workspace-write" // 修改工作区（默认）
+	permWorkspace   = "workspace-write" // 只改工作区（默认）
 	permFull        = "full"            // 完全访问（不受限）
-	capUnsandboxed  = "unsandboxed"     // 能力：允许沙箱外（不受限）执行命令
+	capUnsandboxed  = "unsandboxed"     // 能力：允许使用其他软件（命令不经沙箱，可直接调用本机其他软件）
 	capSandboxWrite = "sandbox-write"   // 能力：允许命令在沙箱内写入（全电脑只读档位下）
 	capBrowser      = "browser"         // 能力：允许操作浏览器（browser_* 工具）
 	capComputer     = "computer"        // 能力：允许操作电脑（门控内置 MCP 连接器 cua / windows-mcp）
@@ -79,7 +79,7 @@ func escalationCapability(req string) string {
 }
 
 // hasCapability 判断会话是否开启了某个能力开关（权限面板右侧多选）。
-// 完全访问模式下捆绑能力（沙箱外执行/操作浏览器/操作电脑）一律视为
+// 完全访问模式下捆绑能力（允许使用其他软件/操作浏览器/操作电脑）一律视为
 // 开启——与前端联动一致：切到完全访问，这三项强制点亮且不可关闭。
 func hasCapability(s *SessionMeta, cap string) bool {
 	if permModeOf(s) == permFull {
@@ -173,7 +173,7 @@ func requireNotReadOnly(t *toolContext, what string) error {
 	if permModeOf(t.sess) != permReadOnly {
 		return nil
 	}
-	return fmt.Errorf("全电脑只读模式下 %s 不可用：本会话禁止一切写入/执行通道。可用 request_permission(target=workspace-write, justification=…) 向用户申请切换权限档（弹审批卡，批准后立即生效）；或请用户把权限芯片切到「修改工作区」后再试", what)
+	return fmt.Errorf("全电脑只读模式下 %s 不可用：本会话禁止一切写入/执行通道。可用 request_permission(target=workspace-write, justification=…) 向用户申请切换权限档（弹审批卡，批准后立即生效）；或请用户把权限芯片切到「只改工作区」后再试", what)
 }
 
 // bundleFullAccessCaps 把完全访问捆绑的能力并入 tools（纯内存合并，不落库；
@@ -210,7 +210,7 @@ func stripFullAccessCaps(tools []string) []string {
 
 // capDefaultsForMode 返回某模式/权限档位下新会话的**默认能力开关**（唯一权威，
 // 前端 web/app-chat.js 的 applyCapDefaults 与它同一策略）。现行策略只有一条：
-// 「修改工作区」默认开启「操作浏览器」——模型看网页是常态动作，默认给上；
+// 「只改工作区」默认开启「操作浏览器」——模型看网页是常态动作，默认给上；
 // 用户随时可在权限芯片里取消，显式取消不被覆盖（见各调用点的 tools 是否为 nil）。
 // 只对真会注册 browser_* 的模式生效（toolsFor：task/office/coding/
 // beginner-coding/skill-create）；只读、完全访问、aux/assistant 不在默认之列——
@@ -227,7 +227,7 @@ func capDefaultsForMode(mode, perm string) []string {
 }
 
 // mergeCapDefaults 把默认能力并入 tools（纯内存合并，不落库）：会话创建、以及
-// 「从完全访问切回修改工作区」（捆绑项被 strip 掉之后，默认项照旧要在）。
+// 「从完全访问切回只改工作区」（捆绑项被 strip 掉之后，默认项照旧要在）。
 func mergeCapDefaults(tools []string, mode, perm string) []string {
 	def := capDefaultsForMode(mode, perm)
 	if len(def) == 0 {
@@ -279,7 +279,7 @@ func (a *App) switchSessionPerm(s *SessionMeta, mode string) {
 	a.broadcast(Event{Type: "session_updated", SessionID: s.ID, Permission: permModeOf(s), Tools: s.Tools})
 }
 
-// permModeOf 返回会话的权限模式（未设置时默认修改工作区）。
+// permModeOf 返回会话的权限模式（未设置时默认只改工作区）。
 func permModeOf(s *SessionMeta) string {
 	switch s.Permission {
 	case permReadOnly, permFull, permWorkspace:
@@ -299,7 +299,7 @@ func permModeLabel(mode string) string {
 	case permFull:
 		return "完全访问"
 	default:
-		return "修改工作区"
+		return "只改工作区"
 	}
 }
 
@@ -326,7 +326,7 @@ func modeGrantDesc(mode string) string {
 func capZh(cap string) string {
 	switch cap {
 	case capUnsandboxed:
-		return "允许工作区外执行命令"
+		return "允许使用其他软件"
 	case capSandboxWrite:
 		return "全电脑只读档下允许沙箱内写入"
 	case capBrowser:
@@ -342,7 +342,7 @@ func capZh(cap string) string {
 // capEffectDesc 返回能力开关后的效果说明（开=on）。
 func capEffectDesc(cap string, on bool) string {
 	onDesc := map[string]string{
-		capUnsandboxed:  "沙箱外执行命令不再逐次审批（常设授权）",
+		capUnsandboxed:  "命令不再逐次审批，可直接调用本机其他软件（常设授权）",
 		capSandboxWrite: "全电脑只读档下命令可在沙箱内写入",
 		capBrowser:      "browser_* 工具现在可用",
 		capComputer:     "内置连接器 cua / windows-mcp 现在可用（截屏、点击、键入、切换窗口）",
@@ -1083,7 +1083,7 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 			return t.app.issueGrant(t.sess.ID, act.Tool, "write", "写文件 "+act.Path, sandboxPolicyForMode(mode)), nil
 		}
 		// 升级申请（拒绝驱动）：只读档按目标给「够用的最宽档」——写围栏内的
-		// 目标申请 workspace-write 就够（「始终允许」= 会话切到修改工作区，
+		// 目标申请 workspace-write 就够（「始终允许」= 会话切到只改工作区，
 		// 不再一跳到顶）；围栏外目标才要 full。「允许」= 本次按申请档执行。
 		needFull := blocked == "workspace-write" || (blocked == "read-only" && !t.writeFenceAllows(act.Path))
 		req := strings.TrimSpace(act.EscalateTo)
@@ -1135,7 +1135,7 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 			if !needFull {
 				wider = permWorkspace
 			}
-			return nil, fmt.Errorf("[sandbox: file access denied under read-only mode]\n目标 %s（当前会话为全电脑只读）。可在重试时带 sandbox_permissions=%s 与一句 justification 申请放行（弹审批由用户决定）；也可用 request_permission 直接申请切档，或让用户把权限芯片切到「修改工作区」", act.Path, wider)
+			return nil, fmt.Errorf("[sandbox: file access denied under read-only mode]\n目标 %s（当前会话为全电脑只读）。可在重试时带 sandbox_permissions=%s 与一句 justification 申请放行（弹审批由用户决定）；也可用 request_permission 直接申请切档，或让用户把权限芯片切到「只改工作区」", act.Path, wider)
 		}
 		return nil, fmt.Errorf("[sandbox: file access denied under workspace-write mode]\n目标 %s 不在工作区 %s 与系统临时目录内。可在重试时带 sandbox_permissions=full 与一句 justification 申请把会话提升为完全访问（弹审批由用户决定）", act.Path, t.workspace())
 
@@ -1151,9 +1151,9 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 			}
 		}
 		policy := sandboxPolicyForMode(mode)
-		// 用户常设授权「允许工作区外执行命令」= 关闭命令沙箱：勾选即默认
+		// 用户常设授权「允许使用其他软件」= 关闭命令沙箱：勾选即默认
 		// 沙箱外执行（run_command / run_python / 后台作业同一把锁），不再是
-		// 「升级时免审批」。设计意图：这一档是修改工作区与完全访问之间的
+		// 「升级时免审批」。设计意图：这一档是只改工作区与完全访问之间的
 		// 中间档——命令通道全开（可写任意位置），但 browser_* / computer_* /
 		// device_* 仍按各自能力开关把守、不捆绑点亮，因此不叫完全访问。
 		// 危险命令护栏不受影响（它是独立于沙箱的一层，上面已检查）。
@@ -1162,7 +1162,7 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 		}
 
 		// 升级重试：模型因真实拒绝请求更宽档位（官方 sandbox_permissions 语义）。
-		// 已开启「允许工作区外执行命令」的会话 policy 已是 full（上方改写），
+		// 已开启「允许使用其他软件」的会话 policy 已是 full（上方改写），
 		// 任何升级请求都会被 rank 检查以「无需升级」退回；未开启的会话每次
 		// 升级弹审批，用户点「始终允许」点亮能力——此后命令默认沙箱外（上
 		// 方改写生效），这正是该常设授权的语义。

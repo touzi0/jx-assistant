@@ -423,6 +423,12 @@ func rpcLine(req jsonrpcRequest) string {
 
 // shutdownLocked 关闭连接（调用方持锁）。
 func (c *mcpClient) shutdownLocked() {
+	// 杀连接器进程前的键释放兜底（force 版，无视 desktopCalls 计数——正是
+	// 这次调用自己按住的键需要救，它的计数要等调用返回才减）：进程死在
+	// 「按下已发、抬起未发」之间时，注入的按键状态留在系统会话里，用户此后
+	// 没法正常复制粘贴（多名用户反馈的根因之一）。先释放再杀：释放注入不
+	// 依赖该进程存活，放前面避免与 Kill 竞速。
+	releaseStuckKeysForce("mcp_restart")
 	if c.stdinC != nil {
 		_ = c.stdinC.Close()
 		c.stdinC = nil

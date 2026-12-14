@@ -3826,6 +3826,11 @@ function handleGlobalEvent(ev) {
   // app-left.js 的 sessionPendingAsk）：下面的 push/remove 更新清单后 renderPanels
   // 会顺带刷新会话列表，不再单独维护事件驱动的 dotApproval 影子表。
   switch (ev.type) {
+    case 'keyboard_held':
+      // AI 按键状态（keyheld.go 键账本 → 广播）：键集合/来源变化时推送，
+      // app-keyheld.js 更新右下角浮层与团子气泡
+      if (window.KeyHeld) window.KeyHeld.onEvent(ev.data);
+      break;
     case 'providers':
       // 模型服务商状态变化（公告同步/自动停用恢复/toggle）：刷新模型菜单，
       // 公司通道自动停用时默认模型随即切到可用服务商
@@ -5646,7 +5651,7 @@ function drawProgress() {
 function permLabelOf(t) {
   if (t === 'full' || t === 'danger-full-access') return '完全访问';
   if (t === 'read-only') return '全电脑只读';
-  return '修改工作区';
+  return '只改工作区';
 }
 
 // 后台条目 → 提问项的形态（喂给既有的卡片渲染与提交逻辑）
@@ -8528,10 +8533,10 @@ function syncModelSubPop(view) {
 
 /* ---------- 弹出面板系统：加号菜单 / 权限面板 / 模型面板 / 目录面板 ---------- */
 
-const PERM_LABELS = { 'read-only': '全电脑只读', 'workspace-write': '修改工作区', 'full': '完全访问' };
+const PERM_LABELS = { 'read-only': '全电脑只读', 'workspace-write': '只改工作区', 'full': '完全访问' };
 /* 窄屏（手机）输入工具栏一行排时权限芯片的短名（chip 的 data-short，CSS 换显，
    机制同左侧栏入口按钮）：全名六七个字会把模型标签挤没，短名保住可读性 */
-const PERM_SHORTS = { 'read-only': '只读', 'workspace-write': '改工作区', 'full': '完全' };
+const PERM_SHORTS = { 'read-only': '只读', 'workspace-write': '只改工作区', 'full': '完全' };
 /* ---------- 模式前端定制点 ----------
    基础前端一套不变；工作模式要对界面做定向增补时，在自己 CHAT_MODES 那一项挂
    ui 对象：mount(view) 首次把控件挂进该视图（常驻 DOM，之后只切显隐），返回根
@@ -8748,7 +8753,7 @@ const chatModeOf = (v) => CHAT_MODES.find((m) => m.v === v) || { v: 'office', la
 // applyDraftMode：切换首页工作模式，带「创建技能」的权限联动——该模式要
 // 看懂用户演示（截屏/键鼠记录）并亲自验证技能步骤，操作电脑/浏览器是刚需，
 // 选中即默认完全访问（用户仍可在权限面板改回）；切去别的模式且权限还是
-// 本联动自动设的完全访问时，还原为修改工作区。FULL_BUNDLED_TOOLS 的
+// 本联动自动设的完全访问时，还原为只改工作区。FULL_BUNDLED_TOOLS 的
 // 勾选随权限档联动（与权限面板同一套规则）。
 function applyDraftMode(v) {
   const fullByAuto = homeDraft.permission === 'full' && homeDraft._fullFromMode;
@@ -9044,8 +9049,8 @@ function openPlusMenu(view) {
 const FULL_BUNDLED_TOOLS = ['unsandboxed', 'browser', 'computer', 'device'];
 
 // 默认能力（后端 perm.go 的 capDefaultsForMode 是同一策略的唯一权威，这里是镜像）：
-// 「修改工作区」默认开启「操作浏览器」，只对真会注册 browser_* 的模式生效；
-// 只读 / 完全访问不带默认项。用在「切档时把默认项补回」——完全访问 ⇄ 修改工作区、
+// 「只改工作区」默认开启「操作浏览器」，只对真会注册 browser_* 的模式生效；
+// 只读 / 完全访问不带默认项。用在「切档时把默认项补回」——完全访问 ⇄ 只改工作区、
 // 创建技能模式 ⇄ 普通模式往返，都不能把默认能力丢掉（与后端 strip+merge 对齐）。
 const CAP_DEFAULT_MODES = ['task', 'office', 'coding', 'beginner-coding', 'skill-create'];
 function applyCapDefaults(tools, mode, perm) {
@@ -10080,7 +10085,7 @@ $('ws-pop-add').onclick = async () => {
 // 「添加远程工作目录」：打开 SSH 表单（与加号菜单里的是同一个）
 $('ws-pop-remote').onclick = () => { remoteFormPrefill(); openPopover('remote-pop', $('ws-row')); };
 // 权限面板：单选立即生效，多选即时收集；完全访问 ⇄ 三项捆绑能力联动
-// （切入强制勾上并置灰，切回「修改工作区」/「只读」自动取消勾选）
+// （切入强制勾上并置灰，切回「只改工作区」/「只读」自动取消勾选）
 $('perm-pop').addEventListener('change', (e) => {
   const v = popView; // 面板是单例：改动作用在打开它的那个视图的会话上
   if (e.target.name === 'perm') {
@@ -10091,7 +10096,7 @@ $('perm-pop').addEventListener('change', (e) => {
     } else {
       const fields = { permission: e.target.value };
       if (sessionOrDraftFor(v).permission === 'full') {
-        // 从完全访问切回：捆绑点亮的三项能力随之自动取消，但默认能力要补回来（修改工作区默认开启「操作浏览器」——切回时同时打开它）
+        // 从完全访问切回：捆绑点亮的三项能力随之自动取消，但默认能力要补回来（只改工作区默认开启「操作浏览器」——切回时同时打开它）
         const _cur = sessionOrDraftFor(v);
         fields.tools = applyCapDefaults((_cur.tools || []).filter((t) => !FULL_BUNDLED_TOOLS.includes(t)), _cur.mode, e.target.value);
       }

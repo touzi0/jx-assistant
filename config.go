@@ -69,6 +69,12 @@ type Config struct {
 	AllowShell bool          `json:"allowShell"`
 	DataDir    string        `json:"dataDir"`
 	SkillsDir  string        `json:"skillsDir"` // 技能目录；空 = 可执行文件旁的 技能/（不可写时落数据目录）
+	// dataDirRaw：DataDir 被运行时重锚（mac 桌面安装形态把相对路径解析成
+	// ~/Library/Application Support 绝对路径，见 darwinAnchorDataDir）之前的
+	// 配置字面值。非导出＝不参与 JSON 序列化；Save 凭它把落盘值还原成相对
+	// 路径——配置文件保持「相对＝按当前形态解析」的可移植语义，引擎不把
+	// 机器特定的绝对路径擅自固化进配置。
+	dataDirRaw string
 	// 上下文压缩设置。压缩方式（CompactMode）统领选路：llm（默认）＝模型摘要
 	// ——手动压缩、提前自动压缩、自动触发全走模型摘要；rule＝规则折叠——
 	// 规则自动压缩为**间隔制**：自上次压缩边界起新增未压缩内容达到
@@ -760,6 +766,11 @@ func (c *Config) Save(path string) error {
 		if enc, err := protectSecret(out.Providers[i].APIKey); err == nil {
 			out.Providers[i].APIKey = enc
 		}
+	}
+	if c.dataDirRaw != "" && c.dataDirRaw != c.DataDir {
+		// DataDir 运行时重锚还原（见 Config.dataDirRaw）：内存里的绝对路径
+		// 是解析结果不是用户配置，落盘写回原始相对值。
+		out.DataDir = c.dataDirRaw
 	}
 	data, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {

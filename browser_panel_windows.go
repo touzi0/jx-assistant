@@ -831,50 +831,7 @@ func (p *browserPanel) onTitleChanged() {
 	p.app.broadcast(Event{Type: "browser_nav", URL: u, Title: t, SessionID: p.sid})
 }
 
-// blankInterceptorJS 文档创建时注入的新窗口语义收敛脚本：target=_blank 的
-// 链接点击（含 Ctrl/Shift 左键）、中键（auxclick）、_blank 表单与 window.open
-// 一律改为本面板原地导航——NewWindowRequested 不再触发。
-//
-// 为什么不用原生 NewWindowRequested 处理器：其 args vtbl 按 0.9.x 头文件序
-// 排布（get_Uri=槽3、put_Handled=槽5），新版运行时实际布局已变（get_Uri 碰
-// 巧仍在槽3，put_Handled 槽5 指向别处）——2026-11-18 实测点 target=_blank
-// 链接，put_Handled.Call 即 0xc0000005 写访问冲突，整进程无声闪退（recover
-// 兜不住硬件异常），详见《排查报告-20261118-右栏浏览器点超链接闪退》。逐槽
-// 重测的实证成本是整进程崩溃（与 desktop_navguard_windows.go 头注释同款结
-// 论），JS 拦截完全不碰 COM ABI，运行时升级免疫。漏网的浏览器内部路径走
-// WebView2 默认弹窗兜底（不崩，只是偶尔弹独立小窗）。
-const blankInterceptorJS = `(function(){
-  var toBlank = function(el){
-    if (!el || !el.closest) return null;
-    var a = el.closest('a[href]');
-    if (!a || a.hasAttribute('download')) return null;
-    var t = (a.target || '').toLowerCase();
-    if (t === '' || t === '_self' || t === '_parent' || t === '_top') return null;
-    return a;
-  };
-  document.addEventListener('click', function(e){
-    var a = toBlank(e.target);
-    if (a) { e.preventDefault(); location.href = a.href; }
-  }, true);
-  document.addEventListener('auxclick', function(e){
-    if (e.button !== 1) return;
-    var a = toBlank(e.target);
-    if (a) { e.preventDefault(); location.href = a.href; }
-  }, true);
-  document.addEventListener('submit', function(e){
-    var f = e.target;
-    if (!f || !f.tagName || f.tagName !== 'FORM') return;
-    var t = (f.target || '').toLowerCase();
-    if (t === '' || t === '_self' || t === '_parent' || t === '_top') return;
-    e.preventDefault();
-    var old = f.target; f.target = '_self';
-    if (f.requestSubmit) { f.requestSubmit(f.submitter || undefined); } else { f.submit(); }
-    f.target = old;
-  }, true);
-  try {
-    window.open = function(u){ if (u) location.href = String(u); return null; };
-  } catch (_) {}
-})();`
+// blankInterceptorJS 已提取到 browser_panel_common.go（两平台面板共用同一份脚本）。
 
 // ---------- CDP 通道 ----------
 
@@ -1506,15 +1463,7 @@ func (p *browserPanel) BroadcastPointer(selector string) {
 }
 
 func (p *browserPanel) showPointerAt(x, y float64) {
-	js := fmt.Sprintf(`(function(x,y){try{var m=document.getElementById('__jx_ai_marker');`+
-		`if(!m){m=document.createElement('div');m.id='__jx_ai_marker';`+
-		`m.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;`+
-		`background:#3b82f6;color:#fff;font:600 11px/1 system-ui;padding:3px 6px;border-radius:4px;`+
-		`transform:translate(-50%%,-130%%);box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:0;transition:opacity .2s';`+
-		`(document.body||document.documentElement).appendChild(m);}`+
-		`m.textContent='AI';m.style.left=x+'px';m.style.top=y+'px';m.style.opacity='1';`+
-		`clearTimeout(m.__t);m.__t=setTimeout(function(){m.style.opacity='0';},1500);}catch(e){}})(%g,%g)`, x, y)
-	_, _ = p.Evaluate(js)
+	_, _ = p.Evaluate(pointerMarkJS(x, y))
 }
 
 // uiReadNav 同步读当前地址与标题（UI 线程往返，短超时兜底缓存值）。

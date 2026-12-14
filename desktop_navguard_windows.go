@@ -21,8 +21,6 @@ package main
 
 import (
 	"log"
-	"net/url"
-	"strings"
 	"unsafe"
 
 	edge "github.com/jchv/go-webview2/pkg/edge"
@@ -47,24 +45,6 @@ type navStartArgsVtbl struct {
 type navGuard struct {
 	handler *evtHandler
 	token   int64
-}
-
-// navGuardAllow 判定顶层导航目标是否允许留在主 WebView 内：本机服务源
-// （127.0.0.1/localhost/[::1] 任意端口）与内部页（about/data/blob/devtools）
-// 放行；其余（外网、内网他机、file: 等）一律出壳。
-func navGuardAllow(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false // 解析不了的导航不放行，拦下最安全
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "about", "data", "blob", "devtools":
-		return true
-	case "http", "https":
-		h := u.Hostname()
-		return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
-	}
-	return false
 }
 
 // attachNavGuard 给一枚 WebView 挂导航守卫（主窗口每轮前端创建后调用，热重启
@@ -104,20 +84,4 @@ func detachNavGuard(wv *edge.ICoreWebView2, g *navGuard) {
 		uintptr(unsafe.Pointer(wv)), uintptr(unsafe.Pointer(g.handler)), uintptr(unsafe.Pointer(&g.token)))
 	retireEvtHandler(g.handler)
 	g.handler = nil
-}
-
-// navGuardOpen 把拦下的目标交给系统默认浏览器。回调栈上不阻塞，异步执行；
-// 只转 http/https——其余 scheme（file: 等）没有安全的系统去处，仅拦截记日志。
-func navGuardOpen(u string) {
-	low := strings.ToLower(u)
-	if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
-		log.Printf("[导航守卫] 非 http(s) 目标不转浏览器，仅拦截: %s", u)
-		return
-	}
-	go func() {
-		defer panelRecover("导航守卫转系统浏览器")
-		if err := openPathWithDefaultApp(u); err != nil {
-			log.Printf("[导航守卫] 系统浏览器打开失败: %v（%s）", err, u)
-		}
-	}()
 }

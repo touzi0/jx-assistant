@@ -1,10 +1,11 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
 import "fmt"
 
-// 非 Windows 平台暂无桌面壳：网页形态（默认浏览器）不受影响。
+// 非 Windows/mac 平台暂无桌面壳：网页形态（默认浏览器）不受影响。
+// （mac 的实现在 desktop_darwin.go。）
 func runDesktop(app *App, url string) error {
 	return fmt.Errorf("桌面壳仅支持 Windows（本平台请用浏览器模式）")
 }

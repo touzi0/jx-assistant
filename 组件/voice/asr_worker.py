@@ -224,16 +224,49 @@ def main():
             del sys.modules[k]
 
     # ---------- 分片模型拼回 ----------
+    def _dir_writable(p):
+        """目录可写探测：建删一个探针文件（os.access 对 root/受限目录会误报）。"""
+        try:
+            probe = p / ".part-w"
+            probe.touch()
+            probe.unlink()
+            return True
+        except Exception:
+            return False
+
     def ensure_parts(xasr_dir):
         """GitHub 单文件 100MB 限制：X-ASR 的 encoder（153MB）以 *.onnx.partN 分片入库，
         首次加载时拼回整体文件；整体文件已存在（安装包分发 / 软著版仓库）就直接用。
-        拼回走临时文件 + os.replace，中断不会留下半截模型。"""
+        拼回走临时文件 + os.replace，中断不会留下半截模型。
+        模型目录只读（mac .app 装进 /Applications：组件随包分发、Resources 只读）
+        时拼不进去——整体文件落到 JX_DATA_DIR/asr-models/（引擎注入的可写数据
+        目录，见 componentbridge.go）的镜像里，加载走镜像、分片原件不动。返回
+        拼回产物的路径（镜像场景即镜像里的路径）；没有分片、或整体文件已在
+        原目录里，返回 None（调用方按目录找）。"""
         if not xasr_dir.is_dir():
-            return
+            return None
         stems = sorted({p.name.rsplit(".part", 1)[0] for p in xasr_dir.glob("*.onnx.part*")})
+        mirror = None
+        produced = None
         for stem in stems:
             target = xasr_dir / stem
             if target.exists():
+                continue
+            out_dir = xasr_dir
+            if not _dir_writable(xasr_dir):
+                if mirror is None:
+                    env = os.environ.get("JX_DATA_DIR", "").strip()
+                    if not env:
+                        raise RuntimeError(
+                            f"模型目录只读（{xasr_dir}）且引擎未注入可写数据目录"
+                            "（JX_DATA_DIR），分片模型无处拼回")
+                    mirror = Path(env) / "asr-models" / xasr_dir.name
+                    mirror.mkdir(parents=True, exist_ok=True)
+                    print(f"[voice] 模型目录只读，分片拼回镜像：{mirror}", file=sys.stderr)
+                out_dir = mirror
+                target = out_dir / stem
+            if target.exists():
+                produced = produced or target
                 continue
             parts = sorted(xasr_dir.glob(stem + ".part*"),
                            key=lambda q: int(q.name.rsplit(".part", 1)[1]))
@@ -244,8 +277,10 @@ def main():
                         for chunk in iter(lambda: f.read(1 << 20), b""):
                             out.write(chunk)
             os.replace(tmp, target)
-            print(f"[voice] 分片模型已拼回：{target.name}"
+            print(f"[voice] 分片模型已拼回：{target}"
                   f"（{target.stat().st_size // (1 << 20)}MB）", file=sys.stderr)
+            produced = produced or target
+        return produced
 
     # ---------- 加载 ----------
     def load_engine(model, device):
@@ -256,7 +291,7 @@ def main():
             # 离线/流式一体（这里用离线档），int8 约 170MB
             import sherpa_onnx
             d = models_root / "xasr"
-            ensure_parts(d)
+            enc_hint = ensure_parts(d)
 
             def one(pattern):
                 hits = sorted(glob.glob(str(d / "**" / pattern), recursive=True))
@@ -264,6 +299,8 @@ def main():
 
             enc, dec, joi, tok = (one("encoder*.int8.onnx"), one("decoder*.onnx"),
                                   one("joiner*.int8.onnx"), one("tokens.txt"))
+            if enc_hint is not None:
+                enc = str(enc_hint)  # 分片拼回产物（或只读目录的镜像）优先于目录搜索
             if not (enc and dec and joi and tok):
                 raise RuntimeError(f"xasr 模型文件不完整：{d}")
             return sherpa_onnx.OfflineRecognizer.from_transducer(

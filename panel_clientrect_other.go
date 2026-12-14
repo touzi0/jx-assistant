@@ -1,7 +1,9 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
-// mainClientSize 网页/移动形态没有桌面主窗口：返回 0,0，调用方跳过比例
-// 校准（handleBrowserPanelRect 在非桌面形态本就走不到原生面板分支）。
+// 非 Windows/mac 桌面形态桩：桌面壳本身只在 Windows 与 mac 提供
+// （desktop_other.go / desktop_darwin.go），原生浏览器面板随之恒为 nil
+// （embeddedTarget 回退到无头 chromedp 宿主）。
+
 func mainClientSize() (int, int) { return 0, 0 }

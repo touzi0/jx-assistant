@@ -565,12 +565,26 @@ func (r *MCPServersRegistry) CallToolByName(ctx context.Context, connector, tool
 		r.mu.Unlock()
 		return "", nil, fmt.Errorf("MCP 连接器 %s 已停用", connector)
 	}
+	// 桌面连接器（门控「操作电脑」的 cua / windows-mcp）打点 + 计数：
+	// 计数给键释放兜底判断「此刻有没有桌面调用在跑」（有则让路，防打断
+	// drag/multi_select 这类跨步骤按住键的工具），打点开看门狗的戒备窗口。
+	// 只打点不改连接生命周期——连接器保持常驻会话态，不因释放键而断开。
+	desktop := e.RequiresCap == capComputer
+	if desktop {
+		desktopCalls.Add(1)
+		defer desktopCalls.Add(-1)
+		noteDesktopUse()
+	}
 	c := r.clientOf(e)
 	r.mu.Unlock()
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
-	return c.callTool(ctx, tool, args)
+	text, images, err := c.callTool(ctx, tool, args)
+	if desktop {
+		noteDesktopUse() // 窗口从调用结束起算：遗留键在这之后才可能暴露
+	}
+	return text, images, err
 }
 
 // ConnectorTools 返回两个常驻的按需工具（定义恒定，不随连接器增删变化）。
@@ -642,6 +656,9 @@ func (r *MCPServersRegistry) ConnectorTools() []Tool {
 						return "", err
 					}
 				}
+				// 键账本的归因打点（keyheld.go noteDesktopCall）：账本里
+				// desktopCalls>0 期间记下的键归到这次调用的头上——「谁在按」。
+				noteDesktopCall(t.sess, strings.TrimSpace(p.Connector), strings.TrimSpace(p.Tool))
 				text, images, err := t.app.MCPServers.CallToolByName(t.ctx, strings.TrimSpace(p.Connector), strings.TrimSpace(p.Tool), p.Arguments)
 				if err != nil {
 					return "", err

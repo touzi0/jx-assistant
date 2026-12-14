@@ -261,18 +261,6 @@ func desktopWorkspaceDefault(cfg *Config) (legacy string, changed bool) {
 	return legacy, true
 }
 
-// desktopDataDir 桌面壳本地状态的落地根目录（WebView2 用户数据、兼容模式
-// 标记文件）：跟随配置里的 dataDir，而不是写死 "data"——开发/测试实例用
-// 隔离的数据目录时，浏览器 profile 与兼容开关也跟着隔离，不会和正式实例
-// 抢同一个 user-data-folder（同目录双开会创建失败，界面偏好也会互相串）。
-// 默认配置的 dataDir 就是 "data"，安装版路径与旧版完全一致。
-func desktopDataDir(app *App) string {
-	if app != nil && app.Cfg != nil && strings.TrimSpace(app.Cfg.DataDir) != "" {
-		return app.Cfg.DataDir
-	}
-	return "data"
-}
-
 func stringsEqualFold(a, b string) bool {
 	if len(a) != len(b) {
 		return false

@@ -76,6 +76,14 @@ func (a *App) cleanupBrowserProfiles(now time.Time) {
 			if fresh {
 				continue
 			}
+			// 平台扩展点（只在确定要删时调用，fresh 的目录不许碰）：mac 面板的
+			// marker 目录先读出 store UUID（目录删掉后就找不到了），删除时联动
+			// 移除 WKWebsiteDataStore 的持久数据——WebKit 的 profile 落在
+			// ~/Library/WebKit 下，不摘会留孤儿。nil=无附加动作（Windows/Linux
+			// 的 Chromium profile 全在目录内）。
+			if browserProfileRemovedHook != nil {
+				browserProfileRemovedHook(e.Name(), filepath.Join(dir, e.Name()))
+			}
 			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
 				log.Printf("[浏览器] 清理超龄 profile %s/%s 失败: %v", root, e.Name(), err)
 				continue
@@ -88,6 +96,12 @@ func (a *App) cleanupBrowserProfiles(now time.Time) {
 		log.Printf("[浏览器] 清理 %d 个超龄会话 profile（>%d 天未活跃），回收 %.1f MB", cleaned, days, float64(reclaimed)/(1<<20))
 	}
 }
+
+// browserProfileRemovedHook 删除会话 profile 目录前的平台扩展点（参数：
+// 会话键与 marker 目录路径）。darwin 侧由 browser_panel_darwin.go 的 init
+// 赋值（读 store.txt 的 UUID 并调度 WKWebsiteDataStore 移除）；其余平台
+// 恒 nil。
+var browserProfileRemovedHook func(key, markerDir string)
 
 // liveBrowserProfileKeys 白名单键集（键=browserProfileKey 口径）：正在执行的
 // 会话（内存注册表，IsRunning）+ 内存里活着的浏览器实例/面板/最近工具目标

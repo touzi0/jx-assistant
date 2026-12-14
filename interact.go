@@ -686,12 +686,12 @@ func runAskUserQuestion(t *toolContext, args json.RawMessage) (string, error) {
 func requestPermissionTool() Tool {
 	return Tool{
 		Spec: toolSpec("request_permission",
-			"申请把当前会话的权限档位调宽（全电脑只读 → 修改工作区 → 完全访问），弹审批卡由用户决定，批准后立即生效（权限芯片同步刷新）。适用于：任务确需写入而当前全电脑只读（git_sync、MCP 连接器、register_skill 等通道在全电脑只读档整体不可用），或可预判要连续多个写动作（一次申请比逐个撞墙申请高效）。不传 background＝同步等待（默认）：拿到批准才继续，被拒/超时按拒绝处理。传 background=true＝挂到后台立刻返回，你继续干别的，用户批准后**权限当场生效**并把结果作为该工具的回执回给你——适合「先申请、边干别的边等」。仅在被真实拦住或明确预判做不了时使用，不要为省事预防性申请；被拒后不要绕过。",
+			"申请把当前会话的权限档位调宽（全电脑只读 → 只改工作区 → 完全访问），弹审批卡由用户决定，批准后立即生效（权限芯片同步刷新）。适用于：任务确需写入而当前全电脑只读（git_sync、MCP 连接器、register_skill 等通道在全电脑只读档整体不可用），或可预判要连续多个写动作（一次申请比逐个撞墙申请高效）。不传 background＝同步等待（默认）：拿到批准才继续，被拒/超时按拒绝处理。传 background=true＝挂到后台立刻返回，你继续干别的，用户批准后**权限当场生效**并把结果作为该工具的回执回给你——适合「先申请、边干别的边等」。仅在被真实拦住或明确预判做不了时使用，不要为省事预防性申请；被拒后不要绕过。",
 			objSchema(map[string]any{
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{permWorkspace, permFull, "danger-full-access"},
-					"description": "申请切到的权限档：workspace-write（修改工作区）或 full / danger-full-access（完全访问），必须比当前档宽",
+					"description": "申请切到的权限档：workspace-write（只改工作区）或 full / danger-full-access（完全访问），必须比当前档宽",
 				},
 				"justification": strProp("一句话向用户说明为什么要调宽权限（展示在审批卡上）"),
 				"background":    boolProp("true=挂后台、立刻返回，批准后权限生效并把结果作为消息回给你（不阻塞）；默认 false=同步等批准"),

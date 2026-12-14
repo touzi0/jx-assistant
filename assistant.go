@@ -126,7 +126,7 @@ func runReadSummary(t *toolContext, args json.RawMessage) (string, error) {
 
 func dispatchTaskTool() Tool {
 	return Tool{
-		Spec: toolSpec("dispatch_task", "新建一个工作任务会话并把需求交给它后台执行（它拥有读写文件与执行命令的全部工具）。本工具立即返回，任务完成后你会自动收到【派发回报】（含它的最终答复全文、轮数/步数、与实际落盘核对过的改动文件清单）。工作任务与我们的聊天记录完全隔离——你就像用户一样只给它发一段自足的消息：说清目标与已知背景（涉及的文件/目录给绝对路径）即可；怎么干、怎么验证交给它自己判断，不要替它列步骤清单和验收矩阵。可选参数与人工在界面新建工作任务一致：mode 选工作模式、plan_mode 让它以计划模式启动、attachments 给它带上现成文件、model 指定模型（providerId/modelId 完整格式）、permission 调它的权限档（只能同等或降权，绝不允许增权）、thinking 指定思考档位（enabled/disabled/low/medium/high/max，不传＝服务端默认）；unsandboxed / browser / computer 三个能力开关（允许工作区外执行命令 / 操作浏览器 / 操作电脑，字段名与权限芯片同一套）只能关、不能开：false＝强制关闭，true＝要求开启（前提是本会话自己实际开启了该能力，否则拒绝并报错，不能借派发参数提权），不传＝按模式默认能力。",
+		Spec: toolSpec("dispatch_task", "新建一个工作任务会话并把需求交给它后台执行（它拥有读写文件与执行命令的全部工具）。本工具立即返回，任务完成后你会自动收到【派发回报】（含它的最终答复全文、轮数/步数、与实际落盘核对过的改动文件清单）。工作任务与我们的聊天记录完全隔离——你就像用户一样只给它发一段自足的消息：说清目标与已知背景（涉及的文件/目录给绝对路径）即可；怎么干、怎么验证交给它自己判断，不要替它列步骤清单和验收矩阵。可选参数与人工在界面新建工作任务一致：mode 选工作模式、plan_mode 让它以计划模式启动、attachments 给它带上现成文件、model 指定模型（providerId/modelId 完整格式）、permission 调它的权限档（只能同等或降权，绝不允许增权）、thinking 指定思考档位（enabled/disabled/low/medium/high/max，不传＝服务端默认）；unsandboxed / browser / computer 三个能力开关（允许使用其他软件 / 操作浏览器 / 操作电脑，字段名与权限芯片同一套）只能关、不能开：false＝强制关闭，true＝要求开启（前提是本会话自己实际开启了该能力，否则拒绝并报错，不能借派发参数提权），不传＝按模式默认能力。",
 			objSchema(map[string]any{
 				"task":        strProp("自足的任务描述：目标与已知背景（涉及的文件/目录给绝对路径）——工作任务看不到本对话的任何记录；不要替它列步骤清单和验收矩阵"),
 				"title":       strProp("给新任务起的标题，可省略"),
@@ -136,10 +136,10 @@ func dispatchTaskTool() Tool {
 				"mode":        strProp("可选：工作模式，取值与人工新建会话的模式下拉同一份清单（" + chatModesDoc() + "）；按任务性质选——办公文档/表格/资料选 office，改代码/编译排障选 coding，用户不懂编程的编程需求选 beginner-coding，把做法沉淀成技能教程选 skill-create。不填＝通用工作任务（task，与改动前一致）"),
 				"plan_mode":   boolProp("可选：true＝让新任务以计划模式启动（与人工建会话勾选「计划模式」一致）：它先只读调研、提交计划等用户批准后才动手；适合改动面大、跨多文件、有风险的任务"),
 				"attachments": arrayProp("可选：附件文件路径列表（本机绝对路径，如 D:\\资料\\需求.docx）。文件会复制进新任务的工作区并登记为上传（交付时可在 deliver_result 的文件项填 upload 交回用户原处），与人工建会话上传附件完全一致；路径不存在、是目录，或新任务是远程工作区时，整个派发被拒绝并报错", strProp("本机文件绝对路径，如 D:\\资料\\需求.docx")),
-				"permission":  strProp("可选：新任务的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问），与权限面板同一套档位。只能**同等或降权**——不得高于本会话（长期助理）当前权限（见环境快照的「权限模式」行），超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）。要改文件、跑命令的任务别降档；全电脑只读调研/查看可降为 read-only"),
+				"permission":  strProp("可选：新任务的权限档，取值 read-only（全电脑只读）/ workspace-write（只改工作区）/ full（完全访问），与权限面板同一套档位。只能**同等或降权**——不得高于本会话（长期助理）当前权限（见环境快照的「权限模式」行），超出即拒绝并报错（不静默钳制）。不填＝只改工作区（本会话权限更窄时取本会话权限）。要改文件、跑命令的任务别降档；全电脑只读调研/查看可降为 read-only"),
 				"thinking":    strProp("可选：新任务的思考档位，取值 "+thinkingLevelsDoc+"（与设置里会话思考档位、PATCH 改会话设置的白名单同一套枚举）；不传＝服务端默认，与不引入本参数时的行为一致"),
-				"unsandboxed": boolProp("可选：能力开关「允许工作区外执行命令」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动（按模式默认能力）。完全访问档下它与 browser/computer 同为捆绑能力，不可单独关闭"),
-				"browser":     boolProp("可选：能力开关「操作浏览器」（browser_* 工具族）。只能关、不能开：false＝强制关闭（如把执行模式默认开启的浏览器操作收掉）；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动（修改工作区档的执行模式默认开启它）"),
+				"unsandboxed": boolProp("可选：能力开关「允许使用其他软件」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动（按模式默认能力）。完全访问档下它与 browser/computer 同为捆绑能力，不可单独关闭"),
+				"browser":     boolProp("可选：能力开关「操作浏览器」（browser_* 工具族）。只能关、不能开：false＝强制关闭（如把执行模式默认开启的浏览器操作收掉）；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动（只改工作区档的执行模式默认开启它）"),
 				"computer":    boolProp("可选：能力开关「操作电脑」（cua / windows-mcp 桌面操控）。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动（默认不开启）"),
 			}, "task")),
 		Run: runDispatchTask,
@@ -300,7 +300,7 @@ func resolveDispatchMode(req string) (string, error) {
 // 的会话提权）。超出即拒绝并给明确报错：不静默钳制——钳制会让模型以为已按请求
 // 生效，报错才能让它改口，或先请用户把本会话权限调宽。
 // 档位与权限面板同一套（read-only / workspace-write / full；danger-full-access
-// 按别名折成 full，与 request_permission 同口径）。不传＝沿用「修改工作区」
+// 按别名折成 full，与 request_permission 同口径）。不传＝沿用「只改工作区」
 // 这一既有默认，本会话权限更窄时取本会话权限（只降不升）。
 func (t *toolContext) dispatchPermission(req string) (string, error) {
 	cur := permModeOf(t.sess)
@@ -315,7 +315,7 @@ func (t *toolContext) dispatchPermission(req string) (string, error) {
 		return permWorkspace, nil
 	}
 	if req != permReadOnly && req != permWorkspace && req != permFull {
-		return "", fmt.Errorf("permission=%q 不是有效档位：只能是 %s（全电脑只读）/ %s（修改工作区）/ %s（完全访问）", req, permReadOnly, permWorkspace, permFull)
+		return "", fmt.Errorf("permission=%q 不是有效档位：只能是 %s（全电脑只读）/ %s（只改工作区）/ %s（完全访问）", req, permReadOnly, permWorkspace, permFull)
 	}
 	if sandboxPolicyRank(req) > sandboxPolicyRank(cur) {
 		return "", fmt.Errorf("permission=%s 超出本会话当前权限（%s）：派发只能同等或降权，绝不允许增权。请改为「%s」或更窄的档位重试；确需更宽权限时，先请用户把本会话（长期助理）的权限调宽再派发",
@@ -326,7 +326,7 @@ func (t *toolContext) dispatchPermission(req string) (string, error) {
 
 // dispatchCaps 是派发工具（dispatch_task / send_to_session）的三个能力开关
 // 参数。字段名照会话权限模型的真实现——SessionMeta.Tools 里的能力开关 id：
-// unsandboxed＝允许工作区外执行命令、browser＝操作浏览器、computer＝操作电脑
+// unsandboxed＝允许使用其他软件、browser＝操作浏览器、computer＝操作电脑
 //（见 perm.go 的 capUnsandboxed / capBrowser / capComputer 与权限芯片勾选，
 // 两者写的是同一个字段）。三态指针：nil＝不传不动；false＝强制关闭；true＝
 // 要求开启（先校验派发方自己实际拥有，见 applyDispatchCaps）。
@@ -365,7 +365,7 @@ func (t *toolContext) applyDispatchCaps(tools []string, perm string, c dispatchC
 		on    *bool
 		label string
 	}{
-		{capUnsandboxed, c.Unsandboxed, "允许工作区外执行命令"},
+		{capUnsandboxed, c.Unsandboxed, "允许使用其他软件"},
 		{capBrowser, c.Browser, "操作浏览器"},
 		{capComputer, c.Computer, "操作电脑"},
 	}
@@ -490,7 +490,7 @@ func (a *App) dispatchSubTool() Tool {
 				"workspace":  strProp("可选：子对话的工作目录（绝对路径），默认沿用当前工作区；与 remote_workspace 互斥"),
 				"remote_workspace": strProp("可选：子对话使用的 SSH 远程工作区（本对话的二号工作区），取值照抄环境快照「可派发远程工作区」行里的完整地址（user@host:dir）。与 workspace 互斥；不填＝沿用当前环境（本会话挂了远程则继承同一远程）"),
 				"model":      strProp("可选：覆盖专家预设的模型，格式 providerId/modelId（如 deepseek/deepseek-v4-pro）或纯 modelId；不填用预设默认模型或全局默认"),
-				"permission": strProp("可选：子对话的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，超出即拒绝并报错（不静默钳制）。不填＝修改工作区（本会话权限更窄时取本会话权限）"),
+				"permission": strProp("可选：子对话的权限档，取值 read-only（全电脑只读）/ workspace-write（只改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，超出即拒绝并报错（不静默钳制）。不填＝只改工作区（本会话权限更窄时取本会话权限）"),
 			}, "task")),
 		Run: runDispatchSub,
 	}
@@ -755,13 +755,13 @@ func runDispatchTask(t *toolContext, args json.RawMessage) (string, error) {
 }
 func sendToSessionTool() Tool {
 	return Tool{
-		Spec: toolSpec("send_to_session", "把话发给一个已有会话（新需求与该会话明显相关时优先用它，上下文连续效率最高）：对方**正在执行**时作为**插话**注入它当前这一轮——它下一次调用模型就能看到，当场生效（纠偏、答疑、补要求都直接发）；对方**空闲**时作为新需求直接开跑。本工具立即返回，它这一轮完成后你会自动收到【派发回报】；想等它干完当前活再派下一个任务的，就等回报来了再发，不要提前占位。可选 permission 指定这条需求用哪个权限档跑，只能同等或降权（绝不高于本会话权限，也不能给已有会话提权）。可选 thinking 换它的思考档位（enabled/disabled/low/medium/high/max；对方空闲则开出的新轮即按新档位跑，正在执行的那一轮不中途切换、下一轮起生效）。unsandboxed / browser / computer 三个能力开关（允许工作区外执行命令 / 操作浏览器 / 操作电脑，字段名与权限芯片同一套）只能关、不能开：false＝强制关闭，true＝要求开启（前提是本会话自己实际开启了该能力，否则拒绝并报错，不能借派发参数提权），不传＝不动该会话的现有能力。",
+		Spec: toolSpec("send_to_session", "把话发给一个已有会话（新需求与该会话明显相关时优先用它，上下文连续效率最高）：对方**正在执行**时作为**插话**注入它当前这一轮——它下一次调用模型就能看到，当场生效（纠偏、答疑、补要求都直接发）；对方**空闲**时作为新需求直接开跑。本工具立即返回，它这一轮完成后你会自动收到【派发回报】；想等它干完当前活再派下一个任务的，就等回报来了再发，不要提前占位。可选 permission 指定这条需求用哪个权限档跑，只能同等或降权（绝不高于本会话权限，也不能给已有会话提权）。可选 thinking 换它的思考档位（enabled/disabled/low/medium/high/max；对方空闲则开出的新轮即按新档位跑，正在执行的那一轮不中途切换、下一轮起生效）。unsandboxed / browser / computer 三个能力开关（允许使用其他软件 / 操作浏览器 / 操作电脑，字段名与权限芯片同一套）只能关、不能开：false＝强制关闭，true＝要求开启（前提是本会话自己实际开启了该能力，否则拒绝并报错，不能借派发参数提权），不传＝不动该会话的现有能力。",
 			objSchema(map[string]any{
 				"session_id": strProp("目标会话 id，来自 list_sessions"),
 				"task":       strProp("完整、自足的一段需求"),
-				"permission": strProp("可选：这条新需求使用的权限档，取值 read-only（全电脑只读）/ workspace-write（修改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，也不得高于该会话自己的当前权限（既有会话的档位不能被这条需求抬高），超出即拒绝并报错（不静默钳制）。不填＝沿用该会话当前的权限档，不做任何改动"),
+				"permission": strProp("可选：这条新需求使用的权限档，取值 read-only（全电脑只读）/ workspace-write（只改工作区）/ full（完全访问）。只能**同等或降权**——不得高于本会话（长期助理）当前权限，也不得高于该会话自己的当前权限（既有会话的档位不能被这条需求抬高），超出即拒绝并报错（不静默钳制）。不填＝沿用该会话当前的权限档，不做任何改动"),
 				"thinking":   strProp("可选：把该会话的思考档位设为指定值，取值 "+thinkingLevelsDoc+"（与设置里会话思考档位、PATCH 改会话设置的白名单同一套枚举）；不传＝不动。写进会话配置并落库：对方空闲则投递开出的新轮即生效，正在执行的那一轮不中途切换（与人工改设置同款边界）"),
-				"unsandboxed": boolProp("可选：能力开关「允许工作区外执行命令」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动该会话现有能力。完全访问档的会话该项为捆绑能力，不可单独关闭"),
+				"unsandboxed": boolProp("可选：能力开关「允许使用其他软件」。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错（不能借派发参数提权）；不传＝不动该会话现有能力。完全访问档的会话该项为捆绑能力，不可单独关闭"),
 				"browser":     boolProp("可选：能力开关「操作浏览器」（browser_* 工具族）。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动该会话现有能力"),
 				"computer":    boolProp("可选：能力开关「操作电脑」（cua / windows-mcp 桌面操控）。只能关、不能开：false＝强制关闭；true＝要求开启，前提是本会话自己实际开启了该能力，否则拒绝并报错；不传＝不动该会话现有能力"),
 			}, "session_id", "task")),

@@ -180,7 +180,7 @@
             </button>
             <button id="perm-chip" class="chip-btn" title="权限与能力设置">
               <svg id="perm-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>
-              <span id="perm-chip-label">修改工作区</span>
+              <span id="perm-chip-label">只改工作区</span>
               <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <span id="mode-flags" class="mode-flags hidden">
@@ -272,7 +272,7 @@
                   </button>
                   <button id="sub-perm-chip" class="chip-btn" title="权限与能力设置">
                     <svg id="sub-perm-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>
-                    <span id="sub-perm-chip-label">修改工作区</span>
+                    <span id="sub-perm-chip-label">只改工作区</span>
                     <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
                   </button>
                   <span id="sub-mode-flags" class="mode-flags hidden">
@@ -1141,7 +1141,7 @@
         全电脑只读</span><input type="radio" name="perm" value="read-only"></label>
       <label class="perm-opt"><span class="po-text">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-        修改工作区</span><input type="radio" name="perm" value="workspace-write" checked></label>
+        只改工作区</span><input type="radio" name="perm" value="workspace-write" checked></label>
       <label class="perm-opt"><span class="po-text">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
         完全访问</span><input type="radio" name="perm" value="full"></label>
@@ -1160,7 +1160,7 @@
       <label class="perm-opt" title="开启后，沙箱外的命令执行不再逐次审批；在审批卡上点「始终允许」也会自动勾上；切到「完全访问」时强制勾选">
         <span class="po-text">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
-        允许工作区外执行命令</span><input type="checkbox" data-tool="unsandboxed"></label>
+        允许使用其他软件</span><input type="checkbox" data-tool="unsandboxed"></label>
     </div>
   </div>
 </div>
@@ -1319,6 +1319,7 @@
 <script src="/qr.js"></script>
 <script src="/marked.lib.js"></script>
 <script src="/app-core.js"></script>
+<script src="/app-keyheld.js"></script>
 <script src="/app-hotkeys.js"></script>
 <script src="/app-left.js"></script>
 <script src="/app-right.js"></script>

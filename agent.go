@@ -257,7 +257,7 @@ const assistantPrompt = `你是「坚祥数字助理」里的**长期助理**，
 参数的含义看**工具定义**，这里讲判断：
 
 - **权限档位按任务需要给**：纯看不改的（调研、审阅、查资料）降全电脑只读；要写文件、跑命令的不降；**尽量少用完全访问**。
-- **三个能力开关**：要用浏览器（点网页、登录、抓页面）→ 开「操作浏览器」；要调用本机其他软件或命令行工具干活（ffmpeg、git、ExifTool、脚本）→ 开「允许工作区外执行命令」；真要模拟人操作鼠标键盘（点软件按钮、填表单）→ 开「操作电脑」。**按需最小化打开，不图省事直接给完全访问。**
+- **三个能力开关**：要用浏览器（点网页、登录、抓页面）→ 开「操作浏览器」；要调用本机其他软件或命令行工具干活（ffmpeg、git、ExifTool、脚本）→ 开「允许使用其他软件」；真要模拟人操作鼠标键盘（点软件按钮、填表单）→ 开「操作电脑」。**按需最小化打开，不图省事直接给完全访问。**
 - **模式按任务性质选**（办公 / 编程 / 新手编程 / 创建技能），拿不准不传；不要自造模式名。
 - **代码任务**：一是 workspace **必须精确到项目仓库目录**，否则用户用不了 Git 面板（找地址：自己查两下 → 查不到问用户 → 必要时先派只读小任务专门查，**不猜**）；二是派活时**顺手看一眼项目里有没有 AGENT.md / README / 开发规范这类 md**，把目录结构与约定大致了解清楚——既方便你判断该派给谁、怎么描述，也让后续任务不用从头摸。
 - **办公任务涉及文件优先用 attachments 带**（复制进任务工作区并登记上传），一般不传 workspace，成果靠它自己的交付工具送回。
@@ -626,7 +626,7 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		if isAndroidRuntime {
 			b.WriteString("- 权限模式：全电脑只读——可读文件、检索内容、抓取网页；文件工具禁止写入。本机命令无 OS 级沙箱（安卓），不要执行会产生写入副作用的命令\n")
 		} else if hasCapability(sess, capUnsandboxed) {
-			b.WriteString("- 权限模式：全电脑只读——文件工具禁止写入；但已开启「允许工作区外执行命令」：命令（run_command / run_python）默认不经沙箱、直接执行，可产生写入（用户常设授权）。文件写入请走命令或在权限芯片调整档位\n")
+			b.WriteString("- 权限模式：全电脑只读——文件工具禁止写入；但已开启「允许使用其他软件」：命令（run_command / run_python）默认不经沙箱、直接执行，可产生写入（用户常设授权）。文件写入请走命令或在权限芯片调整档位\n")
 		} else {
 			b.WriteString("- 权限模式：全电脑只读——可读文件、检索内容、抓取网页；命令可在 OS 沙箱内执行但被禁止任何写入（read-only 沙箱）\n")
 		}
@@ -634,14 +634,14 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		b.WriteString("- 全电脑只读档提权：文件写入被拒后，工作区内目标带 sandbox_permissions=workspace-write、工作区外目标带 sandbox_permissions=full（或 danger-full-access）+ 一句 justification 重试一次即可申请放行（弹审批）；要连续多个写动作或用整档不可用的通道时，用 request_permission(target, justification) 一次性申请切档（弹审批卡，批准后立即生效）\n")
 		b.WriteString("- 全电脑只读档不可用通道：git_sync、MCP 连接器（mcp_read_connector / mcp_call_tool / 插件 mcp__*）、register_skill、CC 插件 mod 的写/执行——一律被拦，报错都带申请出路；需要时先 request_permission 切档再用\n")
 	case permFull:
-		b.WriteString("- 权限模式：完全访问——读写与命令不受限（助手自身配置/数据仍受保护）；已捆绑开启「允许工作区外执行命令」「操作浏览器」「操作电脑」能力\n")
+		b.WriteString("- 权限模式：完全访问——读写与命令不受限（助手自身配置/数据仍受保护）；已捆绑开启「允许使用其他软件」「操作浏览器」「操作电脑」能力\n")
 	default:
 		if isAndroidRuntime {
-			b.WriteString("- 权限模式：修改工作区——文件写入仅限工作区；命令在内置 Linux 运行时（Termux）里执行，始终处于安卓应用沙箱内（应用 uid + SELinux；安卓内核禁用 Landlock，无 OS 级命令沙箱，文件边界由文件工具围栏把守），联网不限\n")
+			b.WriteString("- 权限模式：只改工作区——文件写入仅限工作区；命令在内置 Linux 运行时（Termux）里执行，始终处于安卓应用沙箱内（应用 uid + SELinux；安卓内核禁用 Landlock，无 OS 级命令沙箱，文件边界由文件工具围栏把守），联网不限\n")
 		} else if hasCapability(sess, capUnsandboxed) {
-			b.WriteString("- 权限模式：修改工作区——文件工具（write/edit）仍只允许写工作区与临时目录；已开启「允许工作区外执行命令」：命令（run_command / run_python / 后台作业）默认不经沙箱、直接执行，可读写任意位置（用户常设授权，无需再带 sandbox_permissions 申请）；危险命令护栏仍生效。浏览器/电脑/手机工具仍按各自能力开关把守——这一档命令全开但不算完全访问\n")
+			b.WriteString("- 权限模式：只改工作区——文件工具（write/edit）仍只允许写工作区与临时目录；已开启「允许使用其他软件」：命令（run_command / run_python / 后台作业）默认不经沙箱、直接执行，可读写任意位置（用户常设授权，无需再带 sandbox_permissions 申请）；危险命令护栏仍生效。浏览器/电脑/手机工具仍按各自能力开关把守——这一档命令全开但不算完全访问\n")
 		} else {
-			b.WriteString("- 权限模式：修改工作区——文件写入仅限工作区；命令在 OS 级沙箱内执行（workspace-write）：只能写工作区与沙箱私有临时目录，联网不限\n")
+			b.WriteString("- 权限模式：只改工作区——文件写入仅限工作区；命令在 OS 级沙箱内执行（workspace-write）：只能写工作区与沙箱私有临时目录，联网不限\n")
 		}
 	}
 	// 可调接口目录（call_api 的清单）已从环境快照挪进 call_api 工具定义
@@ -652,7 +652,7 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 	// 沙箱内确定性失败的预告（2026-12-11 用户主诉：模型不知道为什么失败、
 	// 误以为命令通道坏了）：会失败什么、失败长什么样、出路在哪，说在前面。
 	b.WriteString("- 沙箱内运行的命令/脚本（run_command/run_python）写沙箱外文件、启动外部程序（浏览器/GUI 软件）、跑 COM（win32com / New-Object -ComObject）都会失败或挂起——被拦的输出带 [sandbox: …] 标记与出路，照着换通道即可，这不是命令通道故障，别对着超时或空输出反复重试\n")
-	b.WriteString("- 审批卡上用户点「始终允许」= 常设授权：命令升级点亮对应能力开关（如「允许工作区外执行命令」），工作区外写入把会话权限提升为完全访问（捆绑能力一并点亮），之后该类动作不再逐次审批\n")
+	b.WriteString("- 审批卡上用户点「始终允许」= 常设授权：命令升级点亮对应能力开关（如「允许使用其他软件」），工作区外写入把会话权限提升为完全访问（捆绑能力一并点亮），之后该类动作不再逐次审批\n")
 	b.WriteString("- 未经真实拒绝不要请求升级；升级被拒后该动作本轮终局：如实说明并停止，不要换法绕过；其他动作不受影响\n")
 	b.WriteString("- 任何模式都禁止访问助手自身的配置与数据目录（含 API Key）；不可逆的破坏性命令会被危险命令护栏拦截（护栏默认开启，用户可在设置中关闭）\n")
 	// COM 自动化与命令沙箱不兼容的事实公告：受限令牌下 COM 客户端
@@ -679,7 +679,7 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		if sess.Remote != nil {
 			b.WriteString("- git 远程操作（fetch/pull/push/clone）在命令沙箱内会失败；远程同步工具 git_sync 不支持 SSH 远程工作区会话，请在远程目录内用 run_command 操作\n")
 		} else {
-			b.WriteString("- git：本地操作（status/add/commit/log 等）在命令沙箱内正常，直接 run_command；远程操作（fetch/pull/push/clone）沙箱内**必失败**（与权限档无关，是受限令牌的硬限制），用 git_sync 工具（宿主通道，凭据走系统 git 配置，全电脑只读档不可用；完全访问或已开「允许工作区外执行命令」时也可直接用命令行）\n")
+			b.WriteString("- git：本地操作（status/add/commit/log 等）在命令沙箱内正常，直接 run_command；远程操作（fetch/pull/push/clone）沙箱内**必失败**（与权限档无关，是受限令牌的硬限制），用 git_sync 工具（宿主通道，凭据走系统 git 配置，全电脑只读档不可用；完全访问或已开「允许使用其他软件」时也可直接用命令行）\n")
 		}
 	}
 	// 能力开关只对带这些工具的模式（task/office/coding/beginner-coding/skill-create）
@@ -1257,8 +1257,13 @@ var modelRetryDelays = [modelTries - 1]time.Duration{
 
 // thinkingRetries 是「调用成功但没有正文也没有工具调用」（只返回了思考、或干脆
 // 空响应——报错条「模型本轮只返回了思考内容…」那类）的自动重试次数（2026-12-11
-// 老板要求：这类报错最近频发，别再让用户手点重试）。与网络瞬断共用尝试循环但
-// 独立计数：每次尝试都是一次完整的计费调用，代价比网络重试高，收紧到 2 次。
+// 老板要求：这类报错最近频发，别再让用户手点重试）。2026-12-12 老板钉死口径：
+// 判据与报错条件同源——流一整轮输出完了、内容全在思考里（无正文无工具调用）
+// 才判，不看时间/token/流速度（模型思考多久都不打断，拨号 8s/响应头 60s 是
+// 连接层的，流一旦建立不限总时长）；报错→重试，内存记账（RunAgent 内的
+// thinkTries，不落库），最多 2 次，成功一次即清零；用完仍失败就停、落报错条，
+// RunAgent 返回即清（用户点「重试」重新有两轮额度）。
+// 每次尝试都是一次完整的计费调用，代价比网络重试高，所以比 modelTries 收紧。
 // 重试天然不带上一次的不完整思考——它没落库、也不在本步的请求里，模型从上一
 // 次成功收口的历史重新作答，不是接着半截思考往下想（老板原话：重试要排除掉
 // 最后那条不完整信息）。
@@ -1340,6 +1345,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 	overflowRetried := false // 上下文超限强制压缩重发只兜一次
 	modelFallback := false   // 专家预设模型不可用 → 切全局默认重试过一次（防循环）
 	autoSwitched := false    // 公司通道连接失败 → 自动停用并切可用提供方（每轮执行体一次）
+	// 「只返回思考/空响应」连续失败记账（2026-12-12 老板口径）：内存计数、不落库；
+	// 判据与报错条件同源（流正常结束、无正文也无工具调用），不看时间/token/流速度；
+	// 最多自动重试 thinkingRetries 次，用完就停落报错条（RunAgent 返回即清，下一轮
+	// 用户点「重试」重新有两轮额度）；成功一次（拿到正文或工具调用）即清零。
+	thinkTries := 0
 
 	// landSteers 把取走的待生效项落库并广播队列快照：interjectsBefore 与打断分支共用。
 	// 落库身份取待生效项自带的 kind/origin（用户插话=chat，派发注入=aiuser）；
@@ -1453,7 +1463,6 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		var err error
 		attempt := 0       // 本步模型调用已尝试次数（循环外的收尾判断重试是否发生过）
 		streamCut := false // 最近一次失败的尝试里模型是否已经开始输出（正文/思考）：是＝传输中断，不是调用时失败
-		thinkTries := 0    // 本步「只返回思考/空响应」已自动重试次数（上限 thinkingRetries，独立于网络重试计数）
 		for {
 			attempt++
 			text.Reset()
@@ -1520,10 +1529,12 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				usage, len([]rune(text.String())), toolNamesOf(calls), err, outMs)
 			if err == nil {
 				// 只返回了思考、没有正文也没有工具调用（部分模型/网关间歇性这样收尾，
-				// 空响应同列）：调用本身成功，但对这一步是无用输出。按失败尝试处理，
-				// 自动重试 thinkingRetries 次——重试不带这一次的不完整思考（它没落库、
-				// 也不在本步的请求里，模型从上一次成功收口的历史重新作答，不是接着
-				// 半截思考往下想）；等待期间可被停止/插话打断。
+				// 空响应同列）：调用本身成功，但对这一步是无用输出——判据与报错条件
+				// 同源（老板口径：流一整轮输出完了、内容全在思考里，才判这个错），
+				// 不看时间/token/流速度。报错→重试，thinkTries 记账（内存），上限
+				// thinkingRetries 次；重试不带这一次的不完整思考（它没落库、也不在
+				// 本步的请求里，模型从上一次成功收口的历史重新作答）；等待期间可被
+				// 停止/插话打断。
 				if len(calls) == 0 && strings.TrimSpace(text.String()) == "" && thinkTries < thinkingRetries && stepCtx.Err() == nil {
 					thinkTries++
 					delay := modelRetryDelayOf(attempt)
@@ -1537,6 +1548,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 						continue
 					}
 					break
+				}
+				// 成功一次（拿到正文或工具调用）：清零记账——之后再遇错重新有两轮
+				// 自动重试额度（老板口径「只要他成功了一次，就清除掉这个小记账」）
+				if len(calls) > 0 || strings.TrimSpace(text.String()) != "" {
+					thinkTries = 0
 				}
 				if attempt > 1 {
 					emit(Event{Type: "auto_retry"}) // 重试结束（成功或思考类重试耗尽）：收掉重试提示条

@@ -33,6 +33,8 @@ config-uitest.json
 data-uitest/
 mock-演示.txt
 打包/stage/
+打包/stage-mac-shell/
+打包/cache/
 打包/输出/
 .jxai/
 new-assistant.log
