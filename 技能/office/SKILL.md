@@ -24,7 +24,8 @@ pptx → `python-pptx`。由助手的 `office_skill` 工具获取对应分册要
   交付前把摘要与用户需求对一遍。
 - 不要用「打开软件」来查看/校验文档：读内容用 read 与下面的结构校验
   命令；要给用户看时，交付后由他自己打开，或用 windows-mcp 的启动应用
-  打开——别反复起停 Office 在用户桌面弹窗。
+  打开（仅 Windows；macOS 上交付后由用户自己打开即可）——别反复起停
+  Office 在用户桌面弹窗。
 
 ## docx 分册要点
 
@@ -48,6 +49,8 @@ pptx → `python-pptx`。由助手的 `office_skill` 工具获取对应分册要
 - 图片 `add_picture` 的坐标单位是 EMU（914400 每英寸）。
 
 ## com 分册要点（老式格式与 WPS 文档）
+
+> （仅 Windows——COM 是 Windows 独有技术，macOS/Linux 没有本机 COM，本节全部经验（pywin32、Dispatch、沙箱内跑 COM 必挂）在 mac 上不适用，老式格式在 mac 上如实告知用户即可）
 
 适用：python 库读不了的老式 Office 格式（.doc/.xls/.ppt）与 WPS 专有
 格式（.wps/.et/.dps）——用本机已装的 Office/WPS 软件的 COM 口处理。
@@ -83,6 +86,21 @@ pptx → `python-pptx`。由助手的 `office_skill` 工具获取对应分册要
 - 常规套路：老 .doc 先 `SaveAs` 另存 .docx（wdFormatXMLDocument=16）、
   .xls 另存 .xlsx（xlWorkbookDefault=51），再交给 python-docx/openpyxl 处理；
   转换必有细节损耗，重要版式先向用户说明。
+
+## macOS 上的做法
+
+- 生成 docx/xlsx/pptx 照旧用 `python-docx` / `openpyxl` / `python-pptx`（内置运行时已带）。
+- **docx→PDF 两条路，按优先级**：
+  1. 装了 Word / Pages → AppleScript 导出（`tell application "Microsoft Word"` 存为
+     PDF / Pages 的 export），渲染保真；需过一次「自动化（AppleEvents）」授权。
+  2. 都没装 → `python-docx` 读结构 + `reportlab` 重排导出：**内容级导出，非渲染保真**——
+     文字/标题层级/项目符号/表格网格/中文字体都在，精确排版、边距、复杂表格样式可能与
+     Word 里看到的略有差异，如实告知用户。
+- **中文字体（实测坑）**：可用 `/System/Library/Fonts/STHeiti Light.ttc`（常规）与
+  `STHeiti Medium.ttc`（粗体），PDF 渲染经 OCR 验证正常。①`PingFang.ttc` 在 macOS 27
+  顶层已不存在（网上教程多硬编码此路径，直接失败）；②`reportlab` 不支持 CFF 轮廓的
+  ttc（`Hiragino Sans GB.ttc` 报 `postscript outlines are not supported`）。
+  稳妥做法：先探测字体文件是否存在再注册，别硬编码单个路径。
 
 ## 结构校验
 

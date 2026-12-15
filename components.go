@@ -133,7 +133,8 @@ type ComponentStatus struct {
 // ComponentRegistry 持有扫描结果与开关状态；全部方法并发安全。
 type ComponentRegistry struct {
 	mu        sync.Mutex
-	dir       string // 内置组件根：组件/
+	dir       string // 内置组件可写主目录：组件/（mac 安装形态 = <DataDir>/组件）
+	roDir     string // 只读组件源（mac .app 内 组件/，其余形态为空）：读合并用
 	statePath string // data/components.json
 	items     map[string]componentEntry
 	enabled   map[string]bool
@@ -149,15 +150,57 @@ type ComponentRegistry struct {
 // 窗口≠重启服务，正是 user-memory 曾「重启后仍不见」的根因），而平时零扫描
 // 开销。市场装卸与静默更新组件块应用后另有显式 Rescan。
 func InitComponents(dir, statePath string) *ComponentRegistry {
-	r := &ComponentRegistry{dir: dir, statePath: statePath, items: map[string]componentEntry{}, enabled: map[string]bool{}}
+	r := &ComponentRegistry{dir: dir, roDir: readonlyComponentsDir(dir), statePath: statePath, items: map[string]componentEntry{}, enabled: map[string]bool{}}
 	r.rescan()
 	return r
+}
+
+// componentsRootDir 组件区根目录（内置 <根>/<id>、用户 <根>/user/<id>）：
+// 非 darwin 与 mac 开发形态沿用 cwd 相对的 "组件"（安装目录可写，历史行为
+// 分毫不动）；mac 桌面安装形态（exe 旁的 组件/ 在 .app 内、只读）把可写
+// 主目录落 <DataDir>/组件——组件块热更与市场安装的落点，包内目录转只读源
+// （readonlyComponentsDir 解析后当第二扫描根，读合并、主目录优先——热更
+// 过的版本覆盖包内基线）。与技能域 SkillsDir 的双目录同语义（skills.go）。
+func componentsRootDir(dataDir string) string {
+	if !isDarwinRuntime {
+		return "组件"
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "组件"
+	}
+	ro := filepath.Join(filepath.Dir(exe), "组件")
+	if !dirExists(ro) || dirWritable(ro) {
+		return "组件" // 开发形态（exe 旁可写）或裸二进制（目录不存在）：旧语义
+	}
+	return filepath.Join(dataDir, "组件")
+}
+
+// readonlyComponentsDir mac 桌面安装形态的只读组件源（.app 内 组件/）：主
+// 目录已被 componentsRootDir 落到数据区、而 exe 旁目录写不进去时生效；
+// 写（市场安装、组件热更）永远只进主目录。其余形态（Windows/Linux、mac
+// 开发形态、测试）一律为空。
+func readonlyComponentsDir(mainDir string) string {
+	if !isDarwinRuntime {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	ro := filepath.Join(filepath.Dir(exe), "组件")
+	if !dirExists(ro) || dirWritable(ro) {
+		return "" // exe 旁可写：主目录就是它（读写同目录），没有只读源
+	}
+	return ro
 }
 
 func (r *ComponentRegistry) rescan() {
 	items := map[string]componentEntry{}
 	// 两档归属同一个命名空间（组件 id 即菜单键）：内置先扫、用户后扫，
 	// 同名即忽略用户那份——内置组件由程序持有，用户侧不能顶替它。
+	// 只读源（mac .app 内基线）排在内置主目录之后：同名时主目录先到先得，
+	// 热更过的版本覆盖包内基线（与技能 resolveSkillDir 的合并同语义）。
 	scanRoot := func(root string, builtIn bool) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -195,6 +238,9 @@ func (r *ComponentRegistry) rescan() {
 		}
 	}
 	scanRoot(r.dir, true)
+	if r.roDir != "" {
+		scanRoot(r.roDir, true)
+	}
 	scanRoot(filepath.Join(r.dir, userComponentsSubdir), false)
 	enabled := map[string]bool{}
 	if data, err := os.ReadFile(r.statePath); err == nil {
@@ -393,11 +439,12 @@ func (r *ComponentRegistry) Remove(id string) error {
 	return nil
 }
 
-// BuiltinDir 返回内置组件根目录（组件/）：资产兜底、静默更新分块落位用。
+// BuiltinDir 返回内置组件的可写主目录：资产兜底、静默更新分块落位用
+//（mac 安装形态 = <DataDir>/组件，热更落这里、读主目录优先，不碰 .app）。
 func (r *ComponentRegistry) BuiltinDir() string { return r.dir }
 
-// UserDir 返回用户组件安装区（组件/user/）：市场安装、手动放入都落这里，
-// 不进打包、不上 git、不参与静默热更新。
+// UserDir 返回用户组件安装区（<根>/user/）：市场安装、手动放入都落这里，
+// 不进打包、不上 git、不参与静默热更新（mac 安装形态同样在数据区主目录下）。
 func (r *ComponentRegistry) UserDir() string { return filepath.Join(r.dir, userComponentsSubdir) }
 
 // Rescan 重扫组件目录（市场安装/卸载后调用：新组件即时装载、删除的组件即时效）。

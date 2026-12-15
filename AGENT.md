@@ -17,6 +17,8 @@ go build -o jx-assistant.exe .
 go test -run TestXxx .             # 单测（只跑自己改动相关的，别全量——见「多 AI 并行开发」）
 ```
 
+（以上为 Windows 构建与运行形态。macOS 上：`go build -o jx-assistant .` 后用 `./jx-assistant`（参数同上；`-desktop` 桌面壳仅 Windows，mac 上报错——桌面壳的 mac 线是 WKWebView 方案，见 mac-notes 台账）；其余 `-noopen / -webdir / go test` 全平台通用。）
+
 首次使用：**出厂不预置任何模型通道**（2026-11-13 用户口径：新装打开就该是彻底的
 空的，通道只来自公司接入或用户自己添加）——要么走「公司接入向导」（服务端
 `/provision` 下发通道），要么在 左下角「设置 · 模型」里添加提供方
@@ -98,6 +100,9 @@ Python 依赖按「谁用谁带走」归位，禁止混装：
   `update_builtin.go` 的内置组件包结构校验同一口径）。
 - `unzip()` 保留 zip 里记录的可执行位、识别符号链接条目（mac/linux 包靠它：
   二进制全变 0644 就打不开）；Windows 忽略权限位，无权限建链接时退化为写普通文件。
+- **mac 发版要「三个载荷 + dmg」**：runtime / skills / voice 三个 zip（外加 blocks.json
+  参考件）用 `打包/gen_payloads.py` 生成、`打包/upload_payloads.py` 传 Release，
+  发版纪律与命令模板见 `打包/PAYLOAD-README.md`（必须带 `-installer`、绝不能带 `-engine`）。
 
 ### 开发流程：调研规划 → 执行 → 验证 → 提交
 
@@ -346,6 +351,8 @@ android/other/无后缀文件），构建脚本零改动。拆包（建 android/
 
 ## 桌面版（WebView2 壳）与安装包
 
+> 仅 Windows：本节整段（WebView2 桌面壳、托盘驻留、Inno Setup 安装包、注册表卸载项、快捷方式自检、exe 换名迁移）都是 Windows 产品形态的经验沉淀，macOS 线没有桌面壳与安装包——阅读时按 Windows 专属理解。
+
 - `-desktop` 参数（或安装包里的发行 exe **默认**形态，构建时
   `-ldflags "-H=windowsgui -X main.desktopDefault=1"` 注入：GUI 子系统
   双击无 CMD 黑窗，无控制台时日志改落 data\desktop.log）用系统自带的
@@ -430,7 +437,7 @@ android/other/无后缀文件），构建脚本零改动。拆包（建 android/
   仍然"显示"（只是屏外），否则 WebView2 合成表面不建立、胶囊以后一片空白。
   细则与回归用例见 `组件/voice/voicetype/README.md`「纪律」一节。
 
-  **发布到 Gitea**（远程 `origin`＝admin/jxharness，工作分支 `go`）：tag/标题
+  **发布到 Gitea**（远程 `origin`＝admin/jx-assistant，主分支 `main`——2026-12 起的现行口径；下文令牌路径 `C:\Users\…` 与旧仓库名 jxharness 是 Windows 开发机时代的记录，仅作流程参考，macOS 构建机凭据在钥匙串、git 推送直接可用）：tag/标题
   沿用「Vx.y.z（日期）桌面版」（v1.0.x 序号递增），说明按上一版格式写改动
   清单，安装包 exe 挂附件；API 用个人访问令牌，存
   `C:\Users\54358\.gitea\jxharness.token`（网页 设置→应用 生成，权限
@@ -441,7 +448,8 @@ android/other/无后缀文件），构建脚本零改动。拆包（建 android/
   注意 git 推送凭据（凭据管理器的 OAuth）**不能**调 API——两套体系，别再
   临时登服务器开令牌。
 
-  **Linux 版发行与发版**（`打包/linux/`，2026-11-10 首版；2026-11-27 精简版）：
+  **Linux 版发行与发版**（`打包/linux/`，2026-11-10 首版；2026-11-27 精简版；
+  下述 WSL/ps1 流程是 Windows 打包机口径——macOS 构建机出 Linux 包可另行评估直接交叉编译 + tar，POSIX tar 不丢执行位与 symlink）：
   源文件入库的是
   `install.sh`（POSIX sh，dash 兼容）、`README-Linux.md`、`jx-assistant.service`、
   `打包-linux.ps1`、`pkg-prepare.sh`（WSL 侧组装器）；tar.gz 产物已 gitignore。
@@ -504,6 +512,8 @@ WebView2 内核渲染（浏览器组件已全部内嵌进 exe，整个程序就
   `viewer-template.html`——两处（独立窗口与右栏）一次生效，别去右栏另写渲染器。
 
 ## 权限与执行模型（移植 DSH 官方沙箱机制，本栈重写）
+
+> 沙箱机制分平台实现：Windows＝受限令牌 + Job Object、Linux＝Landlock、macOS＝Seatbelt（agent.go 的环境快照已按平台分派口径）。下文「Windows 后端」「密级关卡」「DPAPI」「PS 5.1 编码注入」等小节是 Windows 专属的实现细节与踩坑经验。
 
 与官方同构的完整沙箱栈——**OS 级强制隔离**，不是策略约定：
 
@@ -764,6 +774,15 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
     那个输入区**的附件区（与粘贴图片同一条通路，发送时随消息带给 AI），插入后
     清空；关闭则保留内容下次接着画。窄屏开窗压一层历史栈（返回手势＝关窗），
     Esc 关窗、Ctrl+Z 撤销，打字中的 Enter 落笔（IME 组合中的 Enter 不落笔）。
+  - **图片预览层**（`app-imgview.js`，2026-12-15）：工具行里的图片信封缩略图
+    （`.tc-imgs`，点开看原图）不再 `<a target="_blank">` 开新窗口，而是在当前页浮
+    一层全屏预览（`#imgview`，压在原图等比缩放、右上角 ✕）——手机壳 jx-link 的
+    WebView 没接管新窗口，旧的 target=_blank 会把应用 UI 整页顶掉，那页上没有关闭
+    按钮，返回键又找不到 `jxNavBack` 被壳当成「退出」直接退回设备列表（远程连接
+    跟着断，老板实测）。关闭通道：点图片/空白处（整层任意点击）、✕、Esc、系统
+    返回键（`jxNavBack` 最先看这一层：只关预览，不计入连按退出窗口）、浏览器后退
+    （窄屏压历史哨兵 `{jxImgView:1}`）。普通点击在捕获阶段就 preventDefault，
+    壳里绝不走默认导航；Ctrl/⌘/中键等仍放行给浏览器的「新标签打开」。
   - **操作录制器**（原「演示记录」，后端仍是 recorder_*）：创建技能模式保留
     权限芯片右侧的专用录制按钮；**其余模式从加号菜单挂出一枚录制胶囊**
     （`demoRecFlagEl`：与「计划」胶囊同族，权限芯片右侧，▶/■ 在胶囊里起录停录、
@@ -793,8 +812,9 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   绝不让 `back()`/`go()` 越过自己压的栈把用户带出应用。左栏返回守卫的
   `backGuardArm` 同样容错（压哨兵失败＝守卫不生效，不向上抛）。
 - **窄屏返回层级只有一套**（2026-10-22 收敛）：`web/app-left.js` 的 `jxNavBack`
-  是唯一入口——设置页 → 3 秒内连按两次退出 → 弹出菜单 → 右栏 → 左栏 → 对话页
-  呼出左栏。系统返回键（手机壳注入调用）、浏览器后退（popstate 哨兵）、左右滑
+  是唯一入口——设置页 → **图片预览层**（开着时只关预览，不计入连按退出窗口）→
+  3 秒内连按两次退出 → 弹出菜单 → 右栏 → 左栏 → 对话页呼出左栏。系统返回键
+  （手机壳注入调用）、浏览器后退（popstate 哨兵）、左右滑
   手势（`jxPanelSet` 同一批开合原语）全走它，网页与 App 不再各写一套。手机壳只
   保留网页做不到的三件事：退系统全屏视频、网页回 `'exit'` 时 `finish()` 结束本页
   （3 秒双击窗口在网页里，壳里不再计时），以及**在壳内另开一层浏览器页**
@@ -938,6 +958,20 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   广播/环境快照行）即经 `applySessionPermToViews` 写回并重画——主对话区与右栏
   子对话两处同时跟上，不依赖流式状态、也不等整包重取（原实现只在 `state.streaming`
   为真时同步、且只同步主对话区，右栏胶囊与空闲会话都要切走再切回才变）。
+- **工具显示名（2026-12-14 起）**：界面上给人看的工具名一律是中文（`run_command`
+  →「运行命令行」、`run_python` →「运行脚本」、`browser_click` →「浏览器点击」…），
+  **内部标识一个字不动**——工具调用名、API 字段、落库历史、发给模型的 tools 定义与
+  消息序列里永远是原名（改了会破坏会话历史、模型协议与调用匹配）。**显示名的唯一
+  出处是 `toollabels.go` 的 `toolLabels`**：前端启动时经 `GET /api/tool-labels` 拉一次，
+  只经 `web/app-core.js` 的 `toolLabel()` 取词（查不到显示原名，不报错、不留空白——
+  插件工具、MCP 动态工具 `mcp__*`、以后新加的工具都安全）；后端只有用户可见的提醒
+  文案（久等提醒浮窗）经 `toolLabelText()` 换词，**发给模型的文字绝不经过它**（审批
+  摘要进经理通知、工具报错进模型都必须保留原名）。老会话历史里存的是英文名，渲染时
+  同样过这张表换成中文。两处例外**保持英文原文**：`工具定义` / `工具定义变更` 两个
+  折叠行（它们是「模型收到什么」的镜像，所见即所发，翻成中文就失真了）。
+  **工具行抬头带编号**：折叠状态就显示 `#<seq>`（会话库里的消息序号，不是「第几个
+  工具」），展开里再给一遍「工具 · #78（对话第 78 条）」+ 工具原名——对账用：知道
+  AI 在干嘛、对应第几行（老板 2026-12-14 口径，不加悬浮提示）。
 - **待决定的浮窗**（审批 / 助手提问 / 计划审批，渲染见 `app-chat.js` 的
   「待用户决定的浮窗」一节）：**按「这张卡属于谁」分两处落**，各司其职：
   1) **本对话的卡 → 输入框上方**（主对话 `#ask-bar` / 右栏子对话 `#sub-ask-bar`）：
@@ -1221,7 +1255,9 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
 任务**（进左侧栏，`dispatched_by` 记派发它的助理、作为回报链），**永远不带上下文**，
 像用户发消息一样只给一段自足描述；`send_to_session` 给已有会话发话，默认语义是
 **插话**——目标执行中就把话注入它正在执行的这一轮（模型调用中**立即打断**其
-思考/正文输出、下一步带着话重调；工具执行中等下一步调用模型前注入；投递统一走
+思考/正文输出、下一步带着话重调；工具执行中先宽限 5 秒：短命令正常跑完就等
+下一步调用模型前注入，超过 5 秒仍未结束就取消当前工具步强制打断再注入，子进程
+整树终止；投递统一走
 `deliverSub` → `deliverToSession`，AI 发话一律插话、不看排队偏好；等价 call_api 调
 interject mode=steer），目标空闲则直接作为
 新需求开跑；中途发话一律立即生效，想等对方干完再派下一个活就等【派发回报】来了
@@ -1292,7 +1328,7 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 
 | 模式 | 生效时机 | 前端呈现 |
 |---|---|---|
-| 插话 `steer` | 模型调用中（思考/正文输出/重试等待）**立即打断**当前模型流：半截输出带「（被插话打断，输出提前结束）」标注落库，下一步带着插话重组上下文重新调模型（插话若在打断与注入之间被撤回，半截作废、本步从头重调）；工具执行中不打断，等下一步调用模型前注入（原有行为） | 立刻贴在对话最底下（虚线气泡 +「插话中」角标，带「编辑」「撤回」），落库后换成正常气泡 |
+| 插话 `steer` | 模型调用中（思考/正文输出/重试等待）**立即打断**当前模型流：半截输出带「（被插话打断，输出提前结束）」标注落库，下一步带着插话重组上下文重新调模型（插话若在打断与注入之间被撤回，半截作废、本步从头重调）；工具执行中**先宽限 5 秒**（`steerToolWaitDefault`，比停止看门狗 3 秒多等 2 秒，覆盖常见 2-3 秒短命令）：期内工具正常结束 → 等下一步调用模型前注入、不打断；到点仍未结束 → 取消当前工具步（与停止同一套 ctx 取消：`exec.CommandContext` 的 `cmd.Cancel` 按 Job Object 整树终止子进程），被中止/未执行的工具调用补「（用户插话，工具执行被中止）」「（用户插话，此工具调用未执行）」合成结尾落库，插话紧接着注入、本轮继续（不收尾、不记停止）；取消后 2 秒仍不返回再按 PID 对工具子进程补刀（`killSessionToolChildren`，不动后台作业）；宽限期内插话被撤回/移出队列的到点不打断 | 立刻贴在对话最底下（虚线气泡 +「插话中」角标，带「编辑」「撤回」），落库后换成正常气泡 |
 | 排队 `queue` | 本轮结束后作为**独立一轮**自动发送 | 进输入框上方的排队坞；可逐条删除，或点 ↑ 提前为插话 |
 
 两边的队列都在服务端（`PendingMsg`），刷新页面/换窗口不丢、多窗口一致；本轮结束时
@@ -1445,7 +1481,8 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
   （kind=aiuser、origin=help，前缀【任务求助｜会话标题（id）】）——经理空闲就
   落库并占住它这一轮（`kickSessionRound` 唤醒，与【派发回报】【待办任务派发】
   同一套机制），正忙就**插话**注入它正在执行的那一轮（模型调用中立即打断其
-  当前输出、下一步就能看到，工具执行中等下一步调用模型；AI 发话一律插话
+  当前输出、下一步就能看到；工具执行中宽限 5 秒，短命令跑完再注入、超时打断
+  工具步再注入；AI 发话一律插话
   不排队）。**工具立即返回，任务不等答复**：
   没有阻塞等待，就不存在「任务停在那等经理、经理又在等任务」的互相等死。
 - **经理侧没有新工具**：它用既有的 `send_to_session`（中途发话默认插话）、
@@ -1907,6 +1944,12 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   有市场入口，死锁）。想彻底不要某内置组件用开关关闭（记账保持关、补装不翻
   开关）；手动删目录只在两次组件发版之间有效（发新版清单带块即装回，与安装包
   升级同款行为）。
+- **版本号规范（2026-12-13 开发者定调）**：语义化三段号主.次.补丁——**补丁位
+  （第三位）只用于修 bug 与文案**，涨到 9 就停下来评估升次版本（`x.(y+1).0`）：
+  第三位出现两位数（≥10）说明「该升 minor 一直没升」（voice 1.3.16 是教训，
+  直接升 1.4.0）；**加功能/改行为一律升次版本**，主版本留给协议或形态级断层。
+  改版本号的副作用要心里有数：内置组件版本一变，已装用户下次更新检查即判定
+  「有新版本」并拉一次组件块——这是预期行为，不是事故。
 - **热开关（核心特性）**：内嵌运行时 `web/cx.js` 随页面加载，负责发现注入与
   运行期开关。组件脚本调用 `CX.register({id, init, dispose})` 注册：
   `init()` 建立界面与状态，`dispose()` 完整撤销（删节点、卸样式、清监听）。
@@ -2284,7 +2327,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `main.go` | 启动入口：配置、HTTP 服务、自动开浏览器、-webdir 开发模式 |
 | `config.go` | 运行配置（含 providers 与压缩设置）的加载/保存/兼容折算 |
 | `models.go` | 多 provider 模型清单、调用目标解析、模型列表拉取（按渠道协议适配端点与鉴权头） |
-| `config.go` 的 `companyQuota` | **公司通道额度快照**（服务端随 `/announce`、`/provision` 的 `quota` 字段下发，客户端只存不算）：`sync.go` 的 `applyAnnounce` 与 `wizard.go` 的 `applyProvisionPayload` 写进 `Cfg.CompanyQuota`（`quotaEqual` 判变化才落盘）；`/api/models` 带 `companyQuota`（模型菜单里**公司通道那个分组头**上显示「剩余 N 积分」，悬停看明细）、`/api/config` 的公司通道带 `quota`（设置页公司通道**卡片头**的额度 chip + 展开后的明细与「刷新额度」）；设置页「刷新额度」走 `POST /api/company-sync`——复用 `companySyncOnce` 重拉一轮公告，**不为额度另开查询接口**（new-api 的 AI 接口没有余额端点，额度只能由服务端代读并随公告下发） || `llm.go` | OpenAI 兼容流式客户端（SSE 解析、工具调用增量聚合）+ mock 演示模型；`StreamChat` 是全部协议的统一入口（按 `LLMTarget.Protocol` 分发，主备地址故障转移/断开器登记/错误整理三协议共用） |
+| `config.go` 的 `companyQuota` | **公司通道额度快照**（服务端随 `/announce`、`/provision` 的 `quota` 字段下发，客户端只存不算）：`sync.go` 的 `applyAnnounce` 与 `wizard.go` 的 `applyProvisionPayload` 写进 `Cfg.CompanyQuota`（`quotaEqual` 判变化才落盘）；`/api/models` 带 `companyQuota`（模型菜单里**公司通道那个分组头**上显示「剩余 N 积分」，悬停看明细）、`/api/config` 的公司通道带 `quota`（设置页公司通道**卡片头**的额度 chip + 展开后的明细与「刷新额度」）；设置页「刷新额度」走 `POST /api/company-sync`——复用 `companySyncOnce` 重拉一轮公告，**不为额度另开查询接口**（new-api 的 AI 接口没有余额端点，额度只能由服务端代读并随公告下发）。**RemainPoints/UsedPoints 是指针**（2026-12-13）：nil＝服务端取不到余额（前端显示「余额暂时取不到」+ quotaError 原因，绝不显示 0——裸 int64 时代缺字段被解码成 0，重连一轮就把「剩余 0 积分」盖在真余额上），指向 0＝真的用完 || `llm.go` | OpenAI 兼容流式客户端（SSE 解析、工具调用增量聚合）+ mock 演示模型；`StreamChat` 是全部协议的统一入口（按 `LLMTarget.Protocol` 分发，主备地址故障转移/断开器登记/错误整理三协议共用） |
 | `llmproto.go` | **渠道协议扩展**：`llmProtocol`（端点路径+鉴权头+请求转换+SSE 解析）三个实现——OpenAI 兼容 chat/completions（原行为原样）、Anthropic 原生 /v1/messages、OpenAI Responses /v1/responses。统一 Message/ToolCall 与协议格式互转（system 提取、tool_use/tool_result、function_call/function_call_output、图片 data URL）、思考档位映射（Anthropic budget_tokens：low 2k/enabled·medium 6k/high 12k/max 24k，max_tokens 不足自动抬升；Responses effort：low/medium 原样、high·max→high、enabled/disabled 不干预）、usage 归一（Anthropic 的 cache_read/cache_creation 映入 Usage 缓存字段）。看护测试 llmproto_test.go（转换/SSE/工具往返/mock 网关端到端/既有渠道报文回归） |
 | `contextengine.go` | 上下文引擎：请求材料的唯一组装者 + 上下文事件总线。系统提示词（可被 `data/prompts/<mode>.md` 引用文件覆盖，引用文件附内容 hash 标记来源；版本号不进提示词——随发版变化会白白打断前缀缓存）、环境快照、工具目录、历史视图、视觉内联经 `Assemble` 成包（确定性：同一状态逐字节一致——前缀缓存命中的根基，有测试看护），token 估算与前缀指纹随包产出；每轮开轮的 prompt 展示快照行经 `OpenRound` 落库；需把上下文发给模型的侧路调用（模型摘要）由 `CallSummarizer` 拼装并发送（留痕 audit scope=summarize，不进请求环形缓存）；权限/模型/思考档位/计划目标/工作区/远程挂载等配置变更经 `Notify` 落时间线（audit type=ctx，含前后值）；技能增减由环境快照 diff 在尾部留痕，同一事实不重复记账 |
 | `agent.go` | 主循环：每步经上下文引擎取包 → 流式请求 → 执行工具 → 回填（只做编排，不亲手拼装——发给模型的内容一律来自引擎 Assembly）；`envPrompt` 生成运行环境快照（不含时间——时间走 context.go 的 timeAfter 派生通道） |
@@ -2300,12 +2343,12 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `remotelist.go` | 已登记远程工作区（工作目录面板的远程条目）：DPAPI 加密存储、凭据回填、清单/登记/忘记 API |
 | `tools.go` | 任务会话工具集（接入权限引擎与本地/远程执行环境抽象；含 web_fetch）。`progress_write` 带 `action`：缺省/set=写清单（老行为，缺 progress 报错而不是静默清空），list=只读给出进度清单+运行中的程序+后台等待项，cancel=撤销一条 `aq-` 后台请求。`run_command` 的 `run_in_background` 跑完由 `reportCommandJob`（run_python.go）投【后台命令回报】并唤醒会话，与 run_python 同一口径 |
 | `run_python.go` | run_python 工具：AI 交 Python 脚本全文，自动落盘 `.jxai/tmp/<会话id>/`（会话删除随 handleDeleteSession 回收、启动按天兜底清理）后用内置便携运行时执行；与 run_command 同一把权限锁/沙箱/编码注入（Shell 形态，不走绕过沙箱的 Argv 直跑）；提示词按「建议」引导 JSON/引号/多步场景优先用它（run_command 仍可用，无硬限制）；ensureSkillRuntime 缓存条件按 modules 核对（防裸运行时短路 office 依赖补装）。**后台执行**：run_in_background=true 立即返回作业 id（不限时），跑完由 startJob 的 onDone 回调投【后台脚本回报】并唤醒本会话（reportPythonJob；2026-11-18 起与 reportCommandJob 一致，以 run_python 的合成工具回执对投递——`startToolReportRound`/被终止走 NoKick 不自动叫醒，对齐派发回报的叫停纪律） |
-| `bridge.go` | **run_python 工具桥**（编排原语，对齐 DSH PTC / ZCode workflow 的思路）：每次 run_python 在会话脚本目录生成 `jx.py`（含一次性 token），脚本内 `import jx` 即可 `jx.call(tool, args)` 调白名单工具（read/glob/grep/list_dir/write/edit/snapshot_file/run_command/web_fetch/web_search/read_skill）、`jx.dispatch(task)` 派子任务、`jx.wait(sid)` 等回报、`jx.sessions()` 看状态。链路：脚本 → POST 127.0.0.1:`listenPort`/api/bridge/tool（loopbackOnly 闸）→ 以该会话 toolContext 走既有工具管线（权限/沙箱照常）。安全三层：token 一次性（前台随 runChild 返回注销、后台随作业收尾注销）；白名单+剥审批参数（sandbox_permissions/justification/run_in_background/visible 一律剥——桥上无交互上下文，绝不弹卡）；限额（总量 200 次/并发 4/活跃子任务 4）。**回报路由**：桥派子任务的【派发回报】在 runtime.go 投递点被 bridgeInterceptReport 拦截存表（不投父会话、不起轮），由 jx.wait 取走（取走即清）；脚本退出时 bridgeRelease 注销 token、把未取走的回报转交常规投递（startReportRound），主对话只被打扰一次、回报不丢 |
+| `bridge.go` | **run_python 工具桥**（编排原语，对齐 DSH PTC / ZCode workflow 的思路）：每次 run_python 在**本次运行专属桥目录**（`.jxai/tmp/<会话id>/.jxbridge/bx-*`，经 `JXPY_BRIDGE_DIR` 注入 sys.path；并发/嵌套脚本互不覆盖）生成 `jx.py`（含一次性 token），脚本内 `import jx` 即可 `jx.call(tool, args)` 调**本会话工具目录里的任意工具**（与 AI 在对话里能用的工具完全一致：文件 / browser_* / 桌面连接器 mcp_* / run_command / todo_* / dispatch_sub / deliver_result / progress_write / 甚至再调 run_python——嵌套深度上限 `pyMaxDepth=1`，超限拒绝），`jx.tools()` 列清单、`jx.dispatch(task)` 派子任务、`jx.wait(sid)` 等回报、`jx.sessions()` 看状态。链路：脚本 → POST 127.0.0.1:`listenPort`/api/bridge/tool（loopbackOnly 闸）→ 以该会话 toolContext 走既有工具管线（权限档/能力门控/沙箱/审批**原样照常**——参数不剥、审批不绕过，不额外放宽也不收紧）。安全三层：token 一次性（前台随 runChild 返回注销、后台随作业收尾注销，桥目录随之清理）；同权限同能力（工具目录工具各自的 authorize/requireCapability 按会话判）+ 递归深度限制（run_python 最多套 1 层）；限额（总量 200 次/并发 4/活跃子任务 4）。**回报路由**：桥派子任务的【派发回报】在 runtime.go 投递点被 bridgeInterceptReport 拦截存表（不投父会话、不起轮），由 jx.wait 取走（取走即清）；脚本退出时 bridgeRelease 注销 token、把未取走的回报转交常规投递（startReportRound），主对话只被打扰一次、回报不丢 |
 | `websearch.go` | 联网搜索工具 web_search 的客户端半边：调 jxai-server 的 /api/search 网关（服务端持上游 key，首版上游=智谱联网搜索 MCP）；服务端地址取 searchURL，空则市场同源；服务端走不通（未配置/不可达/网关报错）时错误文案附加改道指引，让模型转用「本机网络搜索」技能（内置技能 技能/web-search-local/，纯标准库 search.py 直调搜索 API：智谱/博查配 key 优先、Firecrawl 免 key 兜底）——指引仅在技能可用时附加（searchErrHint→skillAvailable，内置在位或用户技能形态存在且启用），技能不在场后指引自动消失，兜底能力不进工具定义、整体可插拔。设置入口在 设置·网络访问·「联网搜索」分区的「搜索服务」框（改 searchURL，即时生效、无需重启）：旁边原样显示后端算出的当前生效 base——`GET /api/config` 的 `searchURL`/`searchEndpoint`/`searchEndpointErr`（分别是配置值、此刻真要打的地址、算不出来的原因），让用户一眼看到搜索现在打哪儿；保存走既有单字段 `POST /api/config`，非法地址在保存时就 400（`searchURL 不合法`，与运行期同口径），留空即回到市场同源 |
-| `browser_ops.go` | browserTarget 操作面：browser_* 工具与面板端点的形态无关接口 |
-| `browser_host.go` | chromedp 浏览器宿主：有头独立窗口 + 网页形态的后台无头内嵌目标 |
-| `browser_panel_windows.go` | 桌面右栏原生浏览器面板：第二个 WebView2 控件 + 控件级官方 CDP 通道 + 矩形同步 |
-| `tool_browser.go` | browser_* 九件工具（形态无关，作用于 browserTarget） |
+| `browser_ops.go` | browserTarget 操作面：browser_* 工具与面板端点的形态无关接口；含 `ClickAt`（视口 CSS 坐标点击/双击——canvas 表格用）与 `TypeFocused`（输入到当前聚焦元素，browser_type 省略 selector 时用）及共用的聚焦元素探测/读回脚本 |
+| `browser_host.go` | chromedp 浏览器宿主：有头独立窗口 + 网页形态的后台无头内嵌目标（ClickAt 走 `Input.dispatchMouseEvent`，TypeFocused 走 `Input.insertText`） |
+| `browser_panel_windows.go` | 桌面右栏原生浏览器面板：第二个 WebView2 控件 + 控件级官方 CDP 通道 + 矩形同步（ClickAt/TypeFocused 同样走控件 CDP 真实鼠标/输入事件） |
+| `tool_browser.go` | browser_* 九件工具（形态无关，作用于 browserTarget）：browser_click 支持 CSS 选择器或 x/y 视口 CSS 坐标（clicks=2 双击）+ upload_files；browser_type 支持 selector 或省略=输入当前聚焦元素；browser_screenshot 回执给出「视口 CSS 宽高/图片宽高」供坐标换算；描述里写明 canvas 智能表格「截图→坐标双击→聚焦输入」流程 |
 | `assistant.go` | 长期助理总控：编排工具 + 会话压缩摘要（建会话/模型选择走 sessioncreate.go 的 service） |
 | `callapi.go` | call_api 通用直通工具（仅 assistant 模式注入）：路由元数据注册表（server.go apiRoute 注册即元数据，AI 可调接口目录是注册的副产品）+ 进程内直调执行器（httptest Recorder 打到与前端同一 mux）+ 最低权限档标注与危险接口审批（调用时按会话档位校验）；完整目录渲染进 call_api 工具定义（含档位与 ⚠ 标记，进程内缓存） |
 | `sessioncreate.go` | 建会话/改权限的 service 单源：createSession（HTTP 人工建会话、dispatch_task、dispatch_sub 三入口共用：模式/权限默认、能力默认、分支克隆、历史继承（失败回滚）、skill-create 演示材料兜底）+ applyPermissionChange（权限档落装与能力联动，人工 PATCH 与 send_to_session 共用） |
@@ -2325,14 +2368,14 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `wizard.go` | 公司接入向导后端：POST /api/wizard/discover（UDP 广播找同公司服务端——浏览器发不了 UDP 故在 Go 侧做，255.255.255.255+子网定向广播、公司名=口令、registryURL 查询兜底）+ POST /api/wizard/connect（验证 healthz → POST /provision → 内部提供方 company-internal 置顶即默认、marketURL/updateURL/wizardDone 一键落位；重跑替换不堆积）；config 增 wizardDone/registryURL |
 | `market.go` | 市场客户端半边：拉 jxai-server 清单（60s 缓存）、下载 zip+sha256 校验、三类型安装路由（技能→addUserSkill / 组件→组件目录+Rescan / 插件→ccInstallFromPath 落 `jx-market`）、装卸记账 `data/market_installed.json`、`GET /api/market` + `/install` + `/uninstall`；地址在 `config.marketURL`（设置·网络访问，环境快照尾部有「企业技能市场」一行：地址+自签 HTTPS 需 curl -k 的提示）。对服务端的请求一律带 `X-Jxai-User` 头（值=发布者姓名，没设不带）——服务端记条目归属 owner 与下载/安装明细；安装成功后上报 `POST /api/market/report-install` |
 | `brand_sync.go` / `brand_sync_test.go` | 品牌下发客户端半边（服务端 jxaiserver brand.go → /announce.brand）：LOGO 与界面文字（侧栏/首页 hero/title）由服务端管理页统一配置，**客户端无配置入口**只消费；缓存于 `data/brand/`（brand.json + logo.png），渲染全程读本地（`/logo.png` 路由优先本地缓存图、`GET /api/brand` 出文字、前端 brand 事件刷新）；**LOGO 按 logoHash 比对只在该换时下载一次**（流量硬口径），nil（老服务端）不动本地，hash 空回退内置默认。**设置·关于页不参与品牌**（2026-11-19 用户口径：关于页是软件自身基础信息，名称写死软件正式名「坚祥数字助理」（exe/包名「AI数字助理」是打包名、互不跟随）、LOGO 走 `GET /logo-default.png` 只出内置默认图，applyBrandTexts 不覆盖） |
-| `migrations.go` / `migrations_test.go` | 迁移机制（Flyway 式）：版本化一次性任务 + 执行账本 `技能/.migrations.json`（id→执行时刻）。一次性动作（清理误发文件、目录搬家……）往 `appMigrations` 清单**尾部**追加条目，NewApp 启动时跑：执行过记账永不再跑，失败记日志不记账下次重试，不阻断启动。id 规范「日期.短名」；任务体尽力而为（小失败内部消化、返回 nil 即记账；SkillsDir 等基础设施错误才返回 error）。**账本必须与清理对象同域**：技能目录是程序目录域（开发版/隔离实例各有 dataDir 却共用一个技能目录），账本放数据目录会让每个新实例首跑重炒一遍（2026-11-09 事故：隔离实例重跑清理，删了市场正式安装的 4 个技能）；旧位置 `data/migrations.json` 只读合并、升级首跑自动搬进新账本。首个收编条目：泄漏技能清理与内置技能搬家（此前是「每次启动全量扫描、靠自身幂等」的散装自愈）。数据库 schema 迁移另有一套（store.go 的 migration，管 SQLite），两者各管各的域。**开发实例兜底闸 `JX_SKIP_MIGRATIONS`**：环境变量非空即整体跳过迁移（不读不写账本、不碰技能目录），开发启动脚本（并行/录屏演示/rebuild-engine/Electron）默认注入 =1，正式版不设、行为不变。**旧二进制归档警告（2026-11-14）**：曾存在于仓库根的 `jx-assistant.exe`（2026-11-05 12:45 版）与 `坚祥数字助理GO.exe.prev`（10-31 版）是**不含账本同域修复的旧逻辑二进制**，已归档至 `D:\智能体工作区\数字助理GO\obsolete\`，**禁止再启动**——被配临时 dataDir 拉起会在技能目录重跑三条迁移并删技能（2026-11-12 promo 实证；启动脚本均已加二进制防旧自检） |
+| `migrations.go` / `migrations_test.go` | 迁移机制（Flyway 式）：版本化一次性任务 + 执行账本 `技能/.migrations.json`（id→执行时刻）。一次性动作（清理误发文件、目录搬家……）往 `appMigrations` 清单**尾部**追加条目，NewApp 启动时跑：执行过记账永不再跑，失败记日志不记账下次重试，不阻断启动。id 规范「日期.短名」；任务体尽力而为（小失败内部消化、返回 nil 即记账；SkillsDir 等基础设施错误才返回 error）。**账本必须与清理对象同域**：技能目录是程序目录域（开发版/隔离实例各有 dataDir 却共用一个技能目录），账本放数据目录会让每个新实例首跑重炒一遍（2026-11-09 事故：隔离实例重跑清理，删了市场正式安装的 4 个技能）；旧位置 `data/migrations.json` 只读合并、升级首跑自动搬进新账本。首个收编条目：泄漏技能清理与内置技能搬家（此前是「每次启动全量扫描、靠自身幂等」的散装自愈）。数据库 schema 迁移另有一套（store.go 的 migration，管 SQLite），两者各管各的域。**开发实例兜底闸 `JX_SKIP_MIGRATIONS`**：环境变量非空即整体跳过迁移（不读不写账本、不碰技能目录），开发启动脚本（并行/录屏演示/rebuild-engine/Electron）默认注入 =1，正式版不设、行为不变。**旧二进制归档警告（2026-11-14）**：曾存在于仓库根的 `jx-assistant.exe`（2026-11-05 12:45 版）与 `坚祥数字助理GO.exe.prev`（10-31 版）是**不含账本同域修复的旧逻辑二进制**，已归档至 `D:\智能体工作区\数字助理GO\obsolete\`（Windows 机器路径），**禁止再启动**——被配临时 dataDir 拉起会在技能目录重跑三条迁移并删技能（2026-11-12 promo 实证；启动脚本均已加二进制防旧自检） |
 | `market_publish.go` / `market_publish_test.go` / `market_publish_meta_test.go` / `market_publish_ref_test.go` | 市场·发布（**先装后传**，技能/组件/插件三类）：发布已装到本机的东西——技能（`技能/user/`）沿用 inspectSkillZip/rewriteSkillZip 校验链与元信息回退链（id 候选含中文→英文词表 `skillIDFromChinese`，词表只在 Go 一份），id/版本可表单改写；组件（仅用户组件，内置拒收）与 Claude 插件（claude-plugins 缓存根）的 id/版本锁定为包内清单值（manifest.json / plugin.json——市场条目 id 与安装键、已装判定全锚它们）且与市场在架同版本时拒收（内容有变化必须升号），打包剔除运行时产物/用户数据（`publishSkip*`：webview2-profile、node_modules、`__pycache__`、history、config.json 凭据、日志等，剔除清单回显前端）；流式转发服务端用户端点 `/api/market/publish`，服务端开审核时的 pending+message 原样透传（弹「等待管理员审核」）；`GET /api/market/publish-meta?type=…` 给弹层预填；下架走 `/api/market/unpublish`——**归属校验与「挪进服务端回收站」都在服务端**，客户端只发消息（本地姓名比对只是按钮显隐的 UX） |
 | `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）/ 模型工具 |
 | `gitpanel.go`（+`gitpanel_windows.go`/`_other.go`） | Git 面板（组件 `git-panel` 的宿主半边）：仓库扫描、porcelain/图谱/分支解析、暂存/提交（白名单 argv 直调 git，永不过 shell） |
 | `gittools.go` | git_sync 模型工具（组件 `git-panel`）：与面板共用 gitSync 执行缝的宿主通道远程同步，绕开沙箱内远程 git 必败的限制（背景与实测见《Git远程同步工具-改动说明.md》） |
 | `server.go` | 路由、聊天 SSE、全局事件流、压缩接口、插件注入、内嵌前端 |
 | `web/` | 前端：工作区分组侧栏、子对话抽屉、子任务卡片、模型选择器、设置页、市场页（`app-market.js`：左侧栏底部入口、主区整页视图 body.market-mode、三 tab+搜索+一键装卸；组件装卸后 `CX.refresh()` 热生效） |
-> **服务端已独立成仓库**（`D:\智能体工作区\jxaiserver`，module jxai-server）：远程访问中继 + 技能/组件/插件市场（含 /admin 管理页）+ 更新分发（日期+V序号版本体系）+ 公司接入（登记/UDP 发现/按人发 new-api 令牌/每月额度）。本仓库只保留客户端半边（market.go 市场客户端、wizard.go 接入向导、update.go 更新检查——与服务端的协议契约见各自文件头注释）；其部署与用法见该仓库 README/部署。开发完全分开，两边接口变更需双侧同步。
+> **服务端已独立成仓库**（`D:\智能体工作区\jxaiserver`——Windows 开发机路径，macOS 构建机上不在本地；module jxai-server）：远程访问中继 + 技能/组件/插件市场（含 /admin 管理页）+ 更新分发（日期+V序号版本体系）+ 公司接入（登记/UDP 发现/按人发 new-api 令牌/每月额度）。本仓库只保留客户端半边（market.go 市场客户端、wizard.go 接入向导、update.go 更新检查——与服务端的协议契约见各自文件头注释）；其部署与用法见该仓库 README/部署。开发完全分开，两边接口变更需双侧同步。
 
 ## 渠道协议（provider protocol）
 
@@ -2396,7 +2439,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `POST /api/sessions/{id}/stop` | 显式停止本会话执行（流断开不再等于停止） |
 | `POST /api/sessions/{id}/retry` | 带着当前上下文再跑一轮，不重复落库用户消息（SSE 流式返回，同 /chat）：报错条「重试 / 重试连接」走它 |
 | `POST /api/sessions/{id}/retract` | 整条撤回用户消息 `{seq, force}`：删 seq 起的全部行。执行中只许最新一条——登记到执行体、掐模型流/取消工具步，步边界删库并续跑（插话）或安静结束（本轮开头那条）；撤回点后有文件快照且未 force 回 409 `{blocked, files}`；成功回 `{ok, from, removed, resumed}` 或 `{deferred:true}` |
-| `POST /api/sessions/{id}/interject` | 执行中发消息：`{content, mode}`，`steer`=插话（模型调用中立即打断当前流、下一步带着插话重调；工具执行中等下一步调用模型前注入）、`queue`=排队（本轮结束后作为独立一轮发送）；未在执行时按排队处理并顺手拉起执行 |
+| `POST /api/sessions/{id}/interject` | 执行中发消息：`{content, mode}`，`steer`=插话（模型调用中立即打断当前流、下一步带着插话重调；工具执行中宽限 5 秒——短命令跑完再注入，超过 5 秒仍未结束就取消当前工具步强制打断再注入）、`queue`=排队（本轮结束后作为独立一轮发送）；未在执行时按排队处理并顺手拉起执行 |
 | `POST /api/sessions/{id}/pending` | 排队坞操作：`{id, action:'remove'\|'steer'}`（移出队列 / 提前为插话）、`{id, action:'move', before:锚点id\|空=队尾}`（拖拽排序，只动排队队列顺序）、`{action:'pause'\|'resume'}`（队列级暂停/继续，不需要 id；恢复时空闲且有排队消息顺手拉起执行）；前端「编辑排队/插话消息」＝ `remove` 后把原文回填输入框草稿，复用 remove，无新 action |
 | `POST /api/sessions/{id}/compact` | 手动压缩：rule 模式同步折叠即回；llm 模式同步预检后转后台摘要（202 `{async:true}`，完成/失败经 session_updated 广播，重复点火 409） |
 | `POST /api/sessions/{id}/autocompact` | 提前自动压缩：按压缩方式选路（llm 后台摘要 / rule 同步折叠+摘要兜底），点火不受阈值挡 |
@@ -2461,5 +2504,24 @@ deadlineMs 倒计时截止——ask_user_question 可用 timeout_sec 设秒数�
   原因：运行时包里除 Python 还有 pip 装的库，装了库哈希就变——只用 Python 版本会「同号不同哈希」。
 - **计划（约 2026-11 中下旬）**：客户端里那道「包内 Python 版本 == 块版本前缀」校验已删（8a46312683），
   等装有该校验的客户端基本淘汰后，切换为**纯日期式**（与客户端版本同款 2026MMDD-N）。届时改
-  `打包\发布静默更新.ps1` 的 `$RuntimeVersion` 一处即可。
+  `打包\发布静默更新.ps1` 的 `$RuntimeVersion` 一处即可（Windows 打包机脚本，macOS 构建机不适用）。
 - 铁律：**重打 runtime 块（哪怕一行没改）必须伴随新发布版本号**；绝不复用版本号发不同哈希。
+
+## 市场四类内容（技能 / 组件 / 插件 / MCP）一律同一条链路（2026-12-14）
+
+老板口径：「**该要有上传的都要有上传**」「这几个方面都需要有审核开关、有审核功能，
+**逻辑基本上要是一致的**」。市场相关改动**四类一起做**，只补一类算没做完。
+
+- **先装后传的四类实现**（`market_publish.go`）：技能=`技能/user/<id>/`、组件=`组件/user/<id>/`、
+  插件=claude-plugins 缓存里的插件根、**MCP=`data/mcp-servers.json` 里的连接器**（现场打成
+  `mcp.json` 包，`POST /api/market/publish {type:"mcp", mcpRef:"<市场条目id或连接器名>"}`）。
+  MCP 包**按来源分组**：`source=market:<id>` 整包一份（多服务器条目不许拆开单发），
+  `manual/catalog:*` 每个一份，`builtin:*` 一律不发（随程序分发，与内置组件/自带技能同口径）。
+  MCP 没有包内清单，id 与版本由弹层填（`/api/market/publish-meta?type=mcp&ref=`），同号不复用。
+- **自动更新四类一致**（`market.go autoUpdateMarketItems` + `installMarketEntry`）：装法只有一份，
+  手动安装/更新与每小时自动更新共用；技能多一条「半小时内被用过本轮跳过」，内置组件直接排除。
+  新增市场类型时改这两处即可，别再给某一类单写一套装法。
+- **「提交更新」对四类都开**（`decorateEntries` 的 `CanRequest`）：非本人条目、已装 → 提更新申请，
+  由服务端转申请、管理员批准后发布；直发只有本人（服务端按用户名+设备名双因子判）。
+- **归属者会收到通知**：别人对你的条目提交更新申请、以及该申请被批准时，服务端各发一条市场通知
+  （客户端市场页照旧弹）——改动在服务端 `marketrequest.go`，客户端无需动作。

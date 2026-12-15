@@ -33,6 +33,10 @@ import (
 // 分隔符，杜绝 ../ 与扩展名技巧）。不合法的 name 一律忽略、改用时间戳名。
 var pyNameOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+// pyMaxDepth run_python 允许的最大嵌套层数：脚本经 jx.call("run_python", …) 里
+// 再跑一段脚本 = 第 1 层（允许），再往里套就拒绝——桥本就同权限，不限深会无限套娃。
+const pyMaxDepth = 1
+
 // flexBool 宽容布尔：隐藏参数 com 的取值解析。布尔 true 是正路（JSON
 // function calling 形态的模型直出）；但 com 刻意不进 schema，宿主层对
 // schema 外的参数无从知道类型——XML 参数形态（Claude 协议）的工具调用
@@ -96,7 +100,10 @@ func pySandboxPrecheck(t *toolContext, code, scriptPath string, com bool) error 
 	if policy == permFull {
 		return nil
 	}
-	if pyCOMImportRe.MatchString(script) || pyCOMCallRe.MatchString(script) || pyCOMProgIDRe.MatchString(script) {
+	// COM 预检仅 Windows（COM 是 Windows 独有技术：mac/Linux 沙箱里没有
+	// 「COM 客户端挂起」的失败形态，import win32com 只会得到普通的
+	// ModuleNotFoundError——不预拦、文案不出 COM 字样）。
+	if isWindowsRuntime && (pyCOMImportRe.MatchString(script) || pyCOMCallRe.MatchString(script) || pyCOMProgIDRe.MatchString(script)) {
 		return fmt.Errorf("[sandbox: COM automation blocked under %s mode]\n"+
 			"脚本含 COM 自动化特征（win32com/comtypes/Dispatch/Excel.Application 等）。受限令牌沙箱内 COM 客户端会挂起或报 429，直接跑只会超时白等——这不是命令通道故障。\n"+
 			"出路：① 老式 Office/WPS 文档或需要真实 Excel/Word/WPS 的操作——先调 office_skill(kind=com) 取 com 分册，按分册用 run_python 的 com 通道执行；"+
@@ -104,10 +111,19 @@ func pySandboxPrecheck(t *toolContext, code, scriptPath string, com bool) error 
 			"不要为跑 COM 申请 sandbox_permissions 升级。", policy)
 	}
 	if hit := pyLaunchSignature(script); hit != "" {
+		// 出路②按平台分派：windows-mcp 的启动应用只在 Windows 上存在
+		//（UIAutomation 依赖）；mac/Linux 上给用户开软件的出路是让用户自己
+		// 打开或操作已开实例（环境快照的复用纪律公告同口径）。
+		openAppHint := ""
+		if isWindowsRuntime {
+			openAppHint = "② 给用户打开可见的软件/文件→windows-mcp 的启动应用工具（先 mcp_read_connector 读工具清单；宿主通道）；"
+		} else {
+			openAppHint = "② 给用户打开可见的软件/文件→请用户自己打开（告知应用名/文件路径），再用工具操作；"
+		}
 		return fmt.Errorf("[sandbox: browser/app launch blocked under %s mode]\n"+
 			"脚本试图启动浏览器或外部程序（命中特征：%s）。OS 沙箱内浏览器进程起不来（静默秒退、无任何报错输出），其他 GUI 程序多半起不来、或随命令结束被收口清掉。\n"+
 			"出路：① 看网页/操作浏览器→browser_* 工具（助手进程直接驱动本机 Edge/Chrome，不经命令沙箱）；"+
-			"② 给用户打开可见的软件/文件→windows-mcp 的启动应用工具（先 mcp_read_connector 读工具清单；宿主通道）；"+
+			openAppHint+
 			"③ 长驻服务/服务器→run_in_background=true 且 command 直接写服务本体。"+
 			"确有「必须沙箱内跑」的罕见场景才带 sandbox_permissions=full 申请沙箱外执行（弹审批由用户决定）", policy, hit)
 	}
@@ -149,12 +165,17 @@ func runPythonTool() Tool {
 				"只用标准库与运行时已内置的包（office/pdf/ocr 技能的库也可用）；"+
 				"首次使用自动联网装配便携运行时（几分钟），之后离线可用；不要去找系统的 python/py。"+
 				"沙箱与升级机制同 run_command：被拒后可带 sandbox_permissions 与 justification 重试一次。"+
-				"——工具桥（编排原语）：脚本里 import jx 可直接调本会话工具（jx.call(\"read\", {...}) 等，"+
-				"白名单：read/glob/grep/list_dir/write/edit/snapshot_file/run_command/web_fetch/web_search/read_skill），"+
-				"把「N 步碎 tool call」合成一个脚本回合：循环、汇总、中间筛选都在脚本里做，"+
-				"只有最终结论进上下文；需要弹审批的操作（如沙箱升级）桥上会被拒，回前台做。"+
-				"还能 jx.dispatch(task) 派后台子任务（自足描述）+ jx.wait(session_id) 等回报——"+
-				"一个脚本并行编排多个子代理并汇总。"+
+				"——工具桥（编排原语）：脚本里 import jx，jx.call(\"工具名\", {...}) 能调用**本会话工具目录里的任意工具**——"+
+				"与你在对话里能用的工具、权限、能力完全一致（文件 read/write/edit/grep/glob/list_dir；"+
+				"浏览器 browser_open/content/click/type/scroll/evaluate/screenshot/viewport/close；"+
+				"桌面连接器 mcp_read_connector/mcp_call_tool；run_command、todo_*、dispatch_sub、deliver_result、progress_write、read_skill 等）。"+
+				"权限档、能力开关、沙箱与审批走同一条管线：不额外放宽也不收紧，需要用户审批的动作照常弹审批卡（不绕过）。"+
+				"脚本里还能再 jx.call(\"run_python\", {...}) 套一段 Python——嵌套最多 1 层（防止无限套娃）。"+
+				"jx.tools() 列出本会话桥可调工具名；jx.dispatch(task)+jx.wait(session_id) 派后台子对话并等回报。"+
+				"统一返回 {\"ok\": true, \"result\": \"<工具输出文本>\"} 或 {\"ok\": false, \"error\": \"<原因>\"}。"+
+				"用法模板（照抄改参数）：import jx；r=jx.call(\"browser_open\", {\"url\": \"https://example.com\"})；"+
+				"print(jx.call(\"browser_content\", {})[\"result\"])。batch 场景：在 Python 循环里连续 jx.call(\"browser_evaluate\", {\"js\": ...}) 或坐标点击，把 N 步合成 1 步、中间结果不进上下文。"+
+				"canvas 渲染的在线智能表格（腾讯文档/金山文档）：browser_screenshot 看图 → jx.call(\"browser_click\", {\"x\": x, \"y\": y, \"clicks\": 2}) 坐标双击单元格 → jx.call(\"browser_type\", {\"text\": \"内容\"})（省略 selector 即输入到当前聚焦的编辑框）。"+
 				"——后台执行：run_in_background=true 时立即返回作业 id、脚本不限时继续跑，"+
 				"跑完系统自动给你【后台脚本回报】并唤醒你继续（长任务/并行推进用它，timeout_sec 后台忽略）。",
 			objSchema(map[string]any{
@@ -186,6 +207,9 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 	}
 	if t.isRemote() {
 		return "", fmt.Errorf("远程工作区会话暂不支持 run_python（脚本落盘在本机）：请改用 run_command 在远端执行")
+	}
+	if t.pyDepth > pyMaxDepth {
+		return "", fmt.Errorf("run_python 嵌套层数已达上限（最深 %d 层）：脚本里已经套过一层 run_python，不能再往里套。把逻辑并进当前脚本，或用 dispatch_sub/jx.dispatch 派子对话去做", pyMaxDepth)
 	}
 
 	// 定位脚本：path 重跑本会话已有脚本；code 落盘新脚本。二者至少给一个。
@@ -255,20 +279,30 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 	// 与 run_command 同一把权限锁（exec：先按会话档执行，拒绝驱动升级）。
 	// 命令按平台构造：Windows 走 powershell -Command，`"exe" "script"` 在其
 	// 语法里是两个相邻字符串（非法），必须用调用操作符 & 引导；sh 形态无此问题。
-	// PYTHONPATH 指向会话脚本目录：Python 3.14 起不再把脚本目录自动加入
-	// sys.path，且便携运行时是 ._pth 隔离形态（PYTHONPATH 会被忽略）——所以
-	// 实际注入走 sitecustomize（bridge.go 已写进 site-packages），这里设置
-	// 的 JXPY_SESSION_DIR 是它读的环境变量。在命令内设置（$env: 前缀 /
-	// 前置 VAR=），不依赖沙箱环境白名单传递。
+	// Python 3.14 起不再把脚本目录自动加入 sys.path，且便携运行时是 ._pth 隔离
+	// 形态（PYTHONPATH 会被忽略）——实际注入走 sitecustomize（bridge.go 已写进
+	// site-packages），这里设置的 JXPY_SESSION_DIR（会话脚本目录）与
+	// JXPY_BRIDGE_DIR（本次运行专属桥目录，import jx 用）是它读的环境变量。在
+	// 命令内设置（$env: 前缀 / 前置 VAR=），不依赖沙箱环境白名单传递。
 	// 授权分叉：com=true 走隐藏的宿主直跑通道（full 凭证，见上方通道注释），
 	// 其余命令照旧 authorize 进沙箱。
 	quote := func(s string) string { return `"` + s + `"` }
-	display := quote(py.Exe) + " " + quote(scriptPath)
-	if isWindowsRuntime {
-		display = "$env:JXPY_SESSION_DIR=" + quote(dir) + "; & " + display
-	} else {
-		display = "JXPY_SESSION_DIR=" + quote(dir) + " " + display
+	pyCmd := func(bridgeDir string) string {
+		cmd := quote(py.Exe) + " " + quote(scriptPath)
+		if isWindowsRuntime {
+			pre := "$env:JXPY_SESSION_DIR=" + quote(dir) + "; "
+			if bridgeDir != "" {
+				pre = "$env:JXPY_BRIDGE_DIR=" + quote(bridgeDir) + "; " + pre
+			}
+			return pre + "& " + cmd
+		}
+		pre := "JXPY_SESSION_DIR=" + quote(dir) + " "
+		if bridgeDir != "" {
+			pre = "JXPY_BRIDGE_DIR=" + quote(bridgeDir) + " " + pre
+		}
+		return pre + cmd
 	}
+	display := pyCmd("")
 	label := "run_python"
 	var grant *Grant
 	if p.Com {
@@ -288,17 +322,18 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 		return "", err
 	}
 
-	// 工具桥装配（前台与后台共用）：生成 jx.py（含一次性 token）+ 确保运行时
-	// sitecustomize 就位，脚本内 import jx 即可调白名单工具/派子任务。装配放
-	// 在权限确认之后——被拒不白装配。
-	bridgeKey, bridgeDone, berr := t.app.bridgePrepare(t, py.Exe)
+	// 工具桥装配（前台与后台共用）：在本次运行专属桥目录生成 jx.py（含一次性
+	// token）+ 确保运行时 sitecustomize 就位，脚本内 import jx 即可调本会话
+	// 工具目录里的任意工具。装配放在权限确认之后——被拒不白装配。
+	bridgeKey, bridgeDir, bridgeDone, berr := t.app.bridgePrepare(t, py.Exe)
 	if berr != nil {
 		return "", fmt.Errorf("工具桥装配失败（脚本仍可跑，只是没有 jx 模块）：%w", berr)
 	}
+	runCmd := pyCmd(bridgeDir)
 
 	// 后台作业：立即返回，不限时；跑完由 onDone 投【后台脚本回报】并唤醒本会话。
 	if p.RunInBackground {
-		j, jerr := t.app.startJob(t, display, "", t.workspace(), grant.Policy,
+		j, jerr := t.app.startJob(t, runCmd, "", t.workspace(), grant.Policy,
 			"python:"+scriptPath, func(j *jobRun) { t.app.reportPythonJob(t, j, scriptPath, bridgeKey, bridgeDone) })
 		if jerr != nil {
 			bridgeDone()
@@ -314,7 +349,7 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 		timeout = time.Duration(min(p.TimeoutSec, 600)) * time.Second
 	}
 	out, err := t.app.runChild(t.ctx, sandboxRun{
-		Dir: t.workspace(), Command: display,
+		Dir: t.workspace(), Command: runCmd,
 		Timeout: timeout, Policy: grant.Policy, Workspace: t.workspace(),
 		Remote: t.sess, Label: label, Model: true,
 	})
@@ -323,9 +358,18 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 		return "", sandboxErrHint(err)
 	}
 	// 超时指路：预检拦掉了 COM，剩下的超时多是慢任务/死循环/等待输入——
-	// 给模型出路而不是让它对着「已终止」猜通道坏了。
+	// 给模型出路而不是让它对着「已终止」猜通道坏了。指路文案按平台分派
+	//（Windows 保留 COM 出路；mac 提示 TCC 授权弹窗这个本地特有的卡点；
+	// 其余平台只留通用慢任务出路）。
 	if strings.Contains(out, "[命令超时或被取消") {
-		out += "\n[提示：脚本超时被终止。慢任务把 timeout_sec 调大（上限 600）或 run_in_background=true 后台跑；怀疑卡死（等待输入/外部程序）先检查脚本——COM 自动化必须走 office_skill(kind=com) 的 com 通道，沙箱内会挂起]"
+		tail := ""
+		switch {
+		case isWindowsRuntime:
+			tail = "——COM 自动化必须走 office_skill(kind=com) 的 com 通道，沙箱内会挂起"
+		case isDarwinRuntime:
+			tail = "——读 ~/Desktop、~/Documents 等受系统隐私保护的目录可能被授权弹窗卡住，提示用户去授权或改用工作区路径"
+		}
+		out += "\n[提示：脚本超时被终止。慢任务把 timeout_sec 调大（上限 600）或 run_in_background=true 后台跑；怀疑卡死（等待输入/外部程序）先检查脚本" + tail + "]"
 	}
 	return "脚本：" + scriptPath + "\n" + out, nil
 }

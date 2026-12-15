@@ -193,7 +193,7 @@ func fetchUpdateBlocks(rel releaseInfo, sourceURL string) *updateBlocks {
 
 // downloadUpdateFile 下载一个更新块 zip 到临时文件并校验 sha256（空 sha 跳过
 // 校验——自家服务端发布时都算）；调用方用 cleanup 清理。
-func downloadUpdateFile(url, sha string) (zipPath string, cleanup func(), err error) {
+func (a *App) downloadUpdateFile(url, sha string) (zipPath string, cleanup func(), err error) {
 	resp, err := updateBlockDownload.Get(url)
 	if err != nil {
 		return "", nil, fmt.Errorf("下载失败: %w", err)
@@ -222,7 +222,9 @@ func downloadUpdateFile(url, sha string) (zipPath string, cleanup func(), err er
 		}
 	}()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 1<<30)); err != nil {
+	// 字节进度报给传输进度条（transfer.go）：当前活跃段累计，无会话时零开销。
+	tr := &transferCountingReader{r: io.LimitReader(resp.Body, 1<<30), app: a, total: resp.ContentLength}
+	if _, err := io.Copy(io.MultiWriter(f, h), tr); err != nil {
 		f.Close()
 		return fail(fmt.Errorf("下载写入失败: %w", err))
 	}
@@ -232,6 +234,22 @@ func downloadUpdateFile(url, sha string) (zipPath string, cleanup func(), err er
 	}
 	ok = true
 	return zipPath, func() { os.RemoveAll(tmp) }, nil
+}
+
+// transferCountingReader 包一层响应体，把累计收到的字节报给传输进度条。
+// 32KB 一跳、锁内 400ms 节流，读循环上的开销可忽略。
+type transferCountingReader struct {
+	r     io.Reader
+	app   *App
+	total int64 // Content-Length（-1=未知）：段计划没登到总长时用它补
+	n     int64
+}
+
+func (t *transferCountingReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.n += int64(n)
+	t.app.transferTick(t.n, t.total)
+	return n, err
 }
 
 // applyBlocksPlan 应用分块更新计划（调用方已确认 silent 模式）。engine 与各
@@ -245,38 +263,75 @@ func (a *App) applyBlocksPlan(blocks *updateBlocks, rel releaseInfo, sourceURL s
 	updateApplying = true
 	defer func() { updateApplyMu.Unlock(); updateApplying = false }()
 
+	// mac 防线：engine 块在 darwin 上永不应用——换 .app 内二进制会破坏签名
+	// seal（TCC 授权全部重弹）。checkUpdateOnce 对「engine 有新版」已改为不
+	// 走静默路（保留整包横幅），这里再拦一道：未来任何调用点把 engine 块带
+	// 进来也动不了 .app。主程序升级一律走整包（dmg 挂载替换接力）。
+	if isDarwinRuntime && blocks.Engine != nil {
+		log.Printf("[更新] mac 跳过 engine 块 %s（换 .app 内二进制会破坏签名 seal，主程序升级走整包安装）", blocks.Engine.Version)
+		blocks.Engine = nil
+	}
+
+	// 传输进度条：先按「本机缺什么」把本轮要下的块列成分段计划（与各 apply
+	// 的跳过判定同一口径，见 blocksTransferSegs），下载应用全程经 transfer
+	// 事件上报——用户在顶部一条按容量分段的进度条上看到整体进度，段装好
+	// 即渐进可用（runtime 段落完 PDF/OCR/Office 立即可用，语音段最后）。
+	// 全部已是最新（无段）不开传输、零事件零打扰。engine 块几十 MB 且自带
+	// 就绪横幅，不进分段。
+	compIDs := a.planComponentBlocks(blocks.Components)
+	if segs := a.blocksTransferSegs(blocks, rel, compIDs); len(segs) > 0 {
+		// 返回 false = 已有别的传输在途（如安装包下载）：本轮不上屏，静默照常应用
+		_ = a.transferBegin("update-blocks", "功能组件补齐", "down", segs)
+		defer a.transferCloseBlocks()
+	}
+
 	// 技能区两块先行：runtime（共享运行时）与 skills（内置技能）。
 	// 只动 <技能库>\_runtime 与白名单内置技能目录，用户技能永不参与。
-	a.applyRuntimeBlock(blocks.Runtime, rel, sourceURL)
-	a.applySkillsBlock(blocks.Skills, rel, sourceURL)
+	if err := a.applyRuntimeBlock(blocks.Runtime, rel, sourceURL); err != nil {
+		a.transferSegError("runtime", err.Error())
+	}
+	if err := a.applySkillsBlock(blocks.Skills, rel, sourceURL); err != nil {
+		a.transferSegError("skills", err.Error())
+	}
 	// 内置组件块：操作电脑的二进制（Cua / Windows-MCP 依赖）
 	a.applyBuiltinBlock(blocks.Builtin, rel, sourceURL)
 	// 组件块：各自独立，失败不影响 engine
-	if len(blocks.Components) > 0 {
-		a.applyComponentBlocks(blocks.Components, rel, sourceURL)
+	if len(compIDs) > 0 {
+		a.applyComponentBlocks(blocks.Components, compIDs, rel, sourceURL)
 	}
-	// engine 块：待生效版本已是目标则不重复下载交换
-	if e := blocks.Engine; e != nil && e.Version != "" && versionCompare(e.Version, appVersion) > 0 {
-		st := a.loadUpdateBlockState()
-		if st.EnginePending != "" && versionCompare(e.Version, st.EnginePending) <= 0 {
-			a.syncPendingToState() // 已交换过（等重启），只补横幅状态
-			return
+	// engine 块：待生效版本已是目标则不重复下载交换。清单版本不比当前新时
+	// 跳过必须留日志——版本号带非数字后缀（如 1.3.17-hot）时点分比较按 0 计，
+	// 曾经无声无息跳过、双方都不知道（2026-12-13 实测事故）。
+	if e := blocks.Engine; e != nil && e.Version != "" {
+		if c := versionCompare(e.Version, appVersion); c <= 0 {
+			if warn := versionNonNumericWarn(e.Version); warn != "" {
+				log.Printf("[更新] 主程序块跳过：块版本 %s 判定不比当前 %s 新（点分比较非数字段按 0 处理 → %s ≤ %s）。%s",
+					e.Version, appVersion, dottedVersionZeros(e.Version), dottedVersionZeros(appVersion), warn)
+			} else {
+				log.Printf("[更新] 主程序块已是最新：清单版本 %s 不比当前 %s 新，跳过", e.Version, appVersion)
+			}
+		} else {
+			st := a.loadUpdateBlockState()
+			if st.EnginePending != "" && versionCompare(e.Version, st.EnginePending) <= 0 {
+				a.syncPendingToState() // 已交换过（等重启），只补横幅状态
+				return
+			}
+			if err := a.applyEngineBlock(*e, rel, sourceURL); err != nil {
+				log.Printf("[更新] 主程序分块更新失败（回退整包横幅）: %v", err)
+				setUpdateError("主程序静默更新失败: " + err.Error())
+				// 静默路把整包横幅连 Available 一起抑制了，回退时重新打开——但只在
+				// 发布里真有安装包可下时开：组件-only 发布没有附件，开着也只是
+				// 一条没有可执行动作的空横幅
+				updateMu.Lock()
+				updateState.Available = updateState.DownloadURL != ""
+				updateMu.Unlock()
+				a.broadcast(Event{Type: "update_available", Title: e.Version})
+				return
+			}
+			log.Printf("[更新] 主程序已静默更新到 %s（当前进程仍为 %s，重启后生效）", e.Version, appVersion)
+			a.syncPendingToState()
+			a.broadcast(Event{Type: "update_ready", Title: e.Version})
 		}
-		if err := a.applyEngineBlock(*e, rel, sourceURL); err != nil {
-			log.Printf("[更新] 主程序分块更新失败（回退整包横幅）: %v", err)
-			setUpdateError("主程序静默更新失败: " + err.Error())
-			// 静默路把整包横幅连 Available 一起抑制了，回退时重新打开——但只在
-			// 发布里真有安装包可下时开：组件-only 发布没有附件，开着也只是
-			// 一条没有可执行动作的空横幅
-			updateMu.Lock()
-			updateState.Available = updateState.DownloadURL != ""
-			updateMu.Unlock()
-			a.broadcast(Event{Type: "update_available", Title: e.Version})
-			return
-		}
-		log.Printf("[更新] 主程序已静默更新到 %s（当前进程仍为 %s，重启后生效）", e.Version, appVersion)
-		a.syncPendingToState()
-		a.broadcast(Event{Type: "update_ready", Title: e.Version})
 	}
 }
 
@@ -286,7 +341,7 @@ func (a *App) applyEngineBlock(b updateBlock, rel releaseInfo, sourceURL string)
 	if url == "" {
 		return fmt.Errorf("附件里找不到 %s", b.File)
 	}
-	zipPath, cleanup, err := downloadUpdateFile(url, b.SHA256)
+	zipPath, cleanup, err := a.downloadUpdateFile(url, b.SHA256)
 	if err != nil {
 		return err
 	}
@@ -400,7 +455,7 @@ func (a *App) FinalizeEngineSwap() {
 			// exe，pending 却还在，横幅永远提示重启到新版本、点了也只会拉起旧
 			// 版）。清掉悬空 pending 并立即重新检查更新，让静默更新重新换一次。
 			log.Printf("[更新] 检测到待生效版本 %s 的交换已被覆盖（当前正位程序为 %s），清除悬空状态并重新检查更新", st.EnginePending, appVersion)
-			if url := darwinUpdateChannel(a.Cfg.UpdateURL); url != "" && url != "off" {
+			if url := a.updateCheckURL(); url != "" && url != "off" {
 				go a.checkUpdateOnce(url)
 			}
 		}
@@ -483,8 +538,20 @@ func (a *App) planComponentBlocks(blocks map[string]updateBlock) []string {
 			log.Printf("[更新] 组件 %s 在本机是用户组件（组件/user/），不参与内置热更新", id)
 			continue
 		}
-		if m, ok := a.Components.Manifest(id); ok && versionCompare(b.Version, m.Version) <= 0 {
-			continue // 本地已是清单版本或更新
+		if m, ok := a.Components.Manifest(id); ok {
+			if c := versionCompare(b.Version, m.Version); c <= 0 {
+				// 本地已是清单版本或更新（用户手动装的更新版不回退）。跳过必须
+				// 留可读日志——2026-12-13 实测：清单版本写成 1.3.17-hot 时点分
+				// 比较把 "17-hot" 按 0 计成 1.3.0，静默跳过、日志一个字没有，
+				// 发布方以为发了、客户端没生效。
+				if warn := versionNonNumericWarn(b.Version); warn != "" {
+					log.Printf("[更新] 组件 %s 跳过热更新：块版本 %s 判定不比本机 %s 新（点分比较非数字段按 0 处理 → %s ≤ %s）。%s",
+						id, b.Version, m.Version, dottedVersionZeros(b.Version), dottedVersionZeros(m.Version), warn)
+				} else {
+					log.Printf("[更新] 组件 %s 已是最新：清单版本 %s 不比本机 %s 新，跳过", id, b.Version, m.Version)
+				}
+				continue
+			}
 		}
 		ids = append(ids, id)
 	}
@@ -492,11 +559,96 @@ func (a *App) planComponentBlocks(blocks map[string]updateBlock) []string {
 	return ids
 }
 
+/* ---------- 分块下载的传输进度条（transfer.go 事件的数据源） ---------- */
+
+// transferSegNames 未安装组件的人读名（本地没有 manifest 可查时的兜底表；
+// 已装的走本地 manifest 名）。只列会走「整段下载」的大件，其余用 id 原样。
+var transferSegNames = map[string]string{
+	"voice": "语音组件",
+}
+
+// transferSegName 段的人读名：本地 manifest 名 > 兜底表 > id 原样。
+func (a *App) transferSegName(id string) string {
+	if m, ok := a.Components.Manifest(id); ok && m.Name != "" {
+		return m.Name
+	}
+	if n, ok := transferSegNames[id]; ok {
+		return n
+	}
+	return id
+}
+
+// releaseAssetSize 按附件名查字节数（计划阶段给段定容量；查不到 0=未知）。
+func releaseAssetSize(assets []releaseAsset, name string) int64 {
+	for _, x := range assets {
+		if x.Name == name {
+			return x.Size
+		}
+	}
+	return 0
+}
+
+// blocksTransferSegs 本轮分块下载的分段计划：与各 apply 函数的跳过判定同一
+// 口径（runtimeBlockSkipReason / skills 标记 / planComponentBlocks 的 ids），
+// 只放「本机确实要下的块」，顺序 = 应用顺序（运行时 → 技能 → 组件，大的排
+// 后面）。预演与实际执行之间若有出入（同一轮里磁盘状态变了），收口时统一按
+// skip 兜底，进度条不会挂着不走的段。
+func (a *App) blocksTransferSegs(blocks *updateBlocks, rel releaseInfo, compIDs []string) []transferSeg {
+	valid := func(b *updateBlock) bool {
+		return b != nil && strings.TrimSpace(b.Version) != "" && strings.TrimSpace(b.File) != ""
+	}
+	var segs []transferSeg
+	if b := blocks.Runtime; valid(b) {
+		if rt, err := a.runtimeRootDir(); err == nil && a.runtimeBlockSkipReason(b, rt) == "" {
+			segs = append(segs, transferSeg{ID: "runtime", Name: "Python 运行时", Size: releaseAssetSize(rel.Assets, b.File)})
+		}
+	}
+	if b := blocks.Skills; valid(b) {
+		if a.skillsBlockNeeded(b) {
+			segs = append(segs, transferSeg{ID: "skills", Name: "内置技能", Size: releaseAssetSize(rel.Assets, b.File)})
+		}
+	}
+	for _, id := range compIDs {
+		b := blocks.Components[id]
+		segs = append(segs, transferSeg{ID: id, Name: a.transferSegName(id), Size: releaseAssetSize(rel.Assets, b.File)})
+	}
+	return segs
+}
+
+// transferCloseBlocks applyBlocksPlan 的收口（defer 调用）：还有没走完的段
+// （跳过口径与预演的偏差、或中断）按失败给出可读原因；全部完成则给「已就绪」
+// 的成功文案。失败文案聚合每段的原因，一次说清，不弹窗。
+func (a *App) transferCloseBlocks() {
+	a.transferMu.Lock()
+	s := a.transfer
+	if s == nil || s.ID != "update-blocks" {
+		a.transferMu.Unlock()
+		return
+	}
+	var errs []string
+	for i := range s.Segs {
+		if s.Segs[i].State == "error" && s.Segs[i].Err != "" {
+			errs = append(errs, s.Segs[i].Name+"："+s.Segs[i].Err)
+		} else if s.Segs[i].State == "applying" {
+			s.Segs[i].State = "done" // 已在换位落盘的路上，中断按完成口径收口
+		}
+	}
+	a.transferMu.Unlock()
+	text := "功能组件已就绪"
+	stage := "done"
+	if len(errs) > 0 {
+		stage = "error"
+		text = "部分组件未能更新（下轮检查自动重试）：" + strings.Join(errs, "；")
+	}
+	a.transferFinish("update-blocks", stage, text)
+}
+
 // applyComponentBlocks 逐个应用组件块：换成了广播 components_updated 让前端
 // CX.refresh() 热生效；换不掉的（目录被运行中的进程占着）只暂存、广播
 // components_pending 安静提一句，旧版继续服务。
-func (a *App) applyComponentBlocks(blocks map[string]updateBlock, rel releaseInfo, sourceURL string) {
-	ids := a.planComponentBlocks(blocks)
+// ids 由调用方（applyBlocksPlan）经 planComponentBlocks 算好传入——分段计划
+// 与执行用同一份名单，跳过日志每轮只出一条。
+func (a *App) applyComponentBlocks(blocks map[string]updateBlock, ids []string, rel releaseInfo, sourceURL string) {
 	applied := []string{}
 	staged := []string{}
 	for _, id := range ids {
@@ -506,7 +658,9 @@ func (a *App) applyComponentBlocks(blocks map[string]updateBlock, rel releaseInf
 		var st *errComponentStaged
 		if errors.As(err, &st) {
 			// 运行中被占用：新包已暂存，旧版照常跑，等下次启动落地。这不算失败
-			// ——不写 LastError、不弹错误，只在状态里安静留一句。
+			// ——不写 LastError、不弹错误，只在状态里安静留一句。字节已全部
+			// 到齐，传输进度条上该段按完成收口。
+			a.transferSegDone(id)
 			if st.New {
 				log.Printf("[更新] %s", st.Error())
 				staged = append(staged, id+"→"+st.Version)
@@ -516,9 +670,11 @@ func (a *App) applyComponentBlocks(blocks map[string]updateBlock, rel releaseInf
 		if err != nil {
 			log.Printf("[更新] 组件 %s 分块更新失败: %v", id, err)
 			setUpdateError("组件 " + id + " 静默更新失败: " + err.Error())
+			a.transferSegError(id, err.Error())
 			continue
 		}
 		log.Printf("[更新] 组件 %s 已静默更新 %s → %s", id, m.Version, b.Version)
+		a.transferSegDone(id)
 		applied = append(applied, id+"→"+b.Version)
 	}
 	a.syncPendingToState() // 待下次启动的组件一起刷进 /api/status
@@ -580,8 +736,20 @@ func (a *App) applyComponentBlock(id string, b updateBlock, rel releaseInfo, sou
 			return err
 		}
 	}
+	// 即将开始下载（此前可能有暂存命中直达这里——段没起也没关系，钩子幂等）
+	a.transferSegStart(id)
 	if _, err := a.stageComponentBlock(id, b, rel, sourceURL); err != nil {
 		return err
+	}
+	// 字节已收齐校验过，进入换位落盘（传输进度条的「安装中」态）
+	a.transferSegApplying(id)
+	// mac：组件目录在数据区（可写），worker 不占目录——py worker 不杀就会
+	// 带着旧代码一直服务到死。换位前先停该组件的全部 worker，下次请求
+	// Bridge.get 按需重启即用新版本（此刻已下载校验完、马上换位，服务中断
+	// 窗口最短；换位失败回滚后 worker 重启照样用旧目录，无损）。Windows 保持
+	// 原行为不动：换不成自动暂存、下次启动落地。
+	if isDarwinRuntime && a.Bridge != nil {
+		a.Bridge.KillComponent(id)
 	}
 	dst := filepath.Join(a.Components.BuiltinDir(), id)
 	if err := replaceComponentDir(dst, stageDir); err != nil {
@@ -626,7 +794,7 @@ func (a *App) stageComponentBlock(id string, b updateBlock, rel releaseInfo, sou
 	if url == "" {
 		return "", fmt.Errorf("附件里找不到 %s", b.File)
 	}
-	zipPath, cleanup, err := downloadUpdateFile(url, b.SHA256)
+	zipPath, cleanup, err := a.downloadUpdateFile(url, b.SHA256)
 	if err != nil {
 		return "", err
 	}

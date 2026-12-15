@@ -221,6 +221,9 @@ func TestApplyRuntimeBlockRollsBackWhenNewRuntimeBroken(t *testing.T) {
 }
 
 func TestFinalizeRuntimeStateCleansStaleAndOldDirs(t *testing.T) {
+	if !isWindowsRuntime {
+		t.Skip("版本兜底（pythonVersion 常量线）只属 Windows 布局；mac 运行时版本治理走块记账，无此兜底")
+	}
 	a, skillsDir := newBlocksTestApp(t)
 	rt := filepath.Join(skillsDir, "_runtime")
 	writeFileTB(t, filepath.Join(rt, "python", "python312._pth"), "python312.zip\n")
@@ -260,5 +263,113 @@ func TestUpdateBlocksParsesRuntimeAndSkills(t *testing.T) {
 	// 老客户端只认 engine/components：多出来的字段不该影响它们的解析
 	if b.Engine == nil || b.Components["voice"].Version != "1.0.0" {
 		t.Fatal("engine/components 解析被破坏")
+	}
+}
+
+// darwinRuntimeBlockReject：runtime 块只认纯 macOS 运行时——Windows 包
+// （python/）、Linux 包（linux/）、混合包、缺 macos 的包都要给出可读理由
+// 拒绝；纯 macos 包（含套一层目录的发布形态）放行。纯函数，全平台可测。
+func TestDarwinRuntimeBlockReject(t *testing.T) {
+	cases := []struct {
+		name   string
+		layout []string // 运行时根下的目录名（"__wrap__" 表示整体套一层）
+		want   string   // 非空 = 期望拒绝（含理由关键词），空 = 期望放行
+	}{
+		{name: "纯 macOS 包放行", layout: []string{"macos"}, want: ""},
+		{name: "Windows 运行时拒绝", layout: []string{"python"}, want: "Windows 运行时"},
+		{name: "Linux 运行时拒绝", layout: []string{"linux"}, want: "Linux 运行时"},
+		{name: "混合包拒绝", layout: []string{"python", "macos"}, want: "Windows 运行时"},
+		{name: "缺 macos 拒绝", layout: []string{"some-dir"}, want: "没有 macOS 运行时"},
+		{name: "套一层的纯 macos 包放行", layout: []string{"__wrap__"}, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range tc.layout {
+				if name == "__wrap__" {
+					wrap := filepath.Join(root, "wrapped")
+					if err := os.MkdirAll(filepath.Join(wrap, "macos", "bin"), 0755); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err := os.MkdirAll(filepath.Join(root, name), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reason := darwinRuntimeBlockReject(root)
+			if tc.want == "" && reason != "" {
+				t.Fatalf("应放行，却被拒绝: %s", reason)
+			}
+			if tc.want != "" && (reason == "" || !strings.Contains(reason, tc.want)) {
+				t.Fatalf("应拒绝（含 %q），实际: %q", tc.want, reason)
+			}
+		})
+	}
+}
+
+
+// ditto --sequesterRsrc 会在 zip 里塞 __MACOSX（AppleDouble 资源叉目录）：
+// 与 _runtime 并列时把「唯一子目录」判定顶掉，纯 macos 运行时被误拒
+// （2026-12-13 实测）。__MACOSX 不算业务子目录——放行。
+func TestDarwinRuntimeRejectIgnoresMacJunk(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"__MACOSX", filepath.Join("wrapped", "macos", "bin"), "wrapped"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// __MACOSX 与业务目录并列（顶层两个目录）：唯一业务子目录仍是 wrapped
+	if reason := darwinRuntimeBlockReject(root); reason != "" {
+		t.Fatalf("带 __MACOSX 的纯 macos 包应放行，被拒: %s", reason)
+	}
+	// findRootWith 同口径：__MACOSX 不参与唯一子目录判定
+	wrap := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wrap, "__MACOSX", "junk"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wrap, "_runtime", "macos", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrap, "_runtime", "macos", "bin", "python3"), []byte("x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findRootWith(wrap, "macos/bin/python3")
+	if err != nil || filepath.Base(got) != "_runtime" {
+		t.Fatalf("findRootWith 应穿透 __MACOSX 找到 _runtime: %q %v", got, err)
+	}
+}
+
+// copyDirKeepMode 保留可执行位与符号链接（copyDir 会洗成 0644 + 展开链接：
+// mac 运行时 python3 失去执行位、冒烟必死——2026-12-13 最小包自举实测）。
+func TestCopyDirKeepMode(t *testing.T) {
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "bin", "python3.12"), []byte("elf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "plain.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("python3.12", filepath.Join(src, "bin", "python3")); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "rt")
+	if err := renameOrCopyKeepMode(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(filepath.Join(dst, "bin", "python3.12"))
+	if err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("执行位应保留 0755: %v %o", err, st.Mode().Perm())
+	}
+	st, err = os.Lstat(filepath.Join(dst, "bin", "python3"))
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("符号链接应原样保留: %v", err)
+	}
+	st, _ = os.Lstat(filepath.Join(dst, "plain.txt"))
+	if st.Mode().Perm() != 0o644 {
+		t.Fatalf("普通文件保持 0644: %o", st.Mode().Perm())
 	}
 }

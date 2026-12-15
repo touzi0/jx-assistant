@@ -74,8 +74,9 @@ type App struct {
 	bridgeWaits         map[string]*bridgeWait  // 桥派子任务的回报收集表（bridge.go）
 	protectPaths        []string                // 助手自身配置/数据目录，任何模式禁访问
 	skillsMu            sync.Mutex
-	skillsReady         bool   // 技能母本是否已释放（SkillsDir 首次解析后置位）
-	skillsDirOurs       string // 已解析的技能目录（App 级缓存，避免跨实例污染）
+	skillsReady         bool   // 技能目录首次解析后置位（SkillsDir，见 skills.go）
+	skillsDirOurs       string // 已解析的可写技能主目录（App 级缓存，避免跨实例污染）
+	skillsRODir         string // 只读技能源（包内随包分发的 技能/；仅安装目录只读时有值，见 skills.go）
 	marketMu            sync.Mutex
 	marketCache         marketCacheEntry // 市场清单拉取缓存（60s，见 market.go）
 	remoteMu            sync.Mutex
@@ -87,6 +88,10 @@ type App struct {
 	shellEpoch          int64 // 远程外壳版本代数：「关于」页一键清缓存按钮递增（remoteaccess.go，落盘 data/shell-epoch.json）
 	evtMu               sync.Mutex
 	subscribers         map[chan Event]bool // /api/events 的订阅者
+	// 传输进度条（transfer.go）：当前传输会话与分段进度。下载热更分块、
+	// 完整安装包、远程页面取文件都汇到这里，事件名统一 transfer。
+	transferMu sync.Mutex
+	transfer   *transferSession
 	syncFailMu          sync.Mutex
 	syncFails           int // 公司服务端连续失联轮数（sync.go：连续 2 轮自动停用公司通道）
 	pendMu              sync.Mutex
@@ -97,13 +102,16 @@ type App struct {
 	errMu               sync.Mutex
 	runErrors           map[string]runErr // 会话最近一次失败原因（前端输入框上方报错条 + 重试）；内存缓存，落库在 meta 表 sessdata:runerror:<id>
 	stopWatchdog        time.Duration     // 停止看门狗：协作取消后等多久仍未收口就强制终结（runtime.go watchStop）
+	steerToolWait       time.Duration     // 插话遇到工具执行：宽限这么久还没结束才取消工具步（runtime.go scheduleSteerAbort）
+	steerToolKillWait   time.Duration     // 插话取消工具步后仍不返回的补刀等待（按 PID 强杀工具子进程）
 	streamKillMu        sync.Mutex
 	streamKills         map[string]func() // 会话 → 在跑模型流的强制断开器（llm.go 注册，停止看门狗硬终结时调用）
 	osOnce              sync.Once
 	osDesc              string // 环境快照用的系统描述（Windows 版本 + PowerShell 版本，探测一次缓存）
 	selfOnce            sync.Once
 	selfExe             string // 引擎程序绝对路径（os.Executable，探测一次缓存；系统提示词用）
-	skillRTPrompt       string // 内置技能运行时段（技能/_runtime/python 绝对路径，探测一次缓存；系统提示词用）
+	selfPromptMu        sync.Mutex
+	skillRTPrompt       string // 内置技能运行时段（技能/_runtime/python 绝对路径，探测一次缓存；系统提示词用；runtime 块落地后可换，读写走 selfPromptMu）
 	browserMu           sync.Mutex
 	browsersEmbedded    map[string]*BrowserHost  // 无头 chromedp 宿主：网页形态的内嵌目标，按会话隔离（""=共享；browser_host.go，惰性创建）
 	browsersHeaded      map[string]*BrowserHost  // 有头独立窗口宿主：按会话隔离（""=共享；browser_host.go，惰性创建）
@@ -169,7 +177,7 @@ func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
 		}
 	}
 	log.Printf("[插件] 适配器 %d 个（启用 %d），未适配原件 %d 个", adapted, len(plugins.Assets()), len(status)-adapted)
-	components := InitComponents("组件", filepath.Join(cfg.DataDir, "components.json"))
+	components := InitComponents(componentsRootDir(cfg.DataDir), filepath.Join(cfg.DataDir, "components.json"))
 	nComp := 0
 	for _, c := range components.List() {
 		if c.Enabled {
@@ -183,6 +191,12 @@ func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
 		permNotes: map[string]string{},
 		questions: map[string]*UserQuestion{}, jobs: map[string]*jobRun{},
 		remotes: map[string]*remoteClient{}}
+	// mac 权限引导的数据锚定 + 安装后首启标记结算（permguide_darwin.go；
+	// 非 darwin 为空桩——见 sysperm_other.go）。放最前：下方任何组件启动
+	// 都不依赖它，但 /api/status 一旦可查就要有确定值。
+	if isDarwinRuntime {
+		permGuideInit(cfg.DataDir)
+	}
 	// 启动先结算「上次运行中因文件被占用而暂存的组件包」：此刻还没有任何组件
 	// worker / 语音输入法进程起来，组件目录没人占用，替换一次就成
 	// （见 update_blocks.go 的 ApplyPendingComponentBlocks）。必须排在 Bridge
@@ -314,6 +328,19 @@ func (a *App) Routes() http.Handler {
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	// mux 由调用方传入：前端 Routes() 与 call_api 的 apiMuxOf() 共用本注册
 	a.apiRoute(mux, "GET /api/status", a.handleStatus, apiMeta{Summary: "服务状态（版本、运行形态、远程接入、更新等）", Perm: permReadOnly})
+	// 系统权限一键跳转（mac 专属）：打开系统设置的辅助功能/屏幕录制面板。
+	// 仅 darwin 注册——非 darwin 平台的 call_api 目录与路由表都不出现这条
+	//（Windows 的接口目录零变化）。
+	if isDarwinRuntime {
+		a.apiRoute(mux, "POST /api/sysperms/open", a.handleSysPermOpen, apiMeta{Summary: "打开系统设置的对应隐私面板（一键跳转授权）", Params: "target=accessibility|screencapture", Perm: permReadOnly})
+		// 首启权限引导（permguide_darwin.go）：主动申请（触发系统弹窗——
+		// 文件夹逐目录读 / CGRequestScreenCaptureAccess）与忽略标记。申请
+		// 动作只弹窗不代改授权（点「允许」永远由用户亲手完成），弹窗本身
+		// 显示在用户屏幕上、可拒绝——AI 经 call_api 调用也无破坏面，与
+		// /open 同档（permReadOnly）。
+		a.apiRoute(mux, "POST /api/sysperms/request", a.handleSysPermRequest, apiMeta{Summary: "主动申请系统权限（触发系统授权弹窗；仅 macOS）", Params: "target=folders|screencapture", Perm: permReadOnly})
+		a.apiRoute(mux, "POST /api/sysperms/guide", a.handleSysPermGuide, apiMeta{Summary: "权限引导的忽略/重置标记（仅 macOS）", Params: "action=dismiss|reset；dismiss 带 missing=当前缺失项数组", Perm: permReadOnly})
+	}
 	mux.HandleFunc("GET /api/display-mode", a.handleGetDisplayMode)
 	mux.HandleFunc("POST /api/display-mode", a.handleSetDisplayMode)
 	a.apiRoute(mux, "GET /api/search/title", a.handleSearchTitle, apiMeta{Summary: "按标题搜会话", Params: "q=关键词；scope 可选范围", Perm: permReadOnly})
@@ -335,6 +362,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	a.apiRoute(mux, "POST /api/user-memory", a.handleUserMemorySet, apiMeta{Summary: "按字段保存用户记忆（未给出的字段保持不变，各字段上限 1000 字自动截断）", Params: "userName、userMemory、aiName、aiIdentity、bubbleColor 均可选", Perm: permWorkspace})
 	a.apiRoute(mux, "POST /api/llm/ask", a.handleLLMAsk, apiMeta{Summary: "独立单轮模型调用（一次请求一次输出，不进会话上下文）", Params: "system、user、session 可选（跟随该会话的模型）", Perm: permWorkspace})
 	a.apiRoute(mux, "GET /api/modes", a.handleChatModes, apiMeta{Summary: "工作模式清单（新建会话可选的模式）", Perm: permReadOnly}) // 工作模式清单（chatmodes.go）：模式下拉与 dispatch_task 的 mode 参数同一数据源
+	mux.HandleFunc("GET /api/tool-labels", a.handleToolLabels) // 工具显示名映射（toollabels.go）：前端取词的唯一出处，纯界面表、不进 apiRoute
 	mux.HandleFunc("POST /api/providers", a.handleUpsertProvider)
 	mux.HandleFunc("POST /api/providers/toggle", a.handleToggleProvider)
 	mux.HandleFunc("POST /api/providers/delete", a.handleDeleteProvider)
@@ -568,8 +596,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/device/result", a.handleDeviceResult)
 	mux.HandleFunc("GET /api/device/selftest", a.handleDeviceSelftest)
 
-	// run_python 工具桥（bridge.go）：脚本以本会话身份调白名单工具/派子任务。
-	// 与设备桥同款回环闸（仅 127.0.0.1 可达，LAN/远程 403）。
+	// run_python 工具桥（bridge.go）：脚本以本会话身份调本会话工具目录里的
+	// 任意工具（同权限同能力）/派子任务。与设备桥同款回环闸（仅 127.0.0.1 可达，LAN/远程 403）。
 	mux.HandleFunc("POST /api/bridge/tool", a.handleBridgeTool)
 	// 浏览器（browser_host.go / browser_panel_windows.go）：桌面右栏是原生
 	// WebView2 面板（前端经 panel-rect 上报占位区矩形），navigate/viewport/
@@ -1112,6 +1140,13 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		},
 		// 更新横幅的数据源：客户端打开时先查这里（SSE 无回放，在线推送靠事件流）
 		"update": updateSnapshot(),
+		// 传输进度条的数据源（transfer.go）：SSE 无回放，页面刚打开时从这里
+		// 恢复进行中的传输（分块热更/安装包下载）；null=无进行中的传输
+		"transfer": a.transferSnapshot(),
+		// 系统权限（mac 专属，sysperm_darwin.go）：辅助功能/屏幕录制的授权
+		// 状态，设置页「系统权限」区块的数据源。新增字段不动已有字段名；
+		// 非 darwin 为 null，前端按平台隐藏。
+		"sysperms": sysPermStatus(),
 	})
 }
 
@@ -3311,8 +3346,10 @@ func (a *App) handlePickFile(w http.ResponseWriter, r *http.Request) {
 
 // handleInterject 对话中途发消息。
 // mode=steer（插话）：排进插话队列；模型调用中（思考/正文输出）会立即打断
-// 当前模型流、下一步带着插话重新调模型（kickModelStream），工具执行中则等
-// 主循环下一次调用模型前注入生效；
+// 当前模型流、下一步带着插话重新调模型（kickForSteer → kickModelStream）；
+// 工具执行中则宽限 5 秒（steerToolWaitDefault）——命令正常跑完就等下一步
+// 调用模型前注入，宽限到点仍未结束就取消当前工具步（与停止同一套 ctx 取消，
+// 子进程整树终止）再注入，本轮继续；
 // mode=queue（排队）：排进排队队列，本轮结束后作为独立一轮自动发送。
 // 会话没在执行时一律按排队处理并顺手把执行拉起来，消息不会卡在队列里。
 // 无论哪种 mode：用户亲口发话＝该会话挂着的待审批计划（普通/后台/重启遗留）

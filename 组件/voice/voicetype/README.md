@@ -1,5 +1,7 @@
 # VoiceTypeGo —— 独立语音输入法（Go + WebView2）
 
+> 仅 Windows：本组件（键盘钩子 / WebView2 悬浮窗 / SendInput 注入 / UIA 判定）全部为 Windows 机制，macOS 无对应实现——以下整份文档的经验均为 Windows 专属。
+
 零主程序依赖的本地语音输入法：按住热键说话 → 松开 → 识别文字注入当前输入框
 （**没有聚焦输入框的窗口则只进剪贴板**，绝不往空白处打字）。模型本地推理
 （小米 X-ASR + silero VAD），全程离线。

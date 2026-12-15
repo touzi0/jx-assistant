@@ -124,7 +124,8 @@ func (a *App) saveSkillsState(st skillsState) error {
 	return os.WriteFile(a.skillsStatePath(), data, 0644)
 }
 
-// userSkillsDir 用户技能根目录：技能/user/。
+// userSkillsDir 用户技能根目录：可写技能主目录下的 user/（安装目录只读的
+// 形态即 <DataDir>/技能/user/——用户技能、市场安装与更新的唯一落点）。
 func (a *App) userSkillsDir() (string, error) {
 	dir, err := a.SkillsDir()
 	if err != nil {
@@ -238,38 +239,51 @@ func (a *App) listSkills() (*SkillLists, error) {
 			ID: m.ID, Name: m.Name, Description: m.Description, Enabled: true, BuiltIn: true,
 		})
 	}
-	// 用户技能：扫描 技能/user/。点开头的目录是市场更新的暂存/备份（.<id>.new /
-	// .<id>.bak），不是技能；「备份在、技能目录不在」说明上次更新在两次换名之间被打断，
-	// 先从备份还原再列（recoverInterruptedSkillUpdates，动过目录就重读一次）
-	userDir := filepath.Join(dir, "user")
-	entries, err := os.ReadDir(userDir)
-	if err != nil {
-		return out, nil
-	}
-	if recoverInterruptedSkillUpdates(userDir, entries) {
-		if again, aerr := os.ReadDir(userDir); aerr == nil {
-			entries = again
+	// 用户技能：扫描 user/（读路径合并——主目录权威，只读源里的 user/
+	// 兜底可见，场景见 migrateSkillsFromReadonly：迁移未跑或单技能复制
+	// 失败时仍能看到、能用；同名只认主目录）。点开头的目录是市场更新的
+	// 暂存/备份（.<id>.new / .<id>.bak），不是技能；「备份在、技能目录不在」
+	// 说明上次更新在两次换名之间被打断了，先从备份还原再列（更新只写主
+	// 目录，故还原自愈也只对主目录跑；动过目录就重读一次）。
+	mainUser := filepath.Join(dir, "user")
+	if entries, err := os.ReadDir(mainUser); err == nil {
+		if recoverInterruptedSkillUpdates(mainUser, entries) {
+			_, _ = os.ReadDir(mainUser) // 动过目录；结果由下面的 addDir 重读
 		}
 	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || builtinSkillIDs[e.Name()] {
-			continue
+	skillDirs := map[string]string{} // id → 技能目录（后扫的主目录覆盖同名）
+	addDir := func(userDir string) {
+		entries, err := os.ReadDir(userDir)
+		if err != nil {
+			return // 目录不在（全新安装/只读源无 user）：跳过
 		}
-		skillDir := filepath.Join(userDir, e.Name())
-		if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
-			continue // 没有 SKILL.md 的目录不算技能
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || builtinSkillIDs[e.Name()] {
+				continue
+			}
+			skillDir := filepath.Join(userDir, e.Name())
+			if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+				continue // 没有 SKILL.md 的目录不算技能
+			}
+			skillDirs[e.Name()] = skillDir
 		}
+	}
+	if ro := a.readonlySkillsDir(); ro != "" {
+		addDir(filepath.Join(ro, "user")) // 先扫只读源：兜底
+	}
+	addDir(mainUser) // 后扫主目录：同名覆盖（主目录说了算）
+	for id, skillDir := range skillDirs {
 		fm := skillMeta(skillDir)
 		version := fm.Version
 		if version == "" { // manifest.json（技能运行清单）里有版本时认它
-			if m, _, err := a.readSkillManifest(filepath.Join("user", e.Name())); err == nil {
+			if m, _, err := a.readSkillManifest(filepath.Join("user", id)); err == nil {
 				version = m.Version
 			}
 		}
 		out.User = append(out.User, userSkillEntry{
-			ID: e.Name(), Name: fm.Name, DisplayName: fm.DisplayName,
+			ID: id, Name: fm.Name, DisplayName: fm.DisplayName,
 			Description: fm.Description, Version: version,
-			Enabled: !st.Disabled[e.Name()], BuiltIn: false,
+			Enabled: !st.Disabled[id], BuiltIn: false,
 		})
 	}
 	sort.Slice(out.User, func(i, j int) bool { return out.User[i].ID < out.User[j].ID })
@@ -431,16 +445,15 @@ func wrapSkillMD(mdPath string) (root, tmp string, err error) {
 	return tmp, tmp, nil
 }
 
-// toggleUserSkill 开关用户技能；自带技能不允许关闭。
+// toggleUserSkill 开关用户技能；自带技能不允许关闭。开关状态落数据目录，
+// 与技能目录（可能只读源里的影子副本）无关。
 func (a *App) toggleUserSkill(id string, enabled bool) error {
 	if builtinSkillIDs[id] {
 		return fmt.Errorf("自带技能常开，不能关闭")
 	}
-	userDir, err := a.userSkillsDir()
-	if err != nil {
-		return err
-	}
-	if !dirExists(filepath.Join(userDir, id)) {
+	// 存在性判定走读合并（主目录没有、只读源影子有的技能也能开关）
+	target := a.resolveSkillDir(filepath.Join("user", id))
+	if !dirExists(target) {
 		return fmt.Errorf("技能 %s 不存在", id)
 	}
 	st := a.loadSkillsState()
@@ -452,21 +465,26 @@ func (a *App) toggleUserSkill(id string, enabled bool) error {
 	return a.saveSkillsState(st)
 }
 
-// deleteUserSkill 删除用户技能（目录 + 开关状态）；自带技能拒绝。
+// deleteUserSkill 删除用户技能（目录 + 开关状态）；自带技能拒绝。删除
+// 只动可写主目录（读合并的主目录优先语义）；只读源里的影子目录删不动，
+// 如实报错——影子在同名覆盖下不可见、不参与更新，留在包内无害。
 func (a *App) deleteUserSkill(id string) error {
 	if builtinSkillIDs[id] {
 		return fmt.Errorf("自带技能不能删除")
 	}
-	userDir, err := a.userSkillsDir()
+	main, err := a.SkillsDir()
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(userDir, id)
+	target := filepath.Join(main, "user", id)
 	if !dirExists(target) {
+		if ro := a.resolveSkillDir(filepath.Join("user", id)); dirExists(ro) {
+			return fmt.Errorf("技能 %s 只存在于只读包内目录（%s），删除不了：安装包里的内容不随技能管理改动；更新版会落在可写目录覆盖它", id, ro)
+		}
 		return fmt.Errorf("技能 %s 不存在", id)
 	}
 	if err := os.RemoveAll(target); err != nil {
-		return err
+		return fmt.Errorf("删除技能 %s 失败（目录被占用或只读）: %w", id, err)
 	}
 	st := a.loadSkillsState()
 	delete(st.Disabled, id)
@@ -587,15 +605,12 @@ func runReadUserSkill(t *toolContext, args json.RawMessage) (string, error) {
 	id := strings.TrimSpace(p.ID)
 	// 只允许读清单在列的技能：id 经名单校验，不拿用户输入拼路径。
 	// 内置技能（如本机网络搜索）在 技能/<id>/ 常开；用户技能要求存在且启用。
-	skillRoot, err := t.app.SkillsDir()
-	if err != nil {
-		return "", err
-	}
+	// 目录解析走读合并（resolveSkillDir：可写主目录优先，只读源兜底）。
 	list, lerr := t.app.listSkills()
 	if lerr == nil {
 		for _, s := range list.BuiltIn {
 			if s.ID == id {
-				return readSkillBodyAt(filepath.Join(skillRoot, id), id)
+				return readSkillBodyAt(t.app.resolveSkillDir(id), id)
 			}
 		}
 	}
@@ -622,7 +637,7 @@ func runReadUserSkill(t *toolContext, args json.RawMessage) (string, error) {
 		return "", fmt.Errorf("技能 %s 不在当前清单里（不存在或已停用），请用清单里给出的 id", id)
 	}
 	t.app.markSkillUsed(id) // 市场自动更新「在用延后」的判据（market.go）
-	return readSkillBodyAt(filepath.Join(skillRoot, "user", id), id)
+	return readSkillBodyAt(t.app.resolveSkillDir(filepath.Join("user", id)), id)
 }
 
 // readSkillBodyAt 读技能目录里 SKILL.md 的正文（剥 frontmatter；空正文报错；

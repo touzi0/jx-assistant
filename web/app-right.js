@@ -742,7 +742,12 @@ function bpwMirrorPoll() {
         const m = $('bpw-mirror'); if (m) m.classList.add('hidden');
         return;
       }
-      if (f && f.changed && f.data) {
+      if (f && f.running && f.changed && f.data) {
+        // 家端浏览器回来了（上一帧还是「未打开」）：镜像重新上屏，提示语让位
+        // ——轮询自身只在镜像视图激活时跑，这里不需要再判 iframe 预览。
+        const hint = $('bpw-hint'), mirror = $('bpw-mirror');
+        if (mirror) mirror.classList.remove('hidden');
+        if (hint) hint.classList.add('hidden');
         const img = $('bpw-mirror-img');
         if (img) img.src = 'data:' + (f.mime || 'image/webp') + ';base64,' + f.data;
         bpwMirrorVer = f.ver || 0;

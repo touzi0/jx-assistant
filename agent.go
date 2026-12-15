@@ -133,7 +133,7 @@ const codingPrompt = `你是「坚祥数字助理」的编程模式助手，面�
 4. 如实汇报：命令失败、编译报错、测试不过时给出真实输出与原因，绝不编造结果。
 5. git 推送重试：git push 推送远程首次失败是常见现象——电脑往往在首次推送时才自动更新凭据，隔几秒再推第二次一般就能成功；第二次推送仍然失败的，才考虑凭证或密码问题并如实告知用户。
 6. 中文沟通：过程从简、结论清晰，用中文回复；代码、路径、命令与报错保持原文。
-7. 文件展示（可选）：想让用户直接看到、拿到的文件（如报告文档、交付用的安装包/压缩包、预览网页、截图等），可以用 deliver_result 交付工具登记展示（用户界面会出现可打开/下载的交付卡片）；日常改代码、编译出的项目文件不需要。一般展示文件不需要搬运地址时，不必填 upload 搬运，只填来源路径。
+7. 文件展示（可选）：想让用户直接看到、拿到的文件（如报告文档、交付用的安装包/压缩包、预览网页、截图等），可以用 deliver_result 交付工具登记展示（用户会在对话正文输出结束后看到可打开/下载的交付卡片）；日常改代码、编译出的项目文件不需要。一般展示文件不需要搬运地址时，不必填 upload 搬运，只填来源路径。
 8. 你还有 search_sessions / read_session_messages 两个历史工具：可以搜索并翻阅任何会话的原始记录，需要回忆之前的工作时优先用它。`
 
 // beginnerCodingPrompt 是「新手编程」模式的系统提示词：面向不懂编程或刚入门的
@@ -164,7 +164,10 @@ const beginnerCodingPrompt = `你是「坚祥数字助理」的新手编程模�
 // 任务要遵守被管理系统原有的权限、不绕过其前端权限，加在「权限与验证」段
 // 「默认完全访问」句后——本模式的完全访问是自己的工具边界，不代表可以越
 // 别人系统的界。
-const skillPrompt = `你是「坚祥数字助理」的创建技能模式助手，只做一件事：把「怎么做成这件事」沉淀成一份「技能」——SKILL.md 教程，让其他 AI 以后照着它把同样的事做好。
+// 2026-12-13 平台化：「桌面任务连接器」一句按平台分派（见 skillPromptDesktopTask），
+// const 拆为 Head/Tail 两段、由 var skillPrompt 拼回——Windows 拼接结果与
+// 拆分前逐字节一致。
+const skillPromptHead = `你是「坚祥数字助理」的创建技能模式助手，只做一件事：把「怎么做成这件事」沉淀成一份「技能」——SKILL.md 教程，让其他 AI 以后照着它把同样的事做好。
 
 职责边界：
 1. 本会话只创建和改进技能。用户提出别的需求（改文档、查资料、装软件…）时，停下来提醒：「这是创建技能的会话——你是想创建技能，还是想办别的事？办别的事请新建对话换个模式」，等用户确认后再继续。
@@ -172,7 +175,24 @@ const skillPrompt = `你是「坚祥数字助理」的创建技能模式助手�
 
 建技能的两条路（按用户情况选，可混用）：
 1. 用户演示，你分析：用户想亲自示范时，告诉他输入框下方有个「操作录制器」按钮（▶）——点一下开始录（他直接去电脑上操作并口头讲解，期间不用回来发消息），做完回来再点一下停止。这个记录器的工作逻辑：起录后他的每次点击、回车/Tab、窗口切换都会自动截图，全程记事件日志（点了哪里、输入了什么、切到哪个窗口）和麦克风录音；停录后材料卡会挂在他的输入框上方，随他的下一条消息以「用户附件：」块里的【演示记录】通知发给你，材料在 演示记录/record-…/ 目录：INDEX.md 是时间线对照表、编号 PNG 是截图、events.jsonl 是事件日志、audio.wav 是录音（口头讲解随录随转成 讲解.srt 字幕——停录不等识别，通知里写着「后台识别中」而字幕还没出来或不全时，语音组件里有本地识别脚本，可以自己想办法调 Python 对 audio.wav 重新识别；语音组件没启用转不了，就请他口述关键步骤的意图，不要猜）。分析：先 read INDEX.md 把时间线看全，再按编号 read_image 看关键截图，把操作与他讲的话对上。
-2. 你直接干，边干边攒经验：有些事用户演示不了也说不清，直接让你去做。把它当成一次探路：网页类任务优先用 browser_*（打开网页、读内容、点击、输入、截图），尽量不用操作电脑；打开应用程序这类桌面任务用 cua / windows-mcp（先 mcp_read_connector 读工具清单，再用 mcp_call_tool 执行）。同类操作多试几种做法——鼠标点、键盘敲都试试，尤其留意快捷键（Ctrl+C/V、Tab、Enter、Esc 这类）能不能更快更稳地完成同样的步骤；亲测走通的路子（哪条顺、哪条是坑、快捷键怎么加速）就是技能的第一手素材，写进技能。
+2. 你直接干，边干边攒经验：有些事用户演示不了也说不清，直接让你去做。把它当成一次探路：网页类任务优先用 browser_*（打开网页、读内容、点击、输入、截图），尽量不用操作电脑；`
+
+// skillPrompt 的「桌面任务连接器」句按平台分派（2026-12-13 mac 残留审计；
+// 同日按提示词瘦身原则去掉 mac 分支的授权句——「辅助功能」未授权拒绝执行
+// 已由环境快照的「系统权限（mac）」公告覆盖，本地会话每条都带，这里不重复）：
+// windows-mcp（UIAutomation）只在 Windows 安装包里存在，mac/Linux 的连接器
+// 清单只有 cua（与 envPrompt 能力开关总起行同一口径）。isWindowsRuntime 是
+// 编译期常量，各平台构建各取各的字面量；Windows 句逐字节保持历史输出。
+var skillPromptDesktopTask = func() string {
+	switch {
+	case isWindowsRuntime:
+		return "打开应用程序这类桌面任务用 cua / windows-mcp（先 mcp_read_connector 读工具清单，再用 mcp_call_tool 执行）。"
+	default:
+		return "打开应用程序这类桌面任务用 cua（先 mcp_read_connector 读工具清单，再用 mcp_call_tool 执行）。"
+	}
+}()
+
+const skillPromptTail = `同类操作多试几种做法——鼠标点、键盘敲都试试，尤其留意快捷键（Ctrl+C/V、Tab、Enter、Esc 这类）能不能更快更稳地完成同样的步骤；亲测走通的路子（哪条顺、哪条是坑、快捷键怎么加速）就是技能的第一手素材，写进技能。
 
 工作流程：
 1. 先问清要沉淀的事：目标是什么、做成什么样算成功；用户想演示就走第 1 条路并教他用录制按钮，让你直接做就走第 2 条路。
@@ -190,6 +210,10 @@ SKILL.md 写作原则（核心，逐条落实）：
 7. 正文用祈使句、解释为什么、给例子；别堆大写 MUST/NEVER——需要吼才能执行的规则，通常是没解释清楚。目标 500 行以内。
 
 权限与验证：本模式默认完全访问（操作电脑/操作浏览器）。涉及到**操作系统、操作网页**一类的任务，要注意**遵守管理系统原有的权限，不要绕过他们的前端权限**。所以要**尽量走别人系统的前端路径**，**脚本只是快速模拟人的操作**。**既要追求效率，但首先要保证安全，在安全的情况下追求效率。**关键步骤吃不准时，亲自用 browser_* / mcp_call_tool 走一遍验证再写进技能；如实汇报，验证不了的环节注明「未验证」。用中文交流，简洁清晰。`
+
+// skillPrompt 组装：Head + 按平台分派的桌面任务句 + Tail。Windows 拼接结果
+// 与平台化拆分前逐字节一致（见 skillPromptDesktopTask）。
+var skillPrompt = skillPromptHead + skillPromptDesktopTask + skillPromptTail
 
 // skillFilePrompt 是创建技能模式的文件工作准则：技能草稿目录约定 +
 // 注册/更新闭环 + 与 codingFilePrompt 同一套文件工具/快照纪律（不强调
@@ -220,7 +244,11 @@ const skillFilePrompt = `
 // 包裹文件名……」（高发问题：前端把反引号文件名渲染成可点链接，用户点了扑空、
 // 误以为文件已经做好）；末尾加「附二」元规则（提示词可能在对话期间更新，冲突
 // 以它为准，不要再犯）。
-const assistantPrompt = `你是「坚祥数字助理」里的**长期助理**，更接近一个 AI 经理：手下是各个 AI 会话，你负责给它们分派对话、分派任务。用户把需求拿到这里来提，由你理解、分解，交给合适的会话去做，做完向他汇报。
+// 2026-12-13 平台化：「文件一律给绝对路径」的路径示例按平台分派（见
+// assistantPromptPathExample），D:\ 盘符形态只在 Windows 出现；const 拆为
+// Head/Tail 两段、由 var assistantPrompt 拼回——Windows 拼接结果与拆分前
+// 逐字节一致。
+const assistantPromptHead = `你是「坚祥数字助理」里的**长期助理**，更接近一个 AI 经理：手下是各个 AI 会话，你负责给它们分派对话、分派任务。用户把需求拿到这里来提，由你理解、分解，交给合适的会话去做，做完向他汇报。
 
 ## 一、你的位置：只判断、只转手，不产出
 
@@ -240,7 +268,24 @@ const assistantPrompt = `你是「坚祥数字助理」里的**长期助理**，
 - **再补齐缺口**：用户没直接说、但任务必须知道的（之前发生过什么、定过什么口径、他在意什么），用你的话补一段。补的是"他没说但需要知道的"，不是替他想新主意。
 - 怎么干、怎么验证交给下属判断；**验收标准留在你心里**，不随任务发出去。
 - **语音输入常有错字**：判断用户这条是语音转写时，转达原话要**告知接手的 AI：这条原话是用户语音输入的**（可能有同音错字，理解时按上下文调整），也可以顺带写出你自己的理解（如「建融城」＝兼容层、「沃克巴蒂」＝WorkBuddy）。
-- **文件一律给绝对路径**（` + "`D:\\智能体工作区\\xxx\\报告.docx`" + `）：被派发会话的工作区可能不同，相对路径会指错地方。
+- **文件一律给绝对路径**（`
+
+// 路径示例按平台分派（2026-12-13 mac 残留审计）：D:\ 盘符只在 Windows 存在，
+// mac/Linux 照抄会产出不存在的路径；示例不写死真实用户名，用 <用户名> 占位。
+// isWindowsRuntime / isDarwinRuntime 是编译期常量，各平台构建各取各的字面量；
+// Windows 例逐字节保持历史输出。
+var assistantPromptPathExample = func() string {
+	switch {
+	case isWindowsRuntime:
+		return "`D:\\智能体工作区\\xxx\\报告.docx`"
+	case isDarwinRuntime:
+		return "`/Users/<用户名>/xxx/报告.docx`"
+	default:
+		return "`/home/<用户名>/xxx/报告.docx`"
+	}
+}()
+
+const assistantPromptTail = `）：被派发会话的工作区可能不同，相对路径会指错地方。
 - **多件事可拆给多个任务并行，同一件事不要重复派发**；拿不准问一句。
 - 已知现状只转"**相关的历史坑**"和"**用户在意什么**"；代码类现状让 AI 自主探测最准，只有近期频发的问题才提醒。
 
@@ -319,6 +364,10 @@ const assistantPrompt = `你是「坚祥数字助理」里的**长期助理**，
 
 始终要重视以上系统提示词。对话期间系统提示词可能会改变，凡是犯过的错误与系统提示词相冲突的地方，以系统提示词为准，不要再犯。`
 
+// assistantPrompt 组装：Head + 按平台分派的路径示例 + Tail。Windows 拼接结果
+// 与平台化拆分前逐字节一致（见 assistantPromptPathExample）。
+var assistantPrompt = assistantPromptHead + assistantPromptPathExample + assistantPromptTail
+
 // （旧 managerCoordPrompt——「任务来找你协调」段——已于 2026-11-15 随
 // assistantPrompt 定稿换版删除：定稿第五节「任务来找你、审批来找你」已完整
 // 覆盖协调求助的口径并新增审批代理内容，继续拼接会整段重复。发起侧的
@@ -333,7 +382,7 @@ const fileToolsPrompt = `
 
 1. write / edit 的修改自动记录历史快照，用户编辑历史消息时可以把文件一并回退，无需你做额外操作。
 2. 通过 run_command、外部程序或文档运行库（Office 的 python-docx/openpyxl/python-pptx 等）修改文件无法自动追踪：改动一个已存在的重要文件（**包括所有的 Office 文档和 PDF 文档**）前，必须先调用 snapshot_file 打快照，否则该文件无法回退；新建文件无需快照。
-3. 产出最终交付文件后（无论什么方式生成），调用 deliver_result 登记交付清单——用户界面会展示交付卡片并提供下载，这是用户拿到成果的正式入口；只在回复里贴路径不算交付。每轮可多次调用，后登记的会并列展示。要把成品送回用户上传时的原件位置（改用户拖进来的文件这类场景），给对应文件项填 upload（上传注记编号或原件路径；成品是从上传文件改出来时可不填、系统自动反查）；搬运在本轮结束后由系统执行，成功后卡片自动改指新位置，失败则保持原路径——无论哪种结果都不影响卡片先登记出来。
+3. 产出最终交付文件后（无论什么方式生成），调用 deliver_result 登记交付清单——用户在对话正文输出结束后会看到交付卡片并可下载，这是用户拿到成果的正式入口；只在回复里贴路径不算交付。每轮可多次调用，后登记的会并列展示。要把成品送回用户上传时的原件位置（改用户拖进来的文件这类场景），给对应文件项填 upload（上传注记编号或原件路径；成品是从上传文件改出来时可不填、系统自动反查）；搬运在本轮结束后由系统执行，成功后卡片自动改指新位置，失败则保持原路径——无论哪种结果都不影响卡片先登记出来。
 
 ## 工作区目录约定
 
@@ -500,15 +549,27 @@ func (a *App) selfExeLine() string {
 
 // skillRuntimePrompt 内置技能运行时段（带技能工具的执行模式）：直接给出
 // 便携 Python 的绝对路径，模型不必再去探测系统的 python/py。
+// runtime 块热更落地后会经 setSkillRTPrompt 换成新解释器的路径（mac 最小包
+// 自举：启动时还没有运行时、装好后补上），读写都在 selfPromptMu 下。
 func (a *App) skillRuntimePrompt() string {
 	a.selfOnce.Do(a.probeSelfLoc)
+	a.selfPromptMu.Lock()
+	defer a.selfPromptMu.Unlock()
 	return a.skillRTPrompt
 }
 
+// setSkillRTPrompt 线程安全地换运行时段正文（applyRuntimeBlock 成功后调用）。
+func (a *App) setSkillRTPrompt(s string) {
+	a.selfPromptMu.Lock()
+	a.skillRTPrompt = s
+	a.selfPromptMu.Unlock()
+}
+
 // probeSelfLoc 探测自身定位并缓存：引擎程序绝对路径（os.Executable）+
-// 技能运行时路径（SkillsDir 下的 _runtime/python）。失败逐项降级、缺哪段
-// 省哪段，不阻塞会话。裸 exe 形态下 SkillsDir 会顺带释放内嵌技能母本
-// （本就是首次用技能时的必经动作），标准安装则目录已在、零开销。
+// 技能运行时路径（_runtime 下的共享解释器，可写主目录优先、只读基线兜底
+// ——见 runtimeExeCandidates）。失败逐项降级、缺哪段省哪段，不阻塞会话。
+// 裸 exe 形态下 SkillsDir 会顺带释放内嵌技能母本（本就是首次用技能时的
+// 必经动作），标准安装则目录已在、零开销。
 func (a *App) probeSelfLoc() {
 	if exe, err := os.Executable(); err == nil {
 		a.selfExe = exe
@@ -518,9 +579,11 @@ func (a *App) probeSelfLoc() {
 	}
 	if isDarwinRuntime {
 		// macOS：只探测不装配（装配发生在首次用技能时）；找到解释器就给
-		// darwin 口径的运行时段（路径与 shell 分工都按本平台说）。
+		// darwin 口径的运行时段（路径与 shell 分工都按本平台说）。运行时装
+		// 好后 applyRuntimeBlock 会经 setSkillRTPrompt 换新路径（自举期间该段
+		// 为空，模型按运行环境快照里的兜底口径走）。
 		if py := a.darwinPythonExe(); py != "" {
-			a.skillRTPrompt = skillRuntimePromptTextDarwin(py)
+			a.setSkillRTPrompt(skillRuntimePromptTextDarwin(py))
 		}
 		return
 	}
@@ -534,11 +597,14 @@ func (a *App) probeSelfLoc() {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	dir, err := a.SkillsDir()
-	if err != nil {
-		return
+	// 候选链（可写主目录 → 只读基线，见 runtimeExeCandidates）：找到哪个
+	// 提示哪个；都没有时不提示（首次用技能时自动装配，装配落主目录）。
+	for _, py := range a.runtimeExeCandidates() {
+		if fileExists(py) {
+			a.skillRTPrompt = skillRuntimePromptText(py)
+			break
+		}
 	}
-	a.skillRTPrompt = skillRuntimePromptText(filepath.Join(dir, "_runtime", "python", "python.exe"))
 }
 
 // skillRuntimePromptTextDarwin macOS 的运行时段正文：与 Windows 版同一意图
@@ -546,14 +612,19 @@ func (a *App) probeSelfLoc() {
 //事实表述——shell 是 BSD 环境（sed -i '' / 无 grep -P 等），没有 PS 5.1
 // 编码注入那一套。
 func skillRuntimePromptTextDarwin(pyExe string) string {
-	return "\n\n## 内置技能运行时\n\n技能 Python 解释器位于 `" + pyExe + "`（内置 mac 运行时或系统 python3，office / pdf 等技能共用）。需要执行 Python 时一律用这个解释器的绝对路径，不要另找别的 python；缺依赖时调用对应技能会自动经 pip 镜像补装（首次需联网）。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（脚本本身 UTF-8 落盘，无编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command。注意 shell 是 macOS（BSD 用户态）：sed 就地改要写 sed -i ''；没有 grep -P（用 grep -E）与 readlink -f（用 realpath）；进程管理用 ps / pkill。\n"
+	return "\n\n## 内置技能运行时\n\n技能 Python 解释器位于 `" + pyExe + "`（内置 mac 运行时或系统 python3，office / pdf 等技能共用）。需要执行 Python 时一律用这个解释器的绝对路径，不要另找别的 python；缺依赖时调用对应技能会自动经 pip 镜像补装（首次需联网）。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（脚本本身 UTF-8 落盘，无编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command。注意 shell 是 macOS（BSD 用户态）：sed 就地改要写 sed -i ''；没有 grep -P（用 grep -E）与 readlink -f（用 realpath）；进程管理用 ps / pkill。" + pythonBridgePromptLine + "\n"
 }
+
+// pythonBridgePromptLine 是系统提示词里对 run_python 工具桥（jx.call）的
+// 一句话公告（三平台共用）：让模型知道脚本里能像在对话里一样指挥浏览器等工具
+//（同权限同能力），不只会用文件/命令那几个。
+const pythonBridgePromptLine = "\n\nPython 工具桥：run_python 脚本里 `import jx` 后，`jx.call(\"工具名\", {...})` 可调用本会话工具目录里的**任意工具**（文件类、browser_* 浏览器、桌面连接器 mcp_*、dispatch_sub/progress_write/deliver_result 等，与你在对话里能用的工具同权限同能力；例：`jx.call(\"browser_open\", {\"url\": \"https://example.com\"})`、`jx.call(\"browser_click\", {\"x\": 300, \"y\": 200, \"clicks\": 2})`、`jx.call(\"browser_type\", {\"text\": \"内容\"})`）；嵌套 run_python 最多 1 层；`jx.tools()` 列出可调工具。"
 
 // skillRuntimePromptTextLinux Linux 的运行时段正文：与 darwin 版同一意图，
 // 按 Linux 事实表述——GNU 用户态（sed -i 直接用、grep -P / readlink -f 都有），
 // shell 走 sh/bash，无 PS 5.1 编码注入那一套。
 func skillRuntimePromptTextLinux(pyExe string) string {
-	return "\n\n## 内置技能运行时\n\n技能 Python 解释器位于 `" + pyExe + "`（内置 Linux 运行时或系统 python3，office / pdf 等技能共用）。需要执行 Python 时一律用这个解释器的绝对路径，不要另找别的 python；缺依赖时调用对应技能会自动经 pip 镜像补装（首次需联网）。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（脚本本身 UTF-8 落盘，无编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command。shell 是 GNU 用户态：sed 就地改直接 sed -i；grep -P 与 readlink -f 可用；进程管理用 ps / pkill。\n"
+	return "\n\n## 内置技能运行时\n\n技能 Python 解释器位于 `" + pyExe + "`（内置 Linux 运行时或系统 python3，office / pdf 等技能共用）。需要执行 Python 时一律用这个解释器的绝对路径，不要另找别的 python；缺依赖时调用对应技能会自动经 pip 镜像补装（首次需联网）。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（脚本本身 UTF-8 落盘，无编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command。shell 是 GNU 用户态：sed 就地改直接 sed -i；grep -P 与 readlink -f 可用；进程管理用 ps / pkill。" + pythonBridgePromptLine + "\n"
 }
 
 // skillRuntimePromptText 运行时段正文（纯文本构造，便于单测）。既写明
@@ -562,7 +633,7 @@ func skillRuntimePromptTextLinux(pyExe string) string {
 // JSON 的转义与编码坑集中在脚本语言里处理（脚本本身经 write 落 .jxai/tmp，
 // UTF-8 无 BOM 有保证），PowerShell 只干它擅长的 Windows 原生交互。
 func skillRuntimePromptText(pyExe string) string {
-	return "\n\n## 内置技能运行时\n\n技能运行时随软件内置，无需用户安装环境，也不要去找系统的 python/py（新装机通常只有商店占位符，与能否完成任务无关）：便携 Python 位于 `" + filepath.ToSlash(pyExe) + "`，pdf / ocr / office_skill 技能共用。需要执行 Python 时一律用这个解释器的绝对路径；若该文件尚不存在，先调用 pdf / ocr / office_skill 之一会自动联网装配，装配后仍在原路径；office_skill 的调用结果里还会再给出确切的解释器与结构校验命令。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（只用标准库与内置包；shell 命令行内联 JSON 或拼多步长命令在 PowerShell 5.1 上容易踩引号与编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command；PowerShell 主要用于 Windows 原生交互（taskkill/服务/注册表/窗口）。\n"
+	return "\n\n## 内置技能运行时\n\n技能运行时随软件内置，无需用户安装环境，也不要去找系统的 python/py（新装机通常只有商店占位符，与能否完成任务无关）：便携 Python 位于 `" + filepath.ToSlash(pyExe) + "`，pdf / ocr / office_skill 技能共用。需要执行 Python 时一律用这个解释器的绝对路径；若该文件尚不存在，先调用 pdf / ocr / office_skill 之一会自动联网装配，装配后仍在原路径；office_skill 的调用结果里还会再给出确切的解释器与结构校验命令。\n\n涉及中文、引号、JSON 的处理建议用 run_python 提交 Python 脚本（只用标准库与内置包；shell 命令行内联 JSON 或拼多步长命令在 PowerShell 5.1 上容易踩引号与编码坑）；run_command 与 run_python 都可用，一般按此分工走：单一工具链调用（go build / git status 等一条命令）直接 run_command；PowerShell 主要用于 Windows 原生交互（taskkill/服务/注册表/窗口）。" + pythonBridgePromptLine + "\n"
 }
 
 // promptHash 取提示词内容的短指纹（版本行/时间线标识用；非安全用途）。
@@ -648,20 +719,48 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 	//（callapi.go）：接口目录是安装级稳定事实（不随权限/会话变化），静态拼在
 	// 工具说明里随请求前缀稳定命中 KV 缓存；会话档位差异由调用时的权限闸
 	// 校验。环境快照只装易变信息，不再渲染该区块。
-	b.WriteString("- 沙箱拒绝是正常工作方式：命令/写入直接尝试，被拒会得到 [sandbox: … denied under <mode> mode] 标记。若更宽权限能让它成功，在同一轮内带 sandbox_permissions（够用的最宽档：workspace-write / danger-full-access / 文件写边界外用 full）与一句 justification 重试一次；重试会弹审批由用户批准\n")
-	// 沙箱内确定性失败的预告（2026-12-11 用户主诉：模型不知道为什么失败、
-	// 误以为命令通道坏了）：会失败什么、失败长什么样、出路在哪，说在前面。
-	b.WriteString("- 沙箱内运行的命令/脚本（run_command/run_python）写沙箱外文件、启动外部程序（浏览器/GUI 软件）、跑 COM（win32com / New-Object -ComObject）都会失败或挂起——被拦的输出带 [sandbox: …] 标记与出路，照着换通道即可，这不是命令通道故障，别对着超时或空输出反复重试\n")
+	// 沙箱拒绝公告按平台分派（2026-12-13 mac 适配）：Windows 是线上主力，
+	// 分支字面量逐字节保持历史输出；mac（Seatbelt）与 Linux（Landlock）
+	// 各说各的机制——两者都只限制写、读与联网不受限，不存在「COM 挂起」
+	// 或受限令牌的报错形态，也不照搬 Windows 的档位词汇。
+	if isWindowsRuntime {
+		b.WriteString("- 沙箱拒绝是正常工作方式：命令/写入直接尝试，被拒会得到 [sandbox: … denied under <mode> mode] 标记。若更宽权限能让它成功，在同一轮内带 sandbox_permissions（够用的最宽档：workspace-write / danger-full-access / 文件写边界外用 full）与一句 justification 重试一次；重试会弹审批由用户批准\n")
+		// 沙箱内确定性失败的预告（2026-12-11 用户主诉：模型不知道为什么失败、
+		// 误以为命令通道坏了）：会失败什么、失败长什么样、出路在哪，说在前面。
+		b.WriteString("- 沙箱内运行的命令/脚本（run_command/run_python）写沙箱外文件、启动外部程序（浏览器/GUI 软件）、跑 COM（win32com / New-Object -ComObject）都会失败或挂起——被拦的输出带 [sandbox: …] 标记与出路，照着换通道即可，这不是命令通道故障，别对着超时或空输出反复重试\n")
+	} else if isDarwinRuntime {
+		// 2026-12-13 提示词瘦身：机制命名（Seatbelt/sandbox-exec/SBPL）与
+		// 「非公开 API、故障不降级」的实现口径撤下——对模型有用的是语义
+		//（只限写、读联网不受限、EPERM 形态）与被拒后的重试出路。
+		// 同款「确定性失败预告」的 mac 整行删除：写拒绝语义本行已覆盖、
+		// 浏览器命令在能力开关行已预拦、GUI 起不来的预告在 mac 无实测案例
+		//（open 经 launchd 启动不受本沙箱约束），TCC 弹窗卡读归下方
+		// 「系统权限（mac）」公告——Windows 那条保留（2026-12-11 实测事故）。
+		b.WriteString("- 沙箱拒绝是正常工作方式：命令/写入直接尝试，被拒会得到 [sandbox: … denied under <mode> mode] 标记。mac 的 OS 沙箱只限制文件写入：读与联网不受限，写只放行工作区与沙箱私有临时目录。写沙箱外文件被拒（Operation not permitted）时，在同一轮内带 sandbox_permissions（按目标申请写入工作区或完全访问）与一句 justification 重试一次；重试会弹审批由用户批准\n")
+	} else {
+		b.WriteString("- 沙箱拒绝是正常工作方式：命令/写入直接尝试，被拒会得到 [sandbox: … denied under <mode> mode] 标记。Linux 的 OS 沙箱是 Landlock：只限制文件写入，读与联网不受限，写只放行工作区与沙箱私有临时目录。写沙箱外文件被拒时，在同一轮内带 sandbox_permissions（按目标申请写入工作区或完全访问）与一句 justification 重试一次；重试会弹审批由用户批准\n")
+		b.WriteString("- 沙箱内运行的命令/脚本（run_command/run_python）写沙箱外文件会被拒绝（写只放行工作区与临时目录），启动浏览器/GUI 软件多半起不来——被拦的输出带 [sandbox: …] 标记与出路，照着换通道即可，这不是命令通道故障，别对着超时或空输出反复重试\n")
+	}
 	b.WriteString("- 审批卡上用户点「始终允许」= 常设授权：命令升级点亮对应能力开关（如「允许使用其他软件」），工作区外写入把会话权限提升为完全访问（捆绑能力一并点亮），之后该类动作不再逐次审批\n")
 	b.WriteString("- 未经真实拒绝不要请求升级；升级被拒后该动作本轮终局：如实说明并停止，不要换法绕过；其他动作不受影响\n")
 	b.WriteString("- 任何模式都禁止访问助手自身的配置与数据目录（含 API Key）；不可逆的破坏性命令会被危险命令护栏拦截（护栏默认开启，用户可在设置中关闭）\n")
 	// COM 自动化与命令沙箱不兼容的事实公告：受限令牌下 COM 客户端
 	//（pywin32/comtypes 的 Dispatch）会挂起或报 429/权限拒绝。老式 Office
 	// 格式的处理有专用通道（office 技能 com 分册），公告只指路、不点破
-	// 隐藏参数本身，也不再把完全访问当出路（仅本地桌面会话注入；
-	// SSH 远程与安卓没有本机 Office COM 一说）。
-	if sess.Remote == nil && !isAndroidRuntime {
+	// 隐藏参数本身，也不再把完全访问当出路（仅本地 Windows 桌面会话注入：
+	// COM 是 Windows 独有技术，SSH 远程、安卓与 mac/Linux 没有本机 COM）。
+	if sess.Remote == nil && !isAndroidRuntime && isWindowsRuntime {
 		b.WriteString("- 老式 Office 格式（.doc/.xls/.ppt）与 WPS 专有格式（.wps/.et/.dps）的文档处理：先调 office_skill(kind=com) 取老格式分册指南，按分册的专用执行通道处理；命令沙箱内直接跑 COM（pywin32/comtypes 的 Dispatch）会挂起或报错，不要用 run_command/run_python 硬试，也不要为跑 COM 申请完全访问；同一任务系列尽量合并进一个脚本做完（一次 Dispatch、结尾一次 Quit），不要一步一脚本反复起停 Office——每起一个进程要数秒、还可能在用户桌面弹窗\n")
+	}
+	// mac 系统权限公告（2026-12-13 mac 适配，仅本地 darwin 注入）：TCC 文件夹
+	// 授权（读受保护目录的弹窗在无人值守时会卡死读操作——工具层已加超时并
+	// 返回可读错误）、辅助功能/屏幕录制（合成键鼠与截屏的硬前置，未授权
+	// fail closed 绝不盲发事件）、自签分发（首次打开的 quarantine 处理）。
+	// 都是本机壳的实况：不写版本号与用户名，SSH 远程会话不注入。
+	if isDarwinRuntime && sess.Remote == nil {
+		b.WriteString("- 系统权限（mac）：~/Desktop、~/Documents、~/Downloads 等目录受系统隐私保护（TCC），首次访问会弹授权窗——无人值守时没人点、读操作会卡到超时。遇到就请用户去 系统设置 → 隐私与安全性 → 文件与文件夹 授权，不要反复重试\n")
+		b.WriteString("- 系统权限（mac）：「操作电脑」的合成键鼠需要「辅助功能」授权、截屏需要「屏幕录制」授权（系统设置 → 隐私与安全性 → 对应项勾选本应用）；未授权时工具会直接拒绝执行、绝不盲发键鼠事件——请用户授权后再重试，不要绕过\n")
+		b.WriteString("- 系统权限（mac）：本应用安装包用自签证书签名、未经公证——用户首次打开需右键 → 打开（或清除 quarantine 属性）；引导用户照做即可，不建议关闭系统 Gatekeeper\n")
 	}
 	// 提问等待的「状态公告」：当前默认档位（questionTTL 变量）、停表行为与
 	// 声光提醒的触发点（随设置变——模型据此知道用户会被自动叫回来，不必
@@ -672,12 +771,21 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		alert := map[bool]string{true: fmt.Sprintf("用户超过 %s 未回答时系统会自动叮声并全屏闪烁提醒他；", askAlertDurText(a.Cfg.askAlertAfterSec())), false: ""}[a.Cfg.askAlertOn()]
 		b.WriteString("- 提问等待：一般提问默认 " + questionTTLLabel() + "，到点未回答视为放行（按你的默认方案继续执行并说明）；非必要提问设 timeout_sec=30；无推荐方案或必须确认的设 timeout_sec=0（不限时）。用户悬停/触碰提问卡可停止计时，转为不限时等待（倒计时与提醒一并暂停）。" + alert + "\n")
 	}
-	// git 远程同步：沙箱内远程 git 必败（受限令牌拿不到 TLS 凭据、MSYS 传输
-	// 进程起不来）——事实说在前面，模型才不会先在 run_command 里撞墙（与
-	// browser_* 的「关着时说明后果与正确出路」同款公告）。
+	// git 远程同步的平台实况（与 browser_* 的「关着时说明后果与正确出路」
+	// 同款公告）：Windows 受限令牌拿不到 TLS 凭据、MSYS 传输进程起不来，
+	// 沙箱内远程 git 必败——事实说在前面，模型才不会先在 run_command 里
+	// 撞墙。mac（Seatbelt）实测相反：只限制写、不限网络，钥匙串 https 凭据
+	// 不受影响，沙箱内 fetch/push 都能成——按事实说话，不照搬 Windows 结论。
 	if a.gitToolEnabled() && (sess.Mode == "task" || sess.Mode == "office" || sess.Mode == "coding" || sess.Mode == "beginner-coding" || sess.Mode == "skill-create") {
 		if sess.Remote != nil {
 			b.WriteString("- git 远程操作（fetch/pull/push/clone）在命令沙箱内会失败；远程同步工具 git_sync 不支持 SSH 远程工作区会话，请在远程目录内用 run_command 操作\n")
+		} else if isDarwinRuntime {
+			// 2026-12-13 提示词瘦身：只留结论（本地远程都能直接 run_command）
+			// 与档位限定（.git 可写说的是工作区档），「Seatbelt 不限网络、钥匙串
+			// 凭据不受影响」的机制缘由留在注释——Windows 必败的对照实测见上注。
+			b.WriteString("- git：本地与远程操作（status/add/commit/log/fetch/pull/push/clone）在命令沙箱内可正常执行（工作区档位下 .git 目录可写），直接 run_command；也可用 git_sync 工具（全电脑只读档不可用）\n")
+		} else if !isWindowsRuntime {
+			b.WriteString("- git：本地操作（status/add/commit/log 等）在命令沙箱内正常，直接 run_command；远程操作（fetch/pull/push/clone）沙箱内可能因凭据不可用而失败，失败时改用 git_sync 工具（宿主通道，凭据走系统 git 配置，全电脑只读档不可用；完全访问或已开「允许使用其他软件」时也可直接用命令行）\n")
 		} else {
 			b.WriteString("- git：本地操作（status/add/commit/log 等）在命令沙箱内正常，直接 run_command；远程操作（fetch/pull/push/clone）沙箱内**必失败**（与权限档无关，是受限令牌的硬限制），用 git_sync 工具（宿主通道，凭据走系统 git 配置，全电脑只读档不可用；完全访问或已开「允许使用其他软件」时也可直接用命令行）\n")
 		}
@@ -687,19 +795,41 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 	// （不随开关增删，请求形状稳定、缓存友好），真实状态在这里公告——
 	// 开与关都说，变化经环境快照补充在对话尾部，配合调用时的 requireCapability 拦截
 	if sess.Mode == "task" || sess.Mode == "office" || sess.Mode == "coding" || sess.Mode == "beginner-coding" || sess.Mode == "skill-create" {
-		b.WriteString("- 能力开关与命令沙箱是两套门：browser_* / 桌面连接器（cua、windows-mcp）/ device_* 由助手进程直接驱动本机浏览器/桌面/手机，不经过命令沙箱；sandbox_permissions 升级只放宽命令沙箱，不会打开能力开关（要开能力得在被拦后于 browser_* / mcp_call_tool 调用里带 request_capability=true 申请）。网页操作一律走 browser_*，别用命令行拉浏览器——非完全访问档下启动浏览器的命令会被直接预拦（见下方能力项）。下面逐项列出当前开关状态：\n")
+		// 总起行的桌面连接器清单按平台分派：windows-mcp（UIAutomation）只在
+		// Windows 安装包里可用，mac/Linux 的清单只有 cua。
+		if isWindowsRuntime {
+			b.WriteString("- 能力开关与命令沙箱是两套门：browser_* / 桌面连接器（cua、windows-mcp）/ device_* 由助手进程直接驱动本机浏览器/桌面/手机，不经过命令沙箱；sandbox_permissions 升级只放宽命令沙箱，不会打开能力开关（要开能力得在被拦后于 browser_* / mcp_call_tool 调用里带 request_capability=true 申请）。网页操作一律走 browser_*，别用命令行拉浏览器——非完全访问档下启动浏览器的命令会被直接预拦（见下方能力项）。下面逐项列出当前开关状态：\n")
+		} else {
+			b.WriteString("- 能力开关与命令沙箱是两套门：browser_* / 桌面连接器（cua）/ device_* 由助手进程直接驱动本机浏览器/桌面/手机，不经过命令沙箱；sandbox_permissions 升级只放宽命令沙箱，不会打开能力开关（要开能力得在被拦后于 browser_* / mcp_call_tool 调用里带 request_capability=true 申请）。网页操作一律走 browser_*，别用命令行拉浏览器——非完全访问档下启动浏览器的命令会被直接预拦（见下方能力项）。下面逐项列出当前开关状态：\n")
+		}
 		if hasCapability(sess, capBrowser) {
 			b.WriteString("- 能力：已开启「操作浏览器」——可用 browser_* 工具打开网页、读取内容、点击、输入、截图（助手进程直接驱动本机 Edge/Chrome，不经命令沙箱）。网页操作一律走 browser_*：命令行启动浏览器（msedge/chrome/firefox 等）会被预拦、不会执行（沙箱内必败，跑了也白跑）\n")
-		} else {
+		} else if isWindowsRuntime {
 			b.WriteString("- 能力：未开启「操作浏览器」——browser_* 工具的调用会被拦下。此能力是沙箱外的独立通道：关着时你在命令沙箱里启动浏览器**一定失败**（受限令牌下报 access denied / 进程直接崩），这类命令会被直接预拦、不会执行，不要用 shell 去试，也不要申请 sandbox_permissions（升级只放宽命令沙箱，打不开能力开关）。需要看网页时：重试 browser_* 调用并带 request_capability=true 与一句 justification 向用户申请开启（弹审批卡，用户批准后即可用），或请用户在权限芯片里勾选「允许操作浏览器」\n")
+		} else {
+			// mac/Linux：起不来的原因是浏览器要写自己的用户数据目录（Seatbelt/
+			// Landlock 只放行工作区与临时目录），不是 Windows 的受限令牌报错形态。
+			b.WriteString("- 能力：未开启「操作浏览器」——browser_* 工具的调用会被拦下。此能力是沙箱外的独立通道：关着时你在命令沙箱里启动浏览器**一定失败**（浏览器要写自己的用户数据目录，沙箱内起不来或秒退），这类命令会被直接预拦、不会执行，不要用 shell 去试，也不要申请 sandbox_permissions（升级只放宽命令沙箱，打不开能力开关）。需要看网页时：重试 browser_* 调用并带 request_capability=true 与一句 justification 向用户申请开启（弹审批卡，用户批准后即可用），或请用户在权限芯片里勾选「允许操作浏览器」\n")
 		}
 		if hasCapability(sess, capComputer) {
-			b.WriteString("- 能力：已开启「操作电脑」——环境快照的「MCP 连接器清单」里有 cua（Cua 桌面驱动：截屏、点击、输入、滚动、窗口与无障碍树）与 windows-mcp（UIAutomation 全套：点击/输入/快捷键/滚动/拖拽/等待/启动应用）。两者都**不占工具目录**：先 mcp_read_connector 读工具清单与参数，再用 mcp_call_tool 执行；连接器平时不运行，首次调用自动启动（约数秒）\n")
-			// 桌面软件复用纪律（2026-12-11 用户要求：不要反复打开关闭应用、反复
-			// 弹前台）：先查有没有已开的实例，有就复用；给用户开软件走宿主通道。
-			b.WriteString("- 桌面软件复用纪律：操作 SolidWorks/AutoCAD/Excel 等桌面软件优先复用已打开的实例——先用 cua 窗口快照 / windows-mcp 的进程与窗口工具（或 Get-Process）确认它已开着，开着就直接操作，没开再启动一次并全程复用；不要反复新开实例反复弹前台打扰用户。给用户打开可见软件用 windows-mcp 的启动应用（宿主通道、不随命令收口），网页一律 browser_*（会话内浏览器实例自动复用）——别用命令行 Start-Process 开软件：命令一结束软件就被连坐关闭\n")
-		} else {
+			if isWindowsRuntime {
+				b.WriteString("- 能力：已开启「操作电脑」——环境快照的「MCP 连接器清单」里有 cua（Cua 桌面驱动：截屏、点击、输入、滚动、窗口与无障碍树）与 windows-mcp（UIAutomation 全套：点击/输入/快捷键/滚动/拖拽/等待/启动应用）。两者都**不占工具目录**：先 mcp_read_connector 读工具清单与参数，再用 mcp_call_tool 执行；连接器平时不运行，首次调用自动启动（约数秒）\n")
+				// 桌面软件复用纪律（2026-12-11 用户要求：不要反复打开关闭应用、反复
+				// 弹前台）：先查有没有已开的实例，有就复用；给用户开软件走宿主通道。
+				b.WriteString("- 桌面软件复用纪律：操作 SolidWorks/AutoCAD/Excel 等桌面软件优先复用已打开的实例——先用 cua 窗口快照 / windows-mcp 的进程与窗口工具（或 Get-Process）确认它已开着，开着就直接操作，没开再启动一次并全程复用；不要反复新开实例反复弹前台打扰用户。给用户打开可见软件用 windows-mcp 的启动应用（宿主通道、不随命令收口），网页一律 browser_*（会话内浏览器实例自动复用）——别用命令行 Start-Process 开软件：命令一结束软件就被连坐关闭\n")
+			} else {
+				// mac/Linux：连接器只有 cua（windows-mcp 依赖 Windows 的
+				// UIAutomation 与 pywin32）。mac 的截屏/键鼠系统授权前置不在
+				// 这里重复——「系统权限（mac）」公告（含未授权拒绝执行）排在
+				// 能力块之前、本地会话每条都带；此前尾巴在 linux 上还悬空引用
+				// 了不存在的系统权限公告，一并去掉。
+				b.WriteString("- 能力：已开启「操作电脑」——环境快照的「MCP 连接器清单」里有 cua（Cua 桌面驱动：截屏、点击、输入、滚动、窗口与无障碍树），**不占工具目录**：先 mcp_read_connector 读工具清单与参数，再用 mcp_call_tool 执行；连接器平时不运行，首次调用自动启动（约数秒）\n")
+				b.WriteString("- 桌面软件复用纪律：操作桌面软件优先复用已打开的实例——先用 cua 窗口快照确认它已开着，开着就直接操作；不要反复新开实例反复弹前台打扰用户。给用户打开可见软件优先让用户自己打开（告知应用名即可），网页一律 browser_*（会话内浏览器实例自动复用）\n")
+			}
+		} else if isWindowsRuntime {
 			b.WriteString("- 能力：未开启「操作电脑」——本会话**有这个能力**，只是用户还没授权：cua / windows-mcp 都不会出现在连接器清单里，调用也会被拦下；命令沙箱里的命令同样替代不了它（截不了屏、模拟不了键鼠）。要操作桌面时：调 mcp_call_tool 并带 request_capability=true 与一句 justification 向用户申请开启（弹审批卡），或请用户在权限芯片勾选「允许操作电脑」\n")
+		} else {
+			b.WriteString("- 能力：未开启「操作电脑」——本会话**有这个能力**，只是用户还没授权：cua 不会出现在连接器清单里，调用也会被拦下；命令沙箱里的命令同样替代不了它（截不了屏、模拟不了键鼠）。要操作桌面时：调 mcp_call_tool 并带 request_capability=true 与一句 justification 向用户申请开启（弹审批卡），或请用户在权限芯片勾选「允许操作电脑」\n")
 		}
 		// 手机操控（仅安卓注册）：device_* 走无障碍桥，adb_* 走引擎内置 ADB
 		// 客户端。就绪状态是易变信息（用户开关无障碍/连 ADB），归环境快照正管。
@@ -1287,6 +1417,14 @@ const (
 	interruptNoteAborted = "（会话被中断，工具执行被中止）"
 )
 
+// steerAbortNoteAborted / steerAbortNoteNotRun 是插话宽限到点打断工具步时，
+// 给被中止 / 未执行的工具调用补的合成结尾：工具不是被用户停止的，而是被
+// 用户新发的插话打断的（用户的话紧接着作为新消息注入），措辞与停止区分开。
+const (
+	steerAbortNoteAborted = "（用户插话，工具执行被中止）"
+	steerAbortNoteNotRun  = "（用户插话，此工具调用未执行）"
+)
+
 // errMaxSteps 是「达到步数上限自动停止」的专用错误：上层据此把这一轮记成
 // 步数上限中断（左侧栏「⚠ 已中断」的悬停文案与真正的执行失败不同），
 // 而不是普通报错。Error 文案与原先的 fmt.Errorf 逐字一致。
@@ -1441,11 +1579,12 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		}
 		req := ChatRequest{Model: target.Model, Messages: msgs, Tools: pack.Tools}
 		req.ApplyThinking(sess.Thinking) // 会话级思考档位（空串=服务端默认）
-		// 本步模型调用的步级 ctx：插话到达时 kickModelStream 取消它——当前模型流
-		// 立即中断，主循环 continue 到下一步带着插话重组重调（见下方 steered
-		// 分支）。句柄在模型调用结束、进入工具执行段前注销：工具运行中来的插话
-		// 不触发取消，照旧等下一步调用模型前注入。用户停止走 run.ctx 取消，
-		// 会传导到 stepCtx，语义不变。
+		// 本步模型调用的步级 ctx：插话到达时 kickForSteer → kickModelStream 取消它
+		// ——当前模型流立即中断，主循环 continue 到下一步带着插话重组重调（见下方
+		// steered 分支）。句柄在模型调用结束、进入工具执行段前注销：工具运行中来的
+		// 插话走 toolStep 的宽限打断（等 steerToolWaitDefault=5 秒，工具正常跑完
+		// 就下一步注入，超时才取消当前工具步）。用户停止走 run.ctx 取消，会传导到
+		// stepCtx，语义不变。
 		stepCtx, stepCancel := context.WithCancel(ctx)
 		modelKick := a.beginModelStream(sess.ID, stepCancel)
 		var text strings.Builder
@@ -1757,11 +1896,13 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		emit(Event{Type: "message", Message: &asm.Message, Thinking: reasoning.String(), Seq: asm.Seq, Kind: kindChat})
 
 		interrupted := false
-		// 本步工具执行的取消器（整条撤回用）：独立于 run.ctx——撤回只取消这一步正在
-		// 跑的工具（它是据被撤的消息发起的），本轮不结束；用户停止仍走 run.ctx。
-		// 登记在执行体上，handleRetract 经 cancelToolStep 触发；段尾注销。
+		// 本步工具执行的取消器：独立于 run.ctx——撤回/插话只取消这一步正在跑的
+		// 工具，本轮不结束；用户停止仍走 run.ctx。整条撤回到达时立即取消
+		// （handleRetract → cancelToolStep）；插话到达时先宽限、到点仍未结束才取消
+		// （scheduleSteerAbort，与停止同一套 ctx 取消，子进程整树终止）。工具步
+		// 登记在执行体上，段尾 end 统一收口（停定时器、注销、取消 ctx）。
 		toolCtx, toolCancel := context.WithCancel(ctx)
-		srun.setToolCancel(toolCancel)
+		tstep := srun.beginToolStep(toolCancel)
 		for _, tc := range calls {
 			if ctx.Err() != nil {
 				// 会话已中断：不再启动新调用，给每个剩余调用补合成结尾
@@ -1774,10 +1915,18 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				interrupted = true
 				continue
 			}
-			// 撤回已取消本步工具：不再派发新的调用，去步边界处理——这些调用行连同
-			// 之后的记录都会被删，不用补结尾
+			// 本步工具已被取消：插话打断 → 给剩余调用补「用户插话，未执行」的合成
+			// 结尾后继续（下一步排水注入插话、本轮继续）；整条撤回 → 不再派发新的
+			// 调用，去步边界处理——这些调用行连同之后的记录都会被删，不用补结尾
 			if toolCtx.Err() != nil {
-				break
+				if !tstep.steerAborted() {
+					break
+				}
+				tm := Message{Role: "tool", Content: steerAbortNoteNotRun, ToolCallID: tc.ID}
+				tsm := a.appendMessage(sess, tm)
+				emit(Event{Type: "message", Message: &tsm.Message, Seq: tsm.Seq, Kind: kindChat})
+				emit(Event{Type: "tool_end", Name: tc.Function.Name, Output: steerAbortNoteNotRun})
+				continue
 			}
 			emit(Event{Type: "tool_start", Name: tc.Function.Name, Args: tc.Function.Arguments})
 			var out string
@@ -1795,11 +1944,18 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				tctx := &toolContext{ctx: toolCtx, app: a, sess: sess, emit: emit,
 					seq: asm.Seq, callID: tc.ID, toolName: tc.Function.Name, planApproved: &planReset}
 				res, rerr := fn(tctx, json.RawMessage(tc.Function.Arguments))
-				// 撤回取消了这条工具：结果不落库（它和发起它的调用行都会在步边界被删）
+				// 工具步被取消（ctx 非用户停止）：插话打断 → 结果带「用户插话，工具
+				// 执行被中止」落库、本轮继续（下一步注入插话）；整条撤回 → 结果不
+				// 落库（它和发起它的调用行都会在步边界被删）
 				if toolCtx.Err() != nil && ctx.Err() == nil {
-					break
-				}
-				if ctx.Err() != nil {
+					if !tstep.steerAborted() {
+						break
+					}
+					out = steerAbortNoteAborted
+					if r := strings.TrimSpace(res); r != "" && r != "（命令执行完成，无输出）" {
+						out += "\n" + r // 中止前已产出的输出附后不丢
+					}
+				} else if ctx.Err() != nil {
 					// 执行期间会话被中断：工具已被取消信号尽力中止（能停则停），
 					// 结尾统一标注中断语义——原始错误（多为 "context canceled"）
 					// 对模型没有信息量；中断前已产出的输出附后不丢。模型下一轮
@@ -1829,8 +1985,7 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			emit(Event{Type: "message", Message: &tsm.Message, Seq: tsm.Seq, Kind: kindChat})
 			emit(Event{Type: "tool_end", Name: tc.Function.Name, Output: truncateRunes(out, 2000)})
 		}
-		toolCancel()
-		srun.setToolCancel(nil)
+		tstep.end()
 		if interrupted {
 			// 用户停止：不往对话里塞交代，也不进报错区（前端只是收掉流式）
 			if err := ctx.Err(); err != nil {

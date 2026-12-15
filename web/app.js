@@ -15,7 +15,7 @@ applyTheme();         // 恢复常规页选的背景色（白/黑/跟随系统�
 restoreSidebarWidth(); // 恢复上次拖定的左侧栏宽度（--sb-w，须在 applySidebarState 之前）
 applySidebarState();
 resetEmpty();
-loadStatus().then(loadSessions).then(restoreLastSession); // 会话列表到位后再定落哪一屏（上次的对话 / 首页）
+loadToolLabels().then(loadStatus).then(loadSessions).then(restoreLastSession); // 会话列表到位后再定落哪一屏（上次的对话 / 首页）；工具显示名先就位，首屏的工具行直接是中文
 loadModels();
 loadChatModes(); // 工作模式清单：唯一数据源在后端（GET /api/modes），拉回来重建模式下拉
 connectEvents();
@@ -37,6 +37,9 @@ loadQuestions();
 // 首次接入向导（app-wizard.js）：未完成过（!wizardDone）时自动弹——公司名局域网
 // 发现 / 服务器地址二选一，接通即配好模型通道、市场与更新
 maybeShowWizard();
+// mac 系统权限引导（app-permguide.js）：启动检测权限缺失→顶部引导卡；
+// 全授权一个字不显示；用户忽略过同批缺失也不再自动弹
+permGuideInit();
 // 审批 / 提问的兜底轮询：只在事件流没连上时才真的去拉（SSE 正常时它就是多余的）。
 // 前端渲染本身也已经是增量的——数据没变就不动 DOM，用户打进卡片的字不会被冲掉。
 setInterval(() => {

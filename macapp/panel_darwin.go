@@ -23,6 +23,11 @@ package macapp
 //     错误描述）与 takeSnapshot 的失败描述；
 //   - goMacappPanelData(callId, err, data, len)：takeSnapshot 的 PNG 字节。
 //
+// 页面的文件选择（<input type=file>）不进上面三条通道：Go 侧在点击前登记好
+// 要交出的本地文件（PanelSetUpload），WKUIDelegate 的 runOpenPanel 回调直接把
+// 它们交给 WebKit，全程在主线程闭环——文件字节由 WebKit 自己读，不经过 Go
+// 内存（大文件也不吃 4/3 的内存膨胀）。
+//
 // cgo 的每个文件 preamble 是独立编译的 C 翻译单元：本文件自带 import；共享
 // bridge_darwin.go 的 handle 表与主窗口全局（那边去掉了 static，这里 extern）。
 #import <Cocoa/Cocoa.h>
@@ -60,6 +65,10 @@ static const void* gPanelNavKey = &gPanelNavKey;
 static const void* gPanelDLKey = &gPanelDLKey;
 @class JXPanelDownloadDelegate;
 
+// 来源校验（文件选择回调用，实现见后）：主 frame 一律放行；子 frame 只接受与
+// 顶层面页同源（scheme/host/port 全同）。
+static BOOL jx_same_origin_frame(WKFrameInfo* frame, WKWebView* wv);
+
 // ---- 下载委托：落 ~/Downloads，同名顺延不覆盖，结果回报 Go 侧记日志 ----
 // （声明在前：JXPanelDelegate 的 didBecomeDownload 要 alloc 它；实现见后）
 @interface JXPanelDownloadDelegate : NSObject <WKDownloadDelegate>
@@ -76,6 +85,16 @@ static const void* gPanelDLKey = &gPanelDLKey;
 @interface JXPanelDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (assign) long long panelId;
 @property (strong) NSDictionary* mediaGrants; // host 模式 → NSSet（camera/microphone）
+// ---- 文件选择（webView:runOpenPanelWithParameters:…）----
+// uploadURLs 是 Go 侧为「紧接着这一次点击」登记的程序化文件清单（browser_click
+// 的 upload_files）；uploadState：0=无登记 1=待消费 2=已消费。没有登记时走人类
+// 路径——真弹 NSOpenPanel，用户在右栏手动选文件的能力必须保留。
+@property (strong) NSArray* uploadURLs;
+@property (assign) int uploadState;
+@property (assign) int uploadUsed;    // 真正交给页面的个数
+@property (assign) int uploadDropped; // 因页面只接受单选而被丢掉的个数
+@property (strong) NSOpenPanel* openPanel; // 人类路径的在途面板（导航/关闭时收掉）
+- (void)jxDropPendingUpload; // 丢弃程序化清单并收掉在途面板（导航/关闭共用）
 @end
 @implementation JXPanelDelegate
 - (void)webView:(WKWebView*)wv didFinishNavigation:(WKNavigation*)nav {
@@ -162,6 +181,86 @@ static const void* gPanelDLKey = &gPanelDLKey;
 		if (ok) break;
 	}
 	decisionHandler(ok ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);
+}
+
+// ---- 文件选择：页面要「选文件」时由我们决定给什么 ----
+//
+// 不弹系统面板是产品语义：AI 驱动的浏览器里，弹面板＝把活推回给人。所以页面
+// 触发 <input type=file> 时，我们把 browser_click 随那次点击登记好的本地文件
+// 直接交回去（WebKit 自己读字节，不经 Go 内存）。
+//
+// 三条纪律（都是踩坑点，踩了不会报错、只会「页面永远等」）：
+//   1) completionHandler 必须异步回调（下一轮 runloop）且只调一次——WebKit 对
+//      在 delegate 栈上同步回调敏感，重复回调会让页面重复触发 change；
+//   2) 取消/给不出文件一律回 @[]（空数组，不是 nil）——nil 在 WebKit 里表示
+//      「未处理」，页面会一直挂着；
+//   3) 跨源子 frame 的请求一律拒绝：面板加载任意站点，别让第三方 iframe 借
+//      我们的通道拿到文件（这就是面板这一侧唯一的「来源校验」）。
+// 生命周期：导航开始（新文档＝旧请求作废）、面板关闭（delegate 即将释放）都要
+// 把在途请求收成 @[]，否则 handler 悬挂、页面等不到结果。
+- (void)webView:(WKWebView*)wv runOpenPanelWithParameters:(WKOpenPanelParameters*)params
+        initiatedByFrame:(WKFrameInfo*)frame
+        completionHandler:(void (^)(NSArray<NSURL*>*))completionHandler {
+	__block BOOL called = NO;
+	void (^once)(NSArray<NSURL*>*) = ^(NSArray<NSURL*>* urls) {
+		if (called) return;
+		called = YES;
+		completionHandler(urls != nil ? urls : @[]);
+	};
+	if (!jx_same_origin_frame(frame, wv)) {
+		NSLog(@"[macapp] 拒绝跨源子 frame 的文件选择请求（origin=%@ top=%@，回空清单）",
+			frame.securityOrigin, wv.URL);
+		dispatch_async(dispatch_get_main_queue(), ^{ once(@[]); });
+		return;
+	}
+	if (self.uploadState == 1) { // 程序化清单：一次性，本次点击专享
+		NSArray* list = self.uploadURLs != nil ? self.uploadURLs : @[];
+		self.uploadURLs = nil;
+		int dropped = 0;
+		if (!params.allowsMultipleSelection && list.count > 1) {
+			dropped = (int)list.count - 1;
+			list = @[[list objectAtIndex:0]]; // 页面只收一个：取第一个，其余如实记丢弃
+		}
+		self.uploadState = 2;
+		self.uploadUsed = (int)list.count;
+		self.uploadDropped = dropped;
+		NSLog(@"[macapp] 程序化交出 %d 个文件给页面（丢弃 %d）", self.uploadUsed, dropped);
+		dispatch_async(dispatch_get_main_queue(), ^{ once(list); });
+		return;
+	}
+	// 人类路径：真弹系统面板（用户在右栏手动上传的能力）
+	NSOpenPanel* panel = [[NSOpenPanel alloc] init];
+	panel.canChooseFiles = YES;
+	if (@available(macOS 10.13.4, *)) { // allowsDirectories 在这之前不存在
+		panel.canChooseDirectories = params.allowsDirectories;
+	}
+	panel.allowsMultipleSelection = params.allowsMultipleSelection;
+	self.openPanel = panel;
+	[panel beginWithCompletionHandler:^(NSModalResponse resp) {
+		NSArray* urls = (resp == NSModalResponseOK) ? panel.URLs : @[];
+		self.openPanel = nil;
+		once(urls);
+	}];
+}
+
+// 导航开始：上一份文档的文件选择请求作废（新文档的页面不该收到旧请求的文件）。
+- (void)webView:(WKWebView*)wv didStartProvisionalNavigation:(WKNavigation*)nav {
+	[self jxDropPendingUpload];
+}
+
+// 丢弃程序化清单 + 收掉在途面板。收面板会触发 begin 的 completion（结果非 OK），
+// 挂着的 handler 因此收到 @[]——不会悬挂。
+- (void)jxDropPendingUpload {
+	if (self.uploadState == 1) {
+		self.uploadState = 0;
+		self.uploadURLs = nil;
+	}
+	NSOpenPanel* panel = self.openPanel;
+	self.openPanel = nil;
+	if (panel != nil) {
+		[panel cancel:nil];
+		[panel close];
+	}
 }
 @end
 
@@ -321,6 +420,25 @@ static NSString* br_json_of(id obj) {
 
 // evaluateJavaScript（发起须主线程；completionHandler 在主线程回）。
 // err=1 时 json 字段为错误描述。
+//
+// 错误文本要走 userInfo 里的 WKJavaScriptExceptionMessage：localizedDescription
+// 对 JS 异常只说「A JavaScript exception occurred」，页面抛的什么、在哪一行全丢
+// （JSON 序列化失败之类还会给一句彻底的废话）。附带行号便于定位。
+static NSString* br_js_error_text(NSError* error) {
+	NSDictionary* info = error.userInfo;
+	NSString* msg = [info objectForKey:@"WKJavaScriptExceptionMessage"];
+	NSNumber* line = [info objectForKey:@"WKJavaScriptExceptionLineNumber"];
+	if (msg == nil || ![msg isKindOfClass:[NSString class]] || msg.length == 0) {
+		msg = error.localizedDescription;
+		if (msg == nil) msg = @"";
+		return msg;
+	}
+	if (line != nil && [line isKindOfClass:[NSNumber class]]) {
+		return [NSString stringWithFormat:@"%@（第 %d 行）", msg, line.intValue];
+	}
+	return msg;
+}
+
 void br_panel_eval_js(long long panelId, const char* js, long long callId) {
 	WKWebView* wv = (WKWebView*)tableGet(panelId);
 	if (wv == nil) {
@@ -331,8 +449,7 @@ void br_panel_eval_js(long long panelId, const char* js, long long callId) {
 	[wv evaluateJavaScript:src completionHandler:^(id result, NSError* error) {
 		NSString* j = nil;
 		if (error != nil) {
-			j = error.localizedDescription;
-			if (j == nil) j = @"";
+			j = br_js_error_text(error);
 		} else {
 			j = br_json_of(result);
 		}
@@ -342,14 +459,32 @@ void br_panel_eval_js(long long panelId, const char* js, long long callId) {
 	}];
 }
 
-// takeSnapshot（可视区 PNG；发起须主线程）。失败走结果通道（描述文本）。
-void br_panel_snapshot(long long panelId, long long callId) {
+// takeSnapshot（发起须主线程）。hasRect=1 时按 rect（CSS 点，文档坐标）截
+// 指定区域——整页截图就是这么做的：先在页面里量 scrollWidth/scrollHeight，
+// 再把整幅矩形交进来（WebKit 自己渲染视口外的部分，不需要我们滚动拼接）。
+// snapWidth>0 时等比缩放到该输出宽度（防超长页出一张几百 MB 的图）；
+// afterUpdates=1 先等一轮渲染再截（刚改完 DOM 立刻截图时避免截到旧帧，macOS
+// 10.15+）。失败走结果通道（描述文本）。
+void br_panel_snapshot_opts(long long panelId, int hasRect,
+                            double rx, double ry, double rw, double rh,
+                            double snapWidth, int afterUpdates, long long callId) {
 	WKWebView* wv = (WKWebView*)tableGet(panelId);
 	if (wv == nil) {
 		goMacappPanelResult(callId, 1, "");
 		return;
 	}
-	[wv takeSnapshotWithConfiguration:nil completionHandler:^(NSImage* image, NSError* error) {
+	WKSnapshotConfiguration* cfg = nil;
+	if (hasRect || snapWidth > 0 || afterUpdates) {
+		cfg = [[WKSnapshotConfiguration alloc] init];
+		if (hasRect) cfg.rect = CGRectMake(rx, ry, rw, rh);
+		if (snapWidth > 0) cfg.snapshotWidth = [NSNumber numberWithDouble:snapWidth];
+		if (afterUpdates) {
+			// afterScreenUpdates 只在 10.15+ 存在（面板本身 14+ 才用独立 store，
+			// 但老系统也得能跑）
+			if (@available(macOS 10.15, *)) cfg.afterScreenUpdates = YES;
+		}
+	}
+	[wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage* image, NSError* error) {
 		if (error != nil || image == nil) {
 			NSString* msg = error.localizedDescription;
 			char* s = strdup(msg != nil ? msg.UTF8String : "");
@@ -362,6 +497,7 @@ void br_panel_snapshot(long long panelId, long long callId) {
 			goMacappPanelResult(callId, 1, "");
 			return;
 		}
+		// 编码必须走 NSBitmapImageRep：mac 的 NSImage 没有 UIImage 的 pngData()
 		NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
 		NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 		if (png == nil || png.length == 0) {
@@ -373,6 +509,77 @@ void br_panel_snapshot(long long panelId, long long callId) {
 	}];
 }
 
+// br_panel_snapshot 可视区截图（旧签名，等同 opts 全零）。
+void br_panel_snapshot(long long panelId, long long callId) {
+	br_panel_snapshot_opts(panelId, 0, 0, 0, 0, 0, 0, 0, callId);
+}
+
+// ---- 文件选择：Go 侧登记要交给页面的本地文件 ----
+//
+// 时机很要紧：登记必须落在「那次点击」之前（Go 侧按主队列 FIFO 先投 set 再投
+// eval，顺序天然成立），页面在点击处理中同步触发 runOpenPanel 时正好取到它。
+// 清单一次性——被紧随的那一次请求消费掉，不会流到页面后来的别的 file input。
+static BOOL jx_same_origin_frame(WKFrameInfo* frame, WKWebView* wv) {
+	if (frame == nil || frame.isMainFrame) return YES;
+	WKSecurityOrigin* o = frame.securityOrigin;
+	NSURL* u = wv.URL;
+	if (o == nil || u == nil) return NO;
+	NSString* proto = u.scheme != nil ? u.scheme : @"";
+	NSString* host = u.host != nil ? u.host : @"";
+	int port = u.port != nil ? (int)u.port.intValue : 0;
+	return [o.protocol isEqualToString:proto] && [o.host isEqualToString:host] && (int)o.port == port;
+}
+
+// br_panel_set_upload 登记下一次文件选择要交出的文件（JSON 字符串数组；空数组
+// ＝明确取消，页面收到空清单——与用户点「取消」等价）。
+void br_panel_set_upload(long long panelId, const char* pathsJSON) {
+	@autoreleasepool {
+		WKWebView* wv = (WKWebView*)tableGet(panelId);
+		if (wv == nil) return;
+		JXPanelDelegate* d = objc_getAssociatedObject(wv, gPanelNavKey);
+		if (d == nil) return;
+		NSString* src = [NSString stringWithUTF8String:(pathsJSON != NULL ? pathsJSON : "[]")];
+		NSData* data = [src dataUsingEncoding:NSUTF8StringEncoding];
+		NSArray* arr = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+		NSMutableArray* urls = [NSMutableArray array];
+		for (id p in arr) {
+			if (![p isKindOfClass:[NSString class]] || [p length] == 0) continue;
+			[urls addObject:[NSURL fileURLWithPath:(NSString*)p]];
+		}
+		d.uploadURLs = urls;
+		d.uploadState = 1;
+		d.uploadUsed = 0;
+		d.uploadDropped = 0;
+	}
+}
+
+// br_panel_clear_upload 丢弃尚未被消费的登记（点击收尾用；导航/关闭另有收口）。
+void br_panel_clear_upload(long long panelId) {
+	@autoreleasepool {
+		WKWebView* wv = (WKWebView*)tableGet(panelId);
+		if (wv == nil) return;
+		JXPanelDelegate* d = objc_getAssociatedObject(wv, gPanelNavKey);
+		if (d == nil) return;
+		if (d.uploadState == 1) {
+			d.uploadState = 0;
+			d.uploadURLs = nil;
+		}
+	}
+}
+
+// br_panel_upload_state 读登记结果：返回 0=无登记/已丢弃 1=页面还没来取
+// 2=已取用；used/dropped 写交出与丢弃的个数（主线程调用）。
+int br_panel_upload_state(long long panelId, int* used, int* dropped) {
+	WKWebView* wv = (WKWebView*)tableGet(panelId);
+	JXPanelDelegate* d = wv != nil ? objc_getAssociatedObject(wv, gPanelNavKey) : nil;
+	if (used != NULL) *used = 0;
+	if (dropped != NULL) *dropped = 0;
+	if (d == nil) return 0;
+	if (used != NULL) *used = d.uploadUsed;
+	if (dropped != NULL) *dropped = d.uploadDropped;
+	return d.uploadState;
+}
+
 // br_panel_close 拆面板（主线程）：反挂 delegate（weak 引用，不反挂的话
 // 导航/下载回调会在关闭语义之后继续发生）→ 摘视图 → 停加载 → 移除表项
 // （ARC 释放 WKWebView，其 WebContent 进程由 WebKit 异步带退；delegate 随
@@ -381,6 +588,10 @@ void br_panel_close(long long panelId) {
 	@autoreleasepool {
 		WKWebView* wv = (WKWebView*)tableGet(panelId);
 		if (wv == nil) return;
+		// 在途的文件选择请求先收成 @[]（delegate 马上要释放，不收回来的话页面
+		// 的 completionHandler 永远等不到结果）
+		JXPanelDelegate* d = objc_getAssociatedObject(wv, gPanelNavKey);
+		if (d != nil) [d jxDropPendingUpload];
 		[wv setNavigationDelegate:nil];
 		[wv setUIDelegate:nil];
 		[wv removeFromSuperview];
@@ -418,6 +629,53 @@ void br_panel_store_remove(const char* uuid) {
 // 守卫时这条还兜得住）。
 int br_panel_ax_trusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
 
+// 屏幕录制（Screen Capture）授权预检：/api/status 的「系统权限」区块与设置页
+// 一键跳转的数据源。CGPreflightScreenCaptureAccess（macOS 10.15+）是纯查询
+// 形态——只报告状态、不弹授权窗（弹窗的是 CGRequestScreenCaptureAccess，
+// 刻意不用：探测必须零打扰）。走 dlsym 而不是直接调符号：符号在 10.15 之前
+// 的系统上不存在，硬链接会在老机器上启动崩溃；解析不到返回 -1（调用方按
+// 「未知」渲染，不误报未授权——与 AxTrusted 的 fail closed 语义区分开）。
+typedef bool (*scPreflightFn)(void);
+int br_panel_screencapture_preflight(void) {
+	static scPreflightFn fn = NULL;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ fn = (scPreflightFn)dlsym(RTLD_DEFAULT, "CGPreflightScreenCaptureAccess"); });
+	if (fn == NULL) return -1;
+	return fn() ? 1 : 0;
+}
+
+// br_panel_screencapture_request 屏幕录制授权的主动申请形态：未授权时弹
+// 系统询问窗并等用户响应；已授权时立即返回 1 不打扰。调用时机只在用户点
+// 「立即申请」或安装后首次启动（permguide_darwin.go），与 preflight 的
+// 零打扰分工见 Go 侧 ScreenCaptureRequest 注释。同走 dlsym（老系统无符号
+// 返回 -1）。
+typedef bool (*scRequestFn)(void);
+int br_panel_screencapture_request(void) {
+	static scRequestFn fn = NULL;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ fn = (scRequestFn)dlsym(RTLD_DEFAULT, "CGRequestScreenCaptureAccess"); });
+	if (fn == NULL) return -1;
+	return fn() ? 1 : 0;
+}
+
+// br_gui_session 报告当前进程是否挂在「有用户登录的 GUI 会话」上。
+// 依据：CGSessionCopyCurrentDictionary()（CoreGraphics 公开 API）返回本
+// session 的属性字典，kCGSSessionOnConsoleKey 键为真＝有用户在 console
+// 登录；launchd headless / SSH 拉起的进程拿不到（字典 NULL 或无该键）。
+// 键名不在公开头里（私有常量），但值就是字面量本身，直接按字面量取。
+// 用途（tccguard_darwin.go P0-2）：TCC 授权弹窗只显示在 GUI 会话上，无
+// GUI 时弹窗必然无人可点、open 会无限阻塞——读守卫据此快速失败，不等
+// 5 秒超时。
+int br_gui_session(void) {
+	CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+	if (d == NULL) return 0;
+	CFNumberRef v = (CFNumberRef)CFDictionaryGetValue(d, CFSTR("kCGSSessionOnConsoleKey"));
+	int onConsole = 0;
+	if (v != NULL) CFNumberGetValue(v, kCFNumberIntType, &onConsole);
+	CFRelease(d);
+	return onConsole;
+}
+
 // CGEvent 鼠标事件投递（探针4 配方：post 到 kCGHIDEventTap，isTrusted=true）。
 // kind: 0=move 1=leftDown 2=leftUp。
 static void jx_post_mouse(double x, double y, int kind) {
@@ -434,8 +692,8 @@ static void jx_post_mouse(double x, double y, int kind) {
 // 「系统前台 app」分发——不前置会把键鼠事件发进用户正在用的别的应用（2026-12-11
 // 事故机理）。激活是异步的（AppleEvent 往返，要等主 runloop 转一圈才生效），
 // 所以拆成两段：本函数只发起激活立即返回；调用方（Go 侧）等 300ms 让 runloop
-// 空转处理完激活，再调 br_panel_click/br_panel_scroll（那边有 isActive+isKey
-// 的硬校验，没激活成功就报错不发——绝不把事件盲发进别的 app）。
+// 空转处理完激活，再调 br_panel_click（那边有 isActive+isKey 的硬校验，没激
+// 活成功就报错不发——绝不把事件盲发进别的 app）。
 void br_panel_activate(long long panelId, long long callId) {
 	@autoreleasepool {
 		WKWebView* wv = (WKWebView*)tableGet(panelId);
@@ -509,42 +767,6 @@ void br_panel_click(long long panelId, double cssX, double cssY, double iw, doub
 		jx_post_mouse(gx, gy, 1); // leftDown
 		usleep(80 * 1000);
 		jx_post_mouse(gx, gy, 2); // leftUp
-		goMacappPanelResult(callId, 0, "");
-	}
-}
-
-// br_panel_scroll 合成滚轮：光标先移到面板中心（滚轮按「光标下的可滚动区域」
-// 分发，光标在面板外会滚到别的视图），再 post 像素精度滚轮。
-// dx/dy 是 Web 语义的滚动量（dy>0=向下看新内容）；CG 滚轮 deltaY 与 Web
-// wheel deltaY 符号相反（正=内容向上），这里取负。前台校验同 click。
-void br_panel_scroll(long long panelId, double dx, double dy, long long callId) {
-	@autoreleasepool {
-		WKWebView* wv = (WKWebView*)tableGet(panelId);
-		if (wv == nil) { goMacappPanelResult(callId, 1, "面板不存在"); return; }
-		if (!AXIsProcessTrusted()) {
-			goMacappPanelResult(callId, 1, "需要辅助功能授权才能模拟点击/输入");
-			return;
-		}
-		if (!jx_panel_ready(wv)) {
-			goMacappPanelResult(callId, 1, "面板窗口未在前台（激活未完成），为防误伤已取消合成");
-			return;
-		}
-		NSRect vb = [wv bounds];
-		NSWindow* win = [wv window];
-		NSPoint c = NSMakePoint(vb.size.width / 2, vb.size.height / 2);
-		NSPoint inWin = [wv convertPoint:c toView:nil];
-		NSRect scr = [win convertRectToScreen:NSMakeRect(inWin.x, inWin.y, 0, 0)];
-		NSScreen* main = [NSScreen mainScreen];
-		double gx = scr.origin.x;
-		double gy = main.frame.origin.y + main.frame.size.height - scr.origin.y;
-		jx_post_mouse(gx, gy, 0);
-		usleep(30 * 1000);
-		CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2,
-			(int32_t)-dy, (int32_t)-dx); // wheelCount=2：wheel1=纵向 wheel2=横向
-		if (e != NULL) {
-			CGEventPost(kCGHIDEventTap, e);
-			CFRelease(e);
-		}
 		goMacappPanelResult(callId, 0, "");
 	}
 }
@@ -699,6 +921,7 @@ void jx_main_wv_size_refresh(void) {
 import "C"
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -792,11 +1015,69 @@ func PanelEvalJS(id int64, js string) (<-chan PanelResult, func()) {
 
 // PanelSnapshot 截面板可视区 PNG（发起经主队列投递；同 PanelEvalJS 的等待纪律）。
 func PanelSnapshot(id int64) (<-chan PanelResult, func()) {
+	return PanelSnapshotWith(id, SnapshotOptions{})
+}
+
+// PanelSnapshotWith 带参数截图（整页/缩放/等渲染）。同 PanelSnapshot 的等待纪律。
+func PanelSnapshotWith(id int64, o SnapshotOptions) (<-chan PanelResult, func()) {
 	ch, callId := panelCallNew()
 	DispatchAsync(func() {
-		C.br_panel_snapshot(C.longlong(id), C.longlong(callId))
+		hasRect := C.int(0)
+		var rx, ry, rw, rh C.double
+		if o.Rect != nil {
+			hasRect = 1
+			rx, ry, rw, rh = C.double(o.Rect[0]), C.double(o.Rect[1]), C.double(o.Rect[2]), C.double(o.Rect[3])
+		}
+		au := C.int(0)
+		if o.AfterScreenUpdates {
+			au = 1
+		}
+		C.br_panel_snapshot_opts(C.longlong(id), hasRect, rx, ry, rw, rh,
+			C.double(o.Width), au, C.longlong(callId))
 	})
 	return ch, panelCallForgetFn(callId)
+}
+
+// PanelSetUpload 登记「紧接着这一次点击」要交给页面文件选择框的本地文件
+// （空清单＝明确取消，页面收到空数组）。调用方须保证随后立刻发起那次点击：
+// 两者都经主队列投递，FIFO 顺序天然成立；清单一次性，被紧随的那一次
+// runOpenPanel 消费（导航或面板关闭时丢弃）。
+//
+// C 字符串必须在投递的闭包里创建并释放：在闭包外 CString + defer free 的话，
+// 闭包真正执行时那块内存早被释放了（读到的内容全看运气）。
+func PanelSetUpload(id int64, paths []string) {
+	b, err := json.Marshal(paths)
+	if err != nil {
+		return
+	}
+	s := string(b)
+	DispatchAsync(func() {
+		cs := C.CString(s)
+		defer C.free(unsafe.Pointer(cs))
+		C.br_panel_set_upload(C.longlong(id), cs)
+	})
+}
+
+// PanelClearUpload 丢弃未被消费的登记（点击收尾用）。
+func PanelClearUpload(id int64) {
+	DispatchAsync(func() { C.br_panel_clear_upload(C.longlong(id)) })
+}
+
+// PanelUploadState 读登记结果（主线程往返）：state 0=无登记/已丢弃 1=页面还没
+// 来取 2=已取用；used/dropped 是真正交出的个数与因页面只收单选而丢掉的个数。
+func PanelUploadState(id int64) (state, used, dropped int) {
+	done := make(chan [3]int, 1)
+	DispatchAsync(func() {
+		var u, d C.int
+		st := int(C.br_panel_upload_state(C.longlong(id), &u, &d))
+		done <- [3]int{st, int(u), int(d)}
+	})
+	select {
+	case r := <-done:
+		return r[0], r[1], r[2]
+	case <-time.After(5 * time.Second):
+		return 0, 0, 0
+	}
 }
 
 // PanelClose 拆面板（经主队列投递；正常关闭路径用）。
@@ -832,6 +1113,39 @@ func RemovePanelStore(uuid string) {
 // 见 browser_panel_darwin.go 的守卫）。任意 goroutine 可调（纯查询）。
 func AxTrusted() bool { return C.br_panel_ax_trusted() != 0 }
 
+// ScreenCapturePreflight 报告屏幕录制（Screen Capture）授权状态——cua 截屏
+// 的硬前置，/api/status 的 sysperms 字段数据源。known=false 表示查询不了
+// （老系统无符号，dlsym 解析不到）：界面按「未知」渲染，不误报未授权。
+// 纯查询、不触发任何系统弹窗（预检形态，见 C 侧注释）。任意 goroutine 可调。
+func ScreenCapturePreflight() (granted, known bool) {
+	v := int(C.br_panel_screencapture_preflight())
+	return v == 1, v >= 0
+}
+
+// ScreenCaptureRequest 主动申请屏幕录制授权：未授权时弹系统询问窗（等用户
+// 响应才返回），已授权时立即返回 true 不打扰——与 Preflight 的分工：探测零
+// 打扰（status 现查），申请只在用户点「立即申请」/安装后首启触发时调
+// （permguide_darwin.go）。known=false＝老系统无该符号（查不了）。注意：
+// 用户点了「允许」后 macOS 仍要求本进程重启才真正开始捕获（系统规定），
+// 界面文案如实体提示。
+func ScreenCaptureRequest() (granted, known bool) {
+	v := int(C.br_panel_screencapture_request())
+	return v == 1, v >= 0
+}
+
+// PermProbeSupported 本构建能否查询系统授权状态：带壳（cgo）构建可以；
+// 无壳（CGO_ENABLED=0）桩返回 false——/api/status 据此区分「未授权」与
+// 「查询不了」，不把后者误报成前者。
+const PermProbeSupported = true
+
+// HasGUISession 报告当前进程是否挂在「有用户登录的 GUI 会话」上——TCC
+// 授权弹窗只显示在 GUI 会话上，无 GUI（launchd 后台/SSH 拉起）时弹窗无人
+// 可点、触发 TCC 的 open 会无限阻塞。读守卫（tccguard_darwin.go P0-2）
+// 据此把超时缩短到亚秒级快速失败，不等 5 秒。依据见 C 侧 br_gui_session
+// 注释（CGSessionCopyCurrentDictionary 的 kCGSSessionOnConsoleKey）。
+// 任意 goroutine 可调（纯查询，无 GUI 时立即返回）。
+func HasGUISession() bool { return C.br_gui_session() != 0 }
+
 // PanelActivate 把面板窗口提到前台（激活+key window）。激活是异步的（要等主
 // runloop 转一圈），所以与事件合成拆两段：调用方 activate → 等 300ms（此时主
 // 线程空转、激活事件处理完）→ PanelClick/PanelScroll（那边有前台硬校验，没
@@ -853,16 +1167,6 @@ func PanelClick(id int64, cssX, cssY, iw, ih float64) (<-chan PanelResult, func(
 	DispatchAsync(func() {
 		C.br_panel_click(C.longlong(id), C.double(cssX), C.double(cssY),
 			C.double(iw), C.double(ih), C.longlong(callId))
-	})
-	return ch, panelCallForgetFn(callId)
-}
-
-// PanelScroll 合成滚轮（dx/dy 为 Web 语义滚动量，dy>0=向下）。光标先移到
-// 面板中心再发滚轮（滚轮按光标位置分发）。等待纪律同 PanelClick。
-func PanelScroll(id int64, dx, dy float64) (<-chan PanelResult, func()) {
-	ch, callId := panelCallNew()
-	DispatchAsync(func() {
-		C.br_panel_scroll(C.longlong(id), C.double(dx), C.double(dy), C.longlong(callId))
 	})
 	return ch, panelCallForgetFn(callId)
 }
@@ -892,9 +1196,11 @@ func PanelInsertText(id int64, text string) error {
 // ["camera","microphone"]}]）。主线程投递，立即生效（mac 面板无 Preferences
 // 文件，不需要像 Chromium 形态那样重启实例）。
 func PanelSetGrants(id int64, grantsJSON string) {
-	cj := C.CString(grantsJSON)
-	defer C.free(unsafe.Pointer(cj))
+	// C 字符串在闭包里创建（投递的闭包晚于本函数返回执行，外面 CString + defer
+	// free 会读到已释放内存——同 PanelSetUpload 的坑）
 	DispatchAsync(func() {
+		cj := C.CString(grantsJSON)
+		defer C.free(unsafe.Pointer(cj))
 		C.br_panel_set_grants(C.longlong(id), cj)
 	})
 }

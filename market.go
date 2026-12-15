@@ -91,7 +91,7 @@ type marketEntryOut struct {
 	// 的一律转成更新申请，客户端判错了也只是按钮文案不同，服务端消息会说明结果）。
 	Mine bool `json:"mine,omitempty"`
 	// CanRequest 可提交更新申请：已安装、非本人条目、清单带版本号（申请要基于一个市场
-	// 版本提出）。MCP 条目不走客户端上传，恒为 false。
+	// 版本提出）。四类一致（MCP 2026-12-14 补上客户端上传后也走同一条更新申请）。
 	CanRequest bool `json:"canRequest,omitempty"`
 	// Downgrade 清单版本低于本机记账版本（服务端回滚/撤回后清单指回旧版）：客户端要
 	// 跟着退，按钮文案显示「回退」而不是「更新」。版本号不是 SemVer 时比不出方向，按升级处理。
@@ -425,7 +425,7 @@ func (a *App) decorateEntries(typ string, in []marketEntryIn, recs map[string]ma
 			}
 		}
 		o.Mine = me != "" && e.Owner == me
-		o.CanRequest = typ != "mcp" && o.Installed && !o.Mine && e.Version != ""
+		o.CanRequest = o.Installed && !o.Mine && e.Version != ""
 		out = append(out, o)
 	}
 	return out
@@ -474,6 +474,10 @@ func (a *App) marketDownloadZip(zipURL string, e marketEntryIn) (zipPath string,
 }
 
 // findRootWith 在解压目录里找包含目标文件的根（根上或唯一子目录）。
+// __MACOSX（ditto 塞进 zip 的 AppleDouble 资源叉目录）不算业务子目录——
+// 不忽略它会把「唯一子目录」判定顶掉，根部永远找不到（实测 2026-12-13：
+// ditto --sequesterRsrc 打的 mac 运行时包被 darwinRuntimeBlockReject 拒掉，
+// 原因就是 __MACOSX 与 _runtime 并列）。
 func findRootWith(dir, file string) (string, error) {
 	if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
 		return dir, nil
@@ -484,7 +488,7 @@ func findRootWith(dir, file string) (string, error) {
 	}
 	subs := []string{}
 	for _, en := range entries {
-		if en.IsDir() && !strings.HasPrefix(en.Name(), ".") {
+		if en.IsDir() && !strings.HasPrefix(en.Name(), ".") && en.Name() != "__MACOSX" {
 			subs = append(subs, en.Name())
 		}
 	}
@@ -498,7 +502,7 @@ func findRootWith(dir, file string) (string, error) {
 }
 
 // installMarketSkillZip 装一个市场技能 zip 到 技能/user/<id>/（手动安装与
-// autoUpdateMarketSkills 共用；zip 由调用方经 marketDownloadZip 过 sha256 校验）。
+// autoUpdateMarketItems 共用；zip 由调用方经 marketDownloadZip 过 sha256 校验）。
 // 更新走「新版先装到旁边、再两次换名」：解压与复制全在 技能/user/.<id>.new 里做完
 // （期间旧版原位可用），然后 旧目录→.<id>.bak、.new→<id>、删 .bak，任一步失败都
 // 把旧目录换回来——「技能不在位」的窗口从整段解压缩缩到两次 rename，无人值守的
@@ -745,86 +749,93 @@ func (a *App) handleMarketInstall(w http.ResponseWriter, r *http.Request) {
 
 	var rec marketInstallRec
 	resp := map[string]any{"ok": 1, "type": body.Type, "id": entry.ID, "name": entry.Name, "version": entry.Version}
-	switch body.Type {
-	case "skill":
-		ent, err := a.installMarketSkillZip(entry, zipPath)
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		rec = marketInstallRec{Version: entry.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339), SHA256: entry.SHA256}
-		resp["skill"] = ent
-	case "component":
-		tmp, err := os.MkdirTemp("", "jxmkc-")
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		defer os.RemoveAll(tmp)
-		if err := unzip(zipPath, tmp); err != nil {
-			writeErr(w, 400, "解压失败: "+err.Error())
-			return
-		}
-		root, err := findRootWith(tmp, "manifest.json")
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		rec, err = a.installMarketComponent(entry, root)
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		resp["components"] = a.Components.List()
-	case "plugin":
-		key, err := a.CCPlugins.ccInstallFromPath(zipPath, marketPluginHome) // 安装器直接吃 zip
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		rec = marketInstallRec{Version: entry.Version, Key: key, InstalledAt: time.Now().Format(time.RFC3339), SHA256: entry.SHA256}
-		resp["plugin"] = key
-	case "mcp":
-		// 解包读 mcp.json → 按行业三形态解析 → 注册为独立连接器（来源标
-		// market:<条目id>，卸载按来源整组注销）
-		tmp, err := os.MkdirTemp("", "jxmkm-")
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		defer os.RemoveAll(tmp)
-		if err := unzip(zipPath, tmp); err != nil {
-			writeErr(w, 400, "解压失败: "+err.Error())
-			return
-		}
-		root, err := findRootWith(tmp, "mcp.json")
-		if err != nil {
-			writeErr(w, 400, "包里缺少 mcp.json（不是有效的 MCP 连接器包）")
-			return
-		}
-		data, err := os.ReadFile(filepath.Join(root, "mcp.json"))
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		defs, err := parseMCPServersDoc(data, entry.ID)
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		names, err := a.MCPServers.UpsertFromDefs(defs, "market:"+entry.ID, entry.Name)
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		rec = marketInstallRec{Version: entry.Version, Key: strings.Join(names, ","), InstalledAt: time.Now().Format(time.RFC3339)}
-		resp["servers"] = names
+	rec, extra, err := a.installMarketEntry(entry, body.Type, zipPath)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	for k, v := range extra {
+		resp[k] = v
 	}
 	if err := a.saveMarketRec(body.Type, entry.ID, rec); err != nil {
 		log.Printf("[市场] 安装记账落盘失败（安装本身已成功）: %v", err)
 	}
 	a.reportMarketInstall(raw, body.Type, entry) // 安装成功上报（失败静默，不影响安装结果）
 	writeJSON(w, 200, resp)
+}
+
+// installMarketEntry 把一份已下载并校验过的包装进本机（四类共用）：手动「安装 /
+// 更新」与每小时自动更新走的都是这一条——装法只有一份，四类不许各写一套。
+// 返回安装记账与响应里额外要带的字段（技能条目 / 组件清单 / 插件 key / 注册的
+// 连接器名）。zipPath 由调用方负责清理。
+func (a *App) installMarketEntry(entry marketEntryIn, typ, zipPath string) (marketInstallRec, map[string]any, error) {
+	extra := map[string]any{}
+	now := func() string { return time.Now().Format(time.RFC3339) }
+	switch typ {
+	case "skill":
+		ent, err := a.installMarketSkillZip(entry, zipPath)
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		extra["skill"] = ent
+		return marketInstallRec{Version: entry.Version, Key: ent.ID, InstalledAt: now(), SHA256: entry.SHA256}, extra, nil
+	case "component":
+		tmp, err := os.MkdirTemp("", "jxmkc-")
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		defer os.RemoveAll(tmp)
+		if err := unzip(zipPath, tmp); err != nil {
+			return marketInstallRec{}, nil, fmt.Errorf("解压失败: %w", err)
+		}
+		root, err := findRootWith(tmp, "manifest.json")
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		rec, err := a.installMarketComponent(entry, root)
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		extra["components"] = a.Components.List()
+		return rec, extra, nil
+	case "plugin":
+		key, err := a.CCPlugins.ccInstallFromPath(zipPath, marketPluginHome) // 安装器直接吃 zip
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		extra["plugin"] = key
+		return marketInstallRec{Version: entry.Version, Key: key, InstalledAt: now(), SHA256: entry.SHA256}, extra, nil
+	case "mcp":
+		// 解包读 mcp.json → 按行业三形态解析 → 注册为独立连接器（来源标
+		// market:<条目id>，卸载按来源整组注销）
+		tmp, err := os.MkdirTemp("", "jxmkm-")
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		defer os.RemoveAll(tmp)
+		if err := unzip(zipPath, tmp); err != nil {
+			return marketInstallRec{}, nil, fmt.Errorf("解压失败: %w", err)
+		}
+		root, err := findRootWith(tmp, "mcp.json")
+		if err != nil {
+			return marketInstallRec{}, nil, fmt.Errorf("包里缺少 mcp.json（不是有效的 MCP 连接器包）")
+		}
+		data, err := os.ReadFile(filepath.Join(root, "mcp.json"))
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		defs, err := parseMCPServersDoc(data, entry.ID)
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		names, err := a.MCPServers.UpsertFromDefs(defs, "market:"+entry.ID, entry.Name)
+		if err != nil {
+			return marketInstallRec{}, nil, err
+		}
+		extra["servers"] = names
+		return marketInstallRec{Version: entry.Version, Key: strings.Join(names, ","), InstalledAt: now()}, extra, nil
+	}
+	return marketInstallRec{}, nil, fmt.Errorf("不支持的市场类型 %q", typ)
 }
 
 // reportMarketInstall 向市场服务器上报一次成功安装（POST /api/market/report-install，
@@ -900,20 +911,61 @@ func (a *App) handleMarketUninstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-/* ---------- 企业技能包 / 工作流自动更新 ---------- */
+/* ---------- 企业技能包 / 工作流 / 组件 / 插件 / MCP 自动更新 ---------- */
 
 // marketAutoMu 自动更新防重入：手动「立即检查更新」与每小时轮询同拍触发时
-// 共享一轮（TryLock 跳过），避免同一技能被并发下载安装。
+// 共享一轮（TryLock 跳过），避免同一内容被并发下载安装。
 var marketAutoMu sync.Mutex
 
-// autoUpdateMarketSkills 企业技能包 / 工作流自动更新：checkUpdateOnce 每次检查客户端
-// 更新时顺带跑（每小时轮询、手动「立即检查」同一条路）。对比市场最新清单与
-// 安装记账（market_installed.json），已装且记账版本 ≠ 市场版本的技能自动下载
-// 新版覆盖安装——与手动点「更新」同一条链路（sha256 校验、装失败还原旧版、
-// 记账、上报服务端）。逐个更新、失败只记日志：单个技能失败不拖垮其他，下一
-// 轮检查自然重试；本地自建技能没有市场记账，天然不被触碰；市场不可达（如
-// 公司外用笔记本）也只是静默跳过，不影响客户端更新检查本身。
-func (a *App) autoUpdateMarketSkills() {
+// marketItemInstalled 本机是否装着市场条目（自动更新只更新「装着的东西」，
+// 手工删掉的不自动重装——与 decorateEntries 的判定口径一致）。
+func (a *App) marketItemInstalled(typ string, e marketEntryIn, rec marketInstallRec) bool {
+	switch typ {
+	case "skill":
+		userDir, err := a.userSkillsDir()
+		return err == nil && dirExists(filepath.Join(userDir, sanitizeSkillID(e.ID)))
+	case "component":
+		if a.Components == nil || a.Components.IsBuiltin(e.ID) {
+			return false // 内置组件随程序更新，市场不碰
+		}
+		if _, ok := a.Components.Manifest(e.ID); ok {
+			return true
+		}
+		if rec.Key != "" {
+			_, ok := a.Components.Manifest(rec.Key)
+			return ok
+		}
+		return false
+	case "plugin":
+		if a.CCPlugins == nil {
+			return false
+		}
+		if st, ok := a.CCPlugins.stateOf(e.ID + "@" + marketPluginHome); ok && st != nil && st.Version != "" {
+			return true
+		}
+		if rec.Key != "" {
+			st, ok := a.CCPlugins.stateOf(rec.Key)
+			return ok && st != nil && st.Version != ""
+		}
+		return false
+	case "mcp":
+		return a.MCPServers != nil && a.MCPServers.HasSource("market:"+e.ID)
+	}
+	return false
+}
+
+// autoUpdateMarketItems 市场已装内容自动更新（**四类一致**：技能 / 组件 / 插件 /
+// MCP）：checkUpdateOnce 每次检查客户端更新时顺带跑（每小时轮询、手动「立即检查」
+// 同一条路）。对比市场最新清单与安装记账（market_installed.json），已装且记账
+// 版本 ≠ 市场版本就自动下载新版覆盖安装——与手动点「更新」完全同一条链路
+// （installMarketEntry：sha256 校验、装失败保留旧版、记账、上报服务端）。
+// 逐个更新、失败只记日志：单个失败不拖垮其他，下一轮检查自然重试；本机自己
+// 装的东西没有市场记账，天然不被触碰；市场不可达（如公司外用笔记本）也只是
+// 静默跳过，不影响客户端更新检查本身。
+//
+// 唯一的类型差异是技能多一条「半小时内被用过就跳过」的护栏（怕改到正在跑的
+// 技能）；组件的内置项由 marketItemInstalled 直接排除。
+func (a *App) autoUpdateMarketItems() {
 	if !marketAutoMu.TryLock() {
 		return
 	}
@@ -924,48 +976,55 @@ func (a *App) autoUpdateMarketSkills() {
 	}
 	man, err := a.fetchMarketManifest(raw, true)
 	if err != nil {
-		log.Printf("[市场] 技能包更新检查失败（忽略，下轮再试）: %v", err)
+		log.Printf("[市场] 已装内容更新检查失败（忽略，下轮再试）: %v", err)
 		return
 	}
 	recs := a.loadMarketRecs()
-	userDir, uerr := a.userSkillsDir()
-	for _, e := range man.Skills {
-		rec, hasRec := recs["skill:"+e.ID]
-		if !hasRec || rec.Version == "" || rec.Version == e.Version {
-			continue
-		}
-		if uerr != nil || !dirExists(filepath.Join(userDir, sanitizeSkillID(e.ID))) {
-			continue // 记账在、目录没了（手动删过）：不自动重装，等用户自己决定
-		}
-		if a.skillRecentlyUsed(e.ID) {
-			log.Printf("[市场] 技能 %s 半小时内被用过，本轮不自动更新（下轮再试；手动更新不受限）", e.ID)
-			continue
-		}
-		zipURL, err := marketZipURL(raw, e.Zip)
-		if err != nil {
-			log.Printf("[市场] 技能 %s 新版 %s 地址不合法（忽略）: %v", e.ID, e.Version, err)
-			continue
-		}
-		zipPath, cleanup, err := a.marketDownloadZip(zipURL, e)
-		if err != nil {
-			log.Printf("[市场] 技能 %s 新版 %s 下载失败（忽略，下轮再试）: %v", e.ID, e.Version, err)
-			continue
-		}
-		ent, err := a.installMarketSkillZip(e, zipPath)
-		cleanup()
-		if err != nil {
-			log.Printf("[市场] 技能 %s 自动更新失败，已保留旧版 %s（下轮再试）: %v", e.ID, rec.Version, err)
-			continue
-		}
-		if err := a.saveMarketRec("skill", e.ID, marketInstallRec{Version: e.Version, Key: ent.ID, InstalledAt: time.Now().Format(time.RFC3339), SHA256: e.SHA256}); err != nil {
-			log.Printf("[市场] 技能 %s 更新记账落盘失败（更新本身已成功）: %v", e.ID, err)
-		}
-		a.reportMarketInstall(raw, "skill", e)
-		// 清单版本比本机低 = 服务端回滚/撤回了这一版，日志写明是回退而不是升级
-		if c, ok := compareVersions(e.Version, rec.Version); ok && c < 0 {
-			log.Printf("[市场] 技能 %s 已按市场回退 %s → %s", e.Name, rec.Version, e.Version)
-		} else {
-			log.Printf("[市场] 技能 %s 已自动更新 %s → %s", e.Name, rec.Version, e.Version)
+	groups := []struct {
+		typ  string
+		list []marketEntryIn
+	}{
+		{"skill", man.Skills}, {"component", man.Components}, {"plugin", man.Plugins}, {"mcp", man.Mcps},
+	}
+	for _, g := range groups {
+		for _, e := range g.list {
+			rec, hasRec := recs[g.typ+":"+e.ID]
+			if !hasRec || rec.Version == "" || rec.Version == e.Version {
+				continue
+			}
+			if !a.marketItemInstalled(g.typ, e, rec) {
+				continue // 记账在、本机已没有（手动删过）：不自动重装，等用户自己决定
+			}
+			if g.typ == "skill" && a.skillRecentlyUsed(e.ID) {
+				log.Printf("[市场] 技能 %s 半小时内被用过，本轮不自动更新（下轮再试；手动更新不受限）", e.ID)
+				continue
+			}
+			zipURL, err := marketZipURL(raw, e.Zip)
+			if err != nil {
+				log.Printf("[市场] %s %s 新版 %s 地址不合法（忽略）: %v", g.typ, e.ID, e.Version, err)
+				continue
+			}
+			zipPath, cleanup, err := a.marketDownloadZip(zipURL, e)
+			if err != nil {
+				log.Printf("[市场] %s %s 新版 %s 下载失败（忽略，下轮再试）: %v", g.typ, e.ID, e.Version, err)
+				continue
+			}
+			newRec, _, err := a.installMarketEntry(e, g.typ, zipPath)
+			cleanup()
+			if err != nil {
+				log.Printf("[市场] %s %s 自动更新失败，已保留旧版 %s（下轮再试）: %v", g.typ, e.ID, rec.Version, err)
+				continue
+			}
+			if err := a.saveMarketRec(g.typ, e.ID, newRec); err != nil {
+				log.Printf("[市场] %s %s 更新记账落盘失败（更新本身已成功）: %v", g.typ, e.ID, err)
+			}
+			a.reportMarketInstall(raw, g.typ, e)
+			// 清单版本比本机低 = 服务端回滚/撤回了这一版，日志写明是回退而不是升级
+			if c, ok := compareVersions(e.Version, rec.Version); ok && c < 0 {
+				log.Printf("[市场] %s %s 已按市场回退 %s → %s", g.typ, e.Name, rec.Version, e.Version)
+			} else {
+				log.Printf("[市场] %s %s 已自动更新 %s → %s", g.typ, e.Name, rec.Version, e.Version)
+			}
 		}
 	}
 }

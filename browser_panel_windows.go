@@ -427,11 +427,12 @@ func (p *browserPanel) createOnUI() error {
 	p.stateMu.Lock()
 	x, y, w, h := p.rectX, p.rectY, p.rectW, p.rectH
 	p.stateMu.Unlock()
-	if w < 64 {
-		w, x = 64, 0
-	}
-	if h < 64 {
-		h, y = 64, 0
+	if w < 8 || h < 8 {
+		// 没有舞台矩形（面板由导航/工具直接拉起，桌面前端右栏并未显示它）：
+		// 按默认视口出生。旧写法退化成 64x64 占位——页面按 64px 宽排版，远程
+		// 镜像也只截得到一张 64x64 的缩略图（老板报的「有传输但画面尺寸不对」）。
+		w, h = browserDefW, browserDefH
+		x, y = 0, 0
 	}
 	cls, _ := windows.UTF16PtrFromString("Static") // 系统控件类做中性容器
 	name, _ := windows.UTF16PtrFromString("JXBrowserPanel")
@@ -521,19 +522,25 @@ func (p *browserPanel) applyRectOnUI() {
 	p.stateMu.Lock()
 	x, y, w, h, visible := p.rectX, p.rectY, p.rectW, p.rectH, p.visible
 	ctl, hwnd := p.ctl, p.hwnd
-	p.stateMu.Unlock()
 	if ctl == nil || hwnd == 0 {
+		p.stateMu.Unlock()
 		return
 	}
+	if w < 8 || h < 8 {
+		// 尚无有效矩形（面板由导航/工具拉起、桌面前端右栏没显示它）：按默认视口
+		// 渲染，不用 64x64 占位——那种尺寸下页面按 64px 宽排版，远程镜像也只
+		// 截得到一张 64x64 的帧（「有传输但画面尺寸不对」的根因）。
+		w, h = browserDefW, browserDefH
+	}
+	// 控件真实视口就是落位尺寸（隐藏态也在渲染它）：State / 远程镜像的 vw、vh
+	// 始终与画面一致，不再出现隐藏或未布局时的 0。
+	p.cssW, p.cssH = clampInt(w, 1, 65535), clampInt(h, 1, 65535)
+	p.stateMu.Unlock()
 	if x < 0 {
 		x = 0
 	}
 	if y < 0 {
 		y = 0
-	}
-	if w < 8 || h < 8 {
-		// 尚无有效矩形（创建后首个矩形未到）：占位尺寸，反正在屏外
-		w, h = 64, 64
 	}
 	if !visible {
 		x, y = -32001, -32001 // 屏外；控件保持 IsVisible=true 继续出帧
@@ -733,7 +740,37 @@ func (p *browserPanel) navigate(raw string, allowFile bool) (string, string, err
 	p.stateMu.Lock()
 	url, title := p.url, p.title
 	p.stateMu.Unlock()
+	if title == "" {
+		title = p.waitTitleReady() // 标题事件滞后于 NavigationCompleted 一拍（对齐 mac 版同款兜底）
+	}
 	return url, title, nil
+}
+
+// waitTitleReady 导航收口后标题仍为空时的同步补读（上限 2 秒，每 250ms 一拍）：
+// WebView2 的 DocumentTitle 在 NavigationCompleted 后一拍才就绪，别把空标题带回
+// 给调用方（mac 版同款，见 browser_panel_darwin.go；验收缺陷①）。读完仍空如实
+// 返回空（页面可能真没有标题）；600ms 异步补读照旧负责工具栏标题刷新。
+func (p *browserPanel) waitTitleReady() string {
+	p.stateMu.Lock()
+	wv := p.wv
+	p.stateMu.Unlock()
+	if wv == nil {
+		return ""
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, t := p.uiReadNav()
+		if t != "" {
+			p.stateMu.Lock()
+			p.title = t
+			p.stateMu.Unlock()
+			return t
+		}
+		if !time.Now().Before(deadline) {
+			return ""
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func (p *browserPanel) NavAction(action string) error {
@@ -1034,6 +1071,70 @@ func (p *browserPanel) TypeInto(selector, text string, clear bool) error {
 	return nil
 }
 
+func (p *browserPanel) ClickAt(x, y float64, count int) error {
+	if x < 0 || y < 0 {
+		return fmt.Errorf("坐标不能为负: (%.1f, %.1f)（视口 CSS 像素，左上角为原点）", x, y)
+	}
+	if count < 1 {
+		count = 1
+	}
+	p.stateMu.Lock()
+	vw, vh := p.cssW, p.cssH
+	p.stateMu.Unlock()
+	if vw > 0 && vh > 0 && (x > float64(vw) || y > float64(vh)) {
+		return fmt.Errorf("坐标 (%.1f, %.1f) 超出视口 %dx%d（CSS 像素，左上角为原点）：按 browser_screenshot 的换算提示重新核对坐标", x, y, vw, vh)
+	}
+	p.showPointerAt(x, y)
+	if err := p.mouseAt("mouseMoved", x, y, nil); err != nil {
+		return err
+	}
+	for i := 1; i <= count; i++ {
+		if err := p.mouseAt("mousePressed", x, y, map[string]any{"button": "left", "clickCount": i}); err != nil {
+			return err
+		}
+		if err := p.mouseAt("mouseReleased", x, y, map[string]any{"button": "left", "clickCount": i}); err != nil {
+			return err
+		}
+		if i < count {
+			time.Sleep(60 * time.Millisecond)
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // 页面反应窗口（双击进入编辑态等）
+	return nil
+}
+
+func (p *browserPanel) TypeFocused(text string, clear bool) (string, error) {
+	js := fmt.Sprintf(focusedProbeJS, fmt.Sprintf("%t", clear))
+	v, err := p.Evaluate(js)
+	if err != nil {
+		return "", fmt.Errorf("探测聚焦元素失败: %w", err)
+	}
+	res, _ := v.(map[string]any)
+	ok, _ := res["ok"].(float64)
+	if ok != 1 {
+		why, _ := res["why"].(string)
+		if why == "" {
+			why = "聚焦元素不可输入"
+		}
+		return "", fmt.Errorf("输入失败：%s", why)
+	}
+	tag, _ := res["tag"].(string)
+	id, _ := res["id"].(string)
+	cls, _ := res["cls"].(string)
+	if text != "" {
+		// 整段注入（Input.insertText）：中文/输入法的正确路径，作用在当前聚焦元素
+		if _, err := p.callCDP("Input.insertText", map[string]any{"text": text}); err != nil {
+			return "", fmt.Errorf("输入失败: %w", err)
+		}
+	}
+	var cur string
+	if rv, rerr := p.Evaluate(focusedReadbackJS); rerr == nil {
+		cur, _ = rv.(string)
+	}
+	return fmt.Sprintf("已向当前聚焦元素 %s 输入 %d 个字符（整段注入）；当前值：%q",
+		focusedDesc(tag, id, cls), len([]rune(text)), cur), nil
+}
+
 func (p *browserPanel) Scroll(direction string, amount int) error {
 	if amount <= 0 {
 		amount = 5
@@ -1052,6 +1153,14 @@ func (p *browserPanel) Scroll(direction string, amount int) error {
 }
 
 func (p *browserPanel) Screenshot() ([]byte, error) {
+	// 面板未显示时如实报错：隐藏控件的可见区截图是无从谈起的小图（对齐 mac
+	// 版同款守卫，验收缺陷③），别装成功。
+	p.stateMu.Lock()
+	visible := p.visible
+	p.stateMu.Unlock()
+	if !visible {
+		return nil, errPanelHidden
+	}
 	raw, err := p.callCDP("Page.captureScreenshot", map[string]any{})
 	if err != nil {
 		return nil, err
@@ -1092,12 +1201,20 @@ func (p *browserPanel) CaptureFrame() ([]byte, error) {
 
 // SetViewport 桌面面板语义：视口=面板实际尺寸。宽度经 browser_resize 事件请
 // 前端让位（--content-w 调整），高度跟随右栏；矩形回流后 State 反映实际值。
+// 面板未显示时（右栏收起/浏览器视图未开）前端无从让位、矩形不会回流——如实
+// 报错指路，不广播后假装成功（对齐 mac 版同款守卫，验收缺陷②）。
 func (p *browserPanel) SetViewport(w, h int) error {
 	if w == 0 || h == 0 {
 		w, h = browserDefW, browserDefH
 	}
 	w = clampInt(w, browserMinSide, browserMaxW)
 	h = clampInt(h, browserMinSide, browserMaxH)
+	p.stateMu.Lock()
+	visible := p.visible
+	p.stateMu.Unlock()
+	if !visible {
+		return errPanelHidden
+	}
 	p.app.broadcast(Event{Type: "browser_resize", X: float64(w), Y: float64(h), SessionID: p.sid})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1133,8 +1250,17 @@ func (p *browserPanel) Started() bool {
 	return p.started && !p.closing
 }
 
+// Where 打开位置描述按面板真实状态说（对齐 mac 版；验收缺陷⑤：面板收起时
+// 旧文案仍称「用户可直接操作」，用户按提示去看是空的）：可见才说右栏面板，
+// 否则如实说后台实例并指路——页面与登录态都在，打开右栏即见。
 func (p *browserPanel) Where() string {
-	return "右栏「浏览器」面板（原生 Edge，用户可直接操作）"
+	p.stateMu.Lock()
+	visible := p.visible
+	p.stateMu.Unlock()
+	if visible {
+		return "右栏「浏览器」面板（原生 Edge，用户可直接操作）"
+	}
+	return "后台浏览器实例（右栏面板当前未显示——右栏收起或未打开「浏览器」视图；可在右侧栏打开查看，页面与登录态不受影响）"
 }
 
 // ---------- 关闭（真关：发退出指令 → 等浏览器进程退出 → 拆窗口） ----------

@@ -130,12 +130,16 @@ func resolveWindowsMCP(a *App) (string, []string, map[string]string, bool) {
 	if !fileExists(boot) {
 		return "", nil, nil, false
 	}
-	skills, err := a.SkillsDir()
-	if err != nil {
-		return "", nil, nil, false
+	// 共享运行时候选链（可写主目录 → 只读基线）：解释器复用技能区的便携
+	// 运行时，numpy/PIL/cryptography/pywin32 这些大件运行时里已有，不重复占体积
+	py := ""
+	for _, cand := range a.runtimeExeCandidates() {
+		if fileExists(cand) {
+			py = cand
+			break
+		}
 	}
-	py := filepath.Join(skills, "_runtime", "python", "python.exe")
-	if !fileExists(py) {
+	if py == "" {
 		return "", nil, nil, false
 	}
 	env := map[string]string{

@@ -1,10 +1,13 @@
 package main
 
-// 插话立即打断模型调用的隔离验收测试（用户 2026-11-03 需求）：
+// 插话打断模型调用 + 短工具不打断的隔离验收测试（用户 2026-11-03 需求，
+// 2026-12-15 工具段改为宽限打断，见 steer_tool_abort_test.go）：
 //
 //   模型调用中（流式思考/正文输出/重试等待）插话 → 立即掐断当前模型流，
 //   半截输出带打断标注落库，下一步带着插话重组上下文重新调模型；
-//   工具执行中插话 → 不打断，照旧等下一步调用模型前注入（现有行为，不回归）。
+//   工具执行中插话 → 先宽限（默认 5 秒）：短命令（本用例 ping 约 2 秒）正常
+//   跑完、在下一步调用模型前注入；超过宽限的长命令才被打断
+//   （测试见 steer_tool_abort_test.go）。
 //
 // 打断路径的完整链路走真实组件：executeRun → RunAgent → StreamChat →
 // httptest 假网关（第一次请求流一段正文后挂起到客户端断开，第二次请求正常
@@ -150,10 +153,10 @@ func TestSteerInterruptsModelStream(t *testing.T) {
 	t.Logf("链路验证：首次请求被掐断 → 半截落库 → 插话注入 → 重调模型（共 %d 次请求）", len(bodies))
 }
 
-// TestSteerDuringToolRunWaitsForNextStep 工具执行中插话：不打断工具，插话在
-// steer 队列里等待（服务端持有 = 前端虚线框的数据源），工具跑完才在下一步
-// 调用模型前注入落库、进入新请求。这是改造刻意保留的既有行为——打断只属于
-// 模型调用段，工具执行段的插话「等得起」。
+// TestSteerDuringToolRunWaitsForNextStep 工具执行中插话：短命令（ping 约 2 秒，
+// 在 5 秒宽限内）不打断工具，插话在 steer 队列里等待（服务端持有 = 前端虚线
+// 框的数据源），工具跑完才在下一步调用模型前注入落库、进入新请求。超宽限的
+// 长命令打断见 steer_tool_abort_test.go。
 func TestSteerDuringToolRunWaitsForNextStep(t *testing.T) {
 	var mu sync.Mutex
 	bodies := []string{}

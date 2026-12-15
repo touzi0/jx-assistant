@@ -21,14 +21,15 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
 // linuxPythonExe 技能解释器候选（按优先级），找不到返回空。
+// 可写主目录的 _runtime（运行时热更/装配落点）→ 只读源基线（随发行包
+// 分发，安装目录只读时只读共享）→ 系统 python3。
 func (a *App) linuxPythonExe() string {
-	if dir, err := a.SkillsDir(); err == nil {
-		if p := filepath.Join(dir, "_runtime", "linux", "bin", "python3"); fileExists(p) {
+	for _, p := range a.runtimeExeCandidates() {
+		if fileExists(p) {
 			return p
 		}
 	}
@@ -42,6 +43,8 @@ func (a *App) linuxPythonExe() string {
 }
 
 // ensureLinuxSkillRuntime 保证 Linux 技能解释器 + 依赖可用（幂等，结果进程级缓存）。
+// 解释器位于只读源（包内基线）时依赖补装走 --user（linuxPipInstall 的
+// systemExe 分支）：写基线 site-packages 必然失败于只读文件系统，绝不尝试。
 func (a *App) ensureLinuxSkillRuntime(modules, wheels []string, emit func(string)) (*pythonRuntime, error) {
 	exe := a.linuxPythonExe()
 	if exe == "" {
@@ -59,7 +62,7 @@ func (a *App) ensureLinuxSkillRuntime(modules, wheels []string, emit func(string
 		return py, nil
 	}
 	emit(fmt.Sprintf("正在为 Linux 运行时补装技能依赖（%s，走清华镜像）…", strings.Join(wheels, " ")))
-	if err := linuxPipInstall(exe, wheels, exe == "/usr/bin/python3"); err != nil {
+	if err := linuxPipInstall(exe, wheels, exe == "/usr/bin/python3" || a.exeInReadonlyRuntime(exe)); err != nil {
 		return nil, err
 	}
 	py.clearModuleCache()

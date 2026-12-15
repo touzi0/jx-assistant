@@ -343,13 +343,26 @@ func applyAnnounce(a *App, ann *announcePayload, server string, fromPublic bool)
 }
 
 // quotaEqual 两份额度快照是否一样（决定要不要落盘 + 广播刷新界面）。
+// AsOf 不参与：它是快照时间戳、每轮公告都会前移，比它会让「差异驱动」退化为
+// 每轮都写盘——数字（remain/used/points）不变就不算变化。QuotaError 参与：
+// 取不到余额的原因变了（如失联→恢复）要刷新显示。指针字段的 nil 与指向值
+// 是两种状态（取不到 ≠ 0），分开比。
 func quotaEqual(a, b *CompanyQuotaCfg) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Points == b.Points && a.RemainPoints == b.RemainPoints && a.UsedPoints == b.UsedPoints &&
+	return a.Points == b.Points && i64PtrEq(a.RemainPoints, b.RemainPoints) &&
+		i64PtrEq(a.UsedPoints, b.UsedPoints) &&
 		a.Period == b.Period && a.PeriodText == b.PeriodText && a.NextAt == b.NextAt &&
-		a.Unlimited == b.Unlimited && a.Status == b.Status
+		a.Unlimited == b.Unlimited && a.Status == b.Status && a.QuotaError == b.QuotaError
+}
+
+// i64PtrEq nil 与 nil 相等、有值比值——nil（取不到）不等于 0（真的用完）。
+func i64PtrEq(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // handleCompanySyncNow POST /api/company-sync：设置页「刷新额度」按钮用——

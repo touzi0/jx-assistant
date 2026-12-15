@@ -784,23 +784,41 @@
       // 浏览器（电脑/手机 Chrome 等）：远程形态下引擎够不到家端 API（页面挂在
       // 网关源上），原生直链下载做不到——经隧道**流式**取字节（免整文件二次占
       // 内存），取完交给浏览器原生下载气泡落盘：不弹保存框、落默认下载目录。
-      // 进度不做页内条：下载这件事交给浏览器自己的呈现。
+      // 传输进度走主界面同一条传输进度条（app-core.js 的 showTransfer，经
+      // window.jxTransferReport）：隧道响应头带 Content-Length（中继透传总
+      // 大小），百分比与速度都能给；拿不到总长就显示已传输量。
+      var report = (typeof window.jxTransferReport === 'function') ? window.jxTransferReport : null;
+      var dlId = 'remote-dl-' + Date.now();
+      var rep = function (d) { if (report) { d.id = dlId; d.dir = 'down'; d.name = filename || '下载文件'; report(d); } };
+      var totalLen = -1;
       return window.fetch(path).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
+        try { totalLen = parseInt(r.headers.get('Content-Length') || '-1', 10) || -1; } catch (e) {}
+        rep({ stage: 'active', total: totalLen > 0 ? totalLen : 0, received: 0, speed: 0 });
         if (!r.body || typeof r.body.getReader !== 'function') {
           return r.blob().then(function (b) { return [b]; }); // 老引擎无流：整块拿
         }
         var reader = r.body.getReader();
         var parts = [];
+        var got = 0, lastAt = Date.now(), lastGot = 0, lastRep = 0;
         function pump() {
           return reader.read().then(function (x) {
             if (x.done) return parts;
             parts.push(x.value);
+            got += x.value.length;
+            var now = Date.now();
+            if (now - lastRep >= 400) {
+              var dt = (now - lastAt) / 1000;
+              var speed = dt > 0 ? Math.max(0, (got - lastGot) / dt) : 0;
+              rep({ stage: 'active', total: totalLen > 0 ? totalLen : 0, received: got, speed: speed });
+              lastAt = now; lastGot = got; lastRep = now;
+            }
             return pump();
           });
         }
         return pump();
       }).then(function (parts) {
+        rep({ stage: 'done', text: '已保存到下载目录' });
         var b = (parts.length === 1 && parts[0] instanceof Blob)
           ? parts[0] : new Blob(parts);
         var a = document.createElement('a');
@@ -809,6 +827,9 @@
         document.body.appendChild(a);
         a.click();
         setTimeout(function () { a.remove(); URL.revokeObjectURL(a.href); }, 1000);
+      }, function (e) {
+        rep({ stage: 'error', text: (e && e.message) || '网络中断' });
+        throw e;
       });
     },
     openURL: function (path) {

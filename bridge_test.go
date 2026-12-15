@@ -43,7 +43,7 @@ func bridgePost(t *testing.T, srv *httptest.Server, token, tool string, args map
 	return resp.StatusCode, out
 }
 
-// 桥 token 生命周期 + 白名单 + 审批参数剥除。
+// 桥 token 生命周期 + 工具范围（= 会话工具目录，不再有白名单）+ 递归深度限制。
 func TestBridgeTokenAndWhitelist(t *testing.T) {
 	a, m, srv := newBridgeTestApp(t)
 	// 工作区放一个文件供 read 读
@@ -54,16 +54,16 @@ func TestBridgeTokenAndWhitelist(t *testing.T) {
 	}
 
 	tc := &toolContext{app: a, sess: m}
-	a.listenPort = 0 // 不影响本测试（jx.py 地址不由这里校验）
-	key, cleanup, err := a.bridgePrepare(tc, "") // 测试不依赖运行时就绪
+	a.listenPort = 0                                        // 不影响本测试（jx.py 地址不由这里校验）
+	key, bridgeDir, cleanup, err := a.bridgePrepare(tc, "") // 测试不依赖运行时就绪
 	if err != nil {
 		t.Fatalf("桥装配失败: %v", err)
 	}
-	if key == "" || cleanup == nil {
-		t.Fatal("bridgePrepare 应返回 key 与收尾函数")
+	if key == "" || bridgeDir == "" || cleanup == nil {
+		t.Fatal("bridgePrepare 应返回 key、桥目录与收尾函数")
 	}
-	// jx.py 落在会话脚本目录且带端点路径
-	py, rerr := os.ReadFile(filepath.Join(pySessionDir(tc), "jx.py"))
+	// jx.py 落在本次运行专属桥目录（不是会话脚本目录根，避免并发/嵌套互覆盖）且带端点路径
+	py, rerr := os.ReadFile(filepath.Join(bridgeDir, "jx.py"))
 	if rerr != nil || !strings.Contains(string(py), "/api/bridge/tool") {
 		t.Fatalf("jx.py 未正确落盘: err=%v len=%d", rerr, len(py))
 	}
@@ -86,15 +86,37 @@ func TestBridgeTokenAndWhitelist(t *testing.T) {
 		t.Fatal("桥表里找不到刚装配的 token")
 	}
 
-	// 白名单外：browser_open → ok:false，错误信息指路
+	// 工具目录同源：browser_open 不再被白名单挡掉，而是走到能力门控（会话没开
+	// 「操作浏览器」→ 与 AI 在对话里调 browser_open 得到同一条拒绝）
 	_, out := bridgePost(t, srv, token, "browser_open", map[string]any{"url": "http://x"})
 	if ok, _ := out["ok"].(bool); ok {
-		t.Fatal("browser_open 不在白名单，应被拒")
+		t.Fatal("会话未开操作浏览器能力，browser_open 应被能力门控拒绝")
 	}
-	if s, _ := out["error"].(string); !strings.Contains(s, "不在桥白名单") {
-		t.Fatalf("拒绝文案应说明白名单：%v", out["error"])
+	if s, _ := out["error"].(string); !strings.Contains(s, "操作浏览器") {
+		t.Fatalf("应走到能力门控（报错提起「操作浏览器」）：%v", out["error"])
 	}
-
+	// 不在本会话工具目录里的工具：拒绝文案给出可用清单
+	_, out = bridgePost(t, srv, token, "no_such_tool", map[string]any{})
+	if s, _ := out["error"].(string); !strings.Contains(s, "不在当前会话") || !strings.Contains(s, "browser_open") {
+		t.Fatalf("未知工具拒绝文案应列出本会话可用工具：%v", out["error"])
+	}
+	// _tools 列出的就是本会话工具目录（含 browser_* 与 run_python）
+	_, out = bridgePost(t, srv, token, "_tools", map[string]any{})
+	if arr, _ := out["result"].([]any); len(arr) == 0 {
+		t.Fatalf("_tools 应返回工具清单: %v", out)
+	} else {
+		joined := ""
+		for _, it := range arr {
+			if s, ok := it.(string); ok {
+				joined += s + " "
+			}
+		}
+		for _, want := range []string{"browser_open", "browser_click", "run_python", "dispatch_sub", "read"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("_tools 缺 %s: %s", want, joined)
+			}
+		}
+	}
 	// 白名单内：read 成功读到文件
 	_, out = bridgePost(t, srv, token, "read", map[string]any{"path": filepath.Join(ws, "hello.txt")})
 	if ok, _ := out["ok"].(bool); !ok {
@@ -104,20 +126,48 @@ func TestBridgeTokenAndWhitelist(t *testing.T) {
 		t.Fatalf("read 结果应含文件正文：%q", s)
 	}
 
-	// release 后再调 → 403
+	// release 后再调 → 403；桥目录随收尾清掉
 	cleanup()
 	if code, _ := bridgePost(t, srv, token, "read", map[string]any{"path": filepath.Join(ws, "hello.txt")}); code != http.StatusForbidden {
 		t.Fatalf("release 后 token 应失效（403），得到 %d", code)
 	}
+	if _, serr := os.Stat(bridgeDir); serr == nil {
+		t.Fatal("release 后本次运行的桥目录应被清理")
+	}
 	// 幂等：再 release 不炸
 	cleanup()
+}
+
+// run_python 递归深度：脚本里的桥 token 深度=1 时再调 run_python（tc.pyDepth=2）
+// 必须在装配运行时之前被拒（无需真跑 Python）。
+func TestBridgeRunPythonDepthLimit(t *testing.T) {
+	a, m, srv := newBridgeTestApp(t)
+	_, _, cleanup, err := a.bridgePrepare(&toolContext{app: a, sess: m}, "")
+	if err != nil {
+		t.Fatalf("桥装配失败: %v", err)
+	}
+	defer cleanup()
+	a.bridgeMu.Lock()
+	var tok *bridgeToken
+	for _, bt := range a.bridgeTokens {
+		tok = bt
+	}
+	tok.depth = pyMaxDepth // 模拟「脚本里已经套了一层 run_python」
+	a.bridgeMu.Unlock()
+	_, out := bridgePost(t, srv, tok.token, "run_python", map[string]any{"code": "print(1)"})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatal("嵌套第 2 层 run_python 应被拒绝")
+	}
+	if s, _ := out["error"].(string); !strings.Contains(s, "嵌套层数已达上限") {
+		t.Fatalf("拒绝文案应说明嵌套上限：%v", out["error"])
+	}
 }
 
 // 回报归集与释放转交：拦截吃掉回报 → wait 取走即清；未取走的由 release 转交。
 func TestBridgeInterceptAndRelease(t *testing.T) {
 	a, m, _ := newBridgeTestApp(t)
 	tc := &toolContext{app: a, sess: m}
-	key, cleanup, err := a.bridgePrepare(tc, "")
+	key, _, cleanup, err := a.bridgePrepare(tc, "")
 	if err != nil {
 		t.Fatalf("桥装配失败: %v", err)
 	}

@@ -62,3 +62,20 @@ func PanelEvalJS(id int64, js string) (<-chan PanelResult, func()) {
 func PanelSnapshot(id int64) (<-chan PanelResult, func()) {
 	return make(chan PanelResult), func() {}
 }
+
+func PanelSnapshotWith(id int64, o SnapshotOptions) (<-chan PanelResult, func()) {
+	return make(chan PanelResult), func() {}
+}
+
+func PanelSetUpload(id int64, paths []string)              {}
+func PanelClearUpload(id int64)                            {}
+func PanelUploadState(id int64) (state, used, dropped int) { return 0, 0, 0 }
+
+// 系统权限探测桩：非 darwin 没有这套概念（主包 sysperm_other.go 不 import
+// 本包、路由也不注册）；这里只为包内符号完整，与 AxTrusted 桩同款。
+func ScreenCapturePreflight() (granted, known bool) { return false, false }
+
+// ScreenCaptureRequest 同上（主动申请形态的非 darwin 桩，仅为符号完整）。
+func ScreenCaptureRequest() (granted, known bool) { return false, false }
+
+const PermProbeSupported = false

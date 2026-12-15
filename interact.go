@@ -295,6 +295,9 @@ var alertScreenHook = alertScreenShow
 // 盖屏，主窗口被埋住/在别的虚拟桌面也看得见）；任意一处被点掉，另一处同退
 // （前端收层 → POST /api/alert/screen；蒙层被点 → 广播 ask_alert_dismiss）。
 func (a *App) fireAskAlert(questionID, approvalID, sessionID, sessionTitle, summary, output string) {
+	// 浮窗与朗读都是给人看的：句子里的工具名换成中文显示名（toollabels.go）。
+	// 审批摘要本身仍以原名存着——经理通知（mgrnotify.go）里必须是模型认得的原名。
+	summary = toolLabelText(summary)
 	alertFrontHook("坚祥数字助理 · 有个请求在等你处理",
 		alertFrontText(sessionTitle, summary))
 	qid := questionID

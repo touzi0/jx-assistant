@@ -15,11 +15,14 @@ import (
 
 func sampleQuota() *CompanyQuotaCfg {
 	return &CompanyQuotaCfg{
-		Points: 100000, RemainPoints: 72340, UsedPoints: 27660,
+		Points: 100000, RemainPoints: i64p(72340), UsedPoints: i64p(27660),
 		Period: "monthly", PeriodText: "每月 1 号", NextAt: "2026-11-01T00:00:00+08:00",
 		AsOf: "2026-10-26T13:20:00+08:00",
 	}
 }
+
+// i64p 测试辅助：取一个 int64 的地址。
+func i64p(v int64) *int64 { return &v }
 
 // 公告里带 quota → 存进配置；同样的快照再来一轮不重复写盘（不产生"额度"变更）。
 func TestSyncAppliesQuota(t *testing.T) {
@@ -41,7 +44,7 @@ func TestSyncAppliesQuota(t *testing.T) {
 	}
 	applyAnnounce(a, ann, "http://lan:2228", false)
 	q := a.Cfg.CompanyQuota
-	if q == nil || q.RemainPoints != 72340 || q.PeriodText != "每月 1 号" || q.Points != 100000 {
+	if q == nil || q.RemainPoints == nil || *q.RemainPoints != 72340 || q.PeriodText != "每月 1 号" || q.Points != 100000 {
 		t.Fatalf("额度快照未应用: %#v", q)
 	}
 
@@ -49,8 +52,19 @@ func TestSyncAppliesQuota(t *testing.T) {
 	ann2 := *ann
 	ann2.Quota = nil
 	applyAnnounce(a, &ann2, "http://lan:2228", false)
-	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.RemainPoints != 72340 {
+	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.RemainPoints == nil || *a.Cfg.CompanyQuota.RemainPoints != 72340 {
 		t.Fatal("没有新快照时不该清空旧额度")
+	}
+
+	// 同一份快照再来一轮（asOf 前移、数字没变）：quotaEqual 相等，不替换引用、
+	// 不写盘——AsOf 不参与相等判定（每轮公告都会前移，比它会让差异驱动失效）。
+	same := *ann
+	same.Quota = sampleQuota()
+	same.Quota.AsOf = "2026-10-26T18:00:00+08:00"
+	before := a.Cfg.CompanyQuota
+	applyAnnounce(a, &same, "http://lan:2228", false)
+	if a.Cfg.CompanyQuota != before {
+		t.Fatal("数字没变（只 asOf 前移）的快照不该触发落盘")
 	}
 }
 
@@ -75,7 +89,7 @@ func TestProvisionPayloadAppliesQuota(t *testing.T) {
 	if len(models) != 1 {
 		t.Fatalf("模型未应用: %#v", models)
 	}
-	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.RemainPoints != 72340 {
+	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.RemainPoints == nil || *a.Cfg.CompanyQuota.RemainPoints != 72340 {
 		t.Fatalf("额度快照未应用: %#v", a.Cfg.CompanyQuota)
 	}
 }
@@ -101,7 +115,7 @@ func TestModelsAndConfigExposeQuota(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
 	}
-	if m.CompanyQuota == nil || m.CompanyQuota.RemainPoints != 72340 {
+	if m.CompanyQuota == nil || m.CompanyQuota.RemainPoints == nil || *m.CompanyQuota.RemainPoints != 72340 {
 		t.Fatalf("/api/models 应带 companyQuota: %s", rec.Body.String())
 	}
 
@@ -126,7 +140,7 @@ func TestModelsAndConfigExposeQuota(t *testing.T) {
 			other = p.Quota
 		}
 	}
-	if company == nil || company.UsedPoints != 27660 {
+	if company == nil || company.UsedPoints == nil || *company.UsedPoints != 27660 {
 		t.Fatalf("公司通道应带额度: %s", rec2.Body.String())
 	}
 	if other != nil {
@@ -164,7 +178,7 @@ func TestCompanySyncEndpoint(t *testing.T) {
 		Quota *CompanyQuotaCfg `json:"quota"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if !out.OK || out.Quota == nil || out.Quota.RemainPoints != 4321 {
+	if !out.OK || out.Quota == nil || out.Quota.RemainPoints == nil || *out.Quota.RemainPoints != 4321 {
 		t.Fatalf("刷新后应返回新额度: %s", rec.Body.String())
 	}
 	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.PeriodText != "不自动重置" {
@@ -181,3 +195,51 @@ func TestCompanySyncEndpoint(t *testing.T) {
 }
 
 // srvURL 当前请求的原始地址（测试里拼公告用；sync_resync_test.go 里已有同名同实现）
+
+// 「取不到余额」(null) 与「真的用完」(0) 是两种状态（2026-12-13 修复的回归钉子）：
+// 服务端取不到时发 remainPoints:null + quotaError——旧版是静默省略字段，裸
+// int64 解码成 0，重连一轮就把「剩余 0 积分」盖在真余额上。
+func TestQuotaNullRemainNotZero(t *testing.T) {
+	// ① JSON null → nil 指针（不是 0），quotaError 原样收下
+	var q CompanyQuotaCfg
+	if err := json.Unmarshal([]byte(`{"points":500000,"period":"monthly",`+
+		`"periodText":"每月 1 号","nextAt":"2027-01-01T00:00:00+08:00",`+
+		`"remainPoints":null,"usedPoints":null,`+
+		`"quotaError":"new-api 令牌快照暂不可用：HTTP 500"}`), &q); err != nil {
+		t.Fatal(err)
+	}
+	if q.RemainPoints != nil || q.UsedPoints != nil {
+		t.Fatalf("null 应解码为 nil（取不到），而不是 0: %#v", q)
+	}
+	if q.Points != 500000 || q.QuotaError == "" {
+		t.Fatalf("规则与错误原因应照常解下: %#v", q)
+	}
+	// ② nil 与 0 不相等；序列化时 0 输出 "remainPoints":0、nil 省略——
+	//    前端据此区分「真的用完」与「暂时取不到」
+	q0 := CompanyQuotaCfg{Points: 100, RemainPoints: i64p(0), UsedPoints: i64p(0)}
+	if quotaEqual(&q, &q0) {
+		t.Fatal("nil（取不到）不该等于 0（真用完）")
+	}
+	b, _ := json.Marshal(q0)
+	if !strings.Contains(string(b), `"remainPoints":0`) {
+		t.Fatalf("真 0 应序列化为 0（与 nil 省略区分）: %s", b)
+	}
+	b2, _ := json.Marshal(CompanyQuotaCfg{Points: 100})
+	if strings.Contains(string(b2), "remainPoints") {
+		t.Fatalf("nil 应省略字段: %s", b2)
+	}
+	// ③ 重连（provision）收到 null 余额的 quota：覆盖后本地是 nil 而非 0；
+	//    之后公告恢复数值时 quotaEqual 判不等 → 自动刷新回真余额
+	a := newWizardTestApp(t)
+	a.Cfg.CompanyQuota = sampleQuota()
+	a.applyProvisionPayload(&provisionPayload{Quota: &q})
+	if a.Cfg.CompanyQuota == nil || a.Cfg.CompanyQuota.RemainPoints != nil {
+		t.Fatalf("重连后取不到余额应存 nil，不该被盖成 0: %#v", a.Cfg.CompanyQuota)
+	}
+	if a.Cfg.CompanyQuota.QuotaError != q.QuotaError {
+		t.Fatalf("quotaError 应存下: %#v", a.Cfg.CompanyQuota)
+	}
+	if quotaEqual(a.Cfg.CompanyQuota, sampleQuota()) {
+		t.Fatal("nil 与有值不该相等（恢复时要能触发刷新）")
+	}
+}

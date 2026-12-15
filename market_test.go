@@ -62,7 +62,7 @@ type fakeMarket struct {
 
 func newFakeMarket(t *testing.T) *fakeMarket {
 	fm := &fakeMarket{
-		entries: map[string]map[string]marketEntryIn{"skill": {}, "component": {}, "plugin": {}},
+		entries: map[string]map[string]marketEntryIn{"skill": {}, "component": {}, "plugin": {}, "mcp": {}},
 		bodies:  map[string][]byte{},
 	}
 	mux := http.NewServeMux()
@@ -76,7 +76,7 @@ func newFakeMarket(t *testing.T) *fakeMarket {
 	})
 	mux.HandleFunc("GET /market/manifest.json", func(w http.ResponseWriter, r *http.Request) {
 		m := map[string]any{"name": "测试市场", "updatedAt": "2026-10-07T00:00:00Z"}
-		for _, typ := range []string{"skill", "component", "plugin"} {
+		for _, typ := range []string{"skill", "component", "plugin", "mcp"} {
 			list := []marketEntryIn{}
 			for _, e := range fm.entries[typ] {
 				list = append(list, e)
@@ -355,7 +355,7 @@ func TestMarketSkillAutoUpdate(t *testing.T) {
 	os.WriteFile(filepath.Join(local, "SKILL.md"), []byte("---\nname: 本地技能\ndescription: 自建\n---\n本地正文"), 0644)
 
 	fm.publish(t, "skill", "mk-skill", "1.1.0", writeVersionedSkillSrc(t, "1.1.0"), false)
-	a.autoUpdateMarketSkills()
+	a.autoUpdateMarketItems()
 
 	raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md"))
 	if !strings.Contains(string(raw), "1.1.0") {
@@ -371,7 +371,7 @@ func TestMarketSkillAutoUpdate(t *testing.T) {
 		t.Fatalf("本地自建技能被误动: %v %s", lerr, lraw)
 	}
 	// 清单没有再发新版时重跑：内容与记账保持不变（幂等）
-	a.autoUpdateMarketSkills()
+	a.autoUpdateMarketItems()
 	if recs := a.loadMarketRecs(); recs["skill:mk-skill"].Version != "1.1.0" {
 		t.Fatalf("无新版时记账不应变化: %#v", recs["skill:mk-skill"])
 	}
@@ -403,7 +403,7 @@ func TestMarketDowngradeFlag(t *testing.T) {
 	if e["update"] != true || e["downgrade"] != true {
 		t.Fatalf("清单低于本机应标 update+downgrade: %#v", e)
 	}
-	a.autoUpdateMarketSkills()
+	a.autoUpdateMarketItems()
 	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.0.9") {
 		t.Fatalf("应跟着市场回退到 1.0.9: %s", raw)
 	}
@@ -481,14 +481,14 @@ func TestMarketSkillAutoUpdateInUseDeferral(t *testing.T) {
 	userDir, _ := a.userSkillsDir()
 	fm.publish(t, "skill", "mk-skill", "1.1.0", writeVersionedSkillSrc(t, "1.1.0"), false)
 	a.markSkillUsed("mk-skill")
-	a.autoUpdateMarketSkills()
+	a.autoUpdateMarketItems()
 	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.0.0") {
 		t.Fatalf("在用技能本轮不应被自动更新: %s", raw)
 	}
 	skillUseMu.Lock()
 	skillUseAt["mk-skill"] = time.Now().Add(-skillInUseWindow - time.Minute)
 	skillUseMu.Unlock()
-	a.autoUpdateMarketSkills()
+	a.autoUpdateMarketItems()
 	if raw, _ := os.ReadFile(filepath.Join(userDir, "mk-skill", "SKILL.md")); !strings.Contains(string(raw), "1.1.0") {
 		t.Fatalf("过了在用窗口应自动更新: %s", raw)
 	}

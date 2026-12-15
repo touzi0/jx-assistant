@@ -13,12 +13,16 @@ package main
 //
 // 安全设计（三层）：
 //   1. token 一次性：前台脚本随 runChild 返回注销（bridgeRelease），后台作业随
-//      收尾回调注销。token 注入会话私有目录的 jx.py（.jxai/tmp/<会话id>/），
-//      该目录本就只有本会话可见；泄露面 = 会话自身，与脚本本身同权，不放大。
-//   2. 白名单 + 剥审批参数：只读/文件/命令/联网检索类可调；sandbox_permissions/
-//      justification / run_in_background / visible 一律剥除——桥上没有交互上下文，
-//      绝不允许后台脚本弹审批卡或起嵌套后台作业（对齐 ZCode「命令集提交时固定」
-//      的可审批性哲学：要审批的动作，回到模型前台走）。
+//      收尾回调注销。token 注入每次运行专属的桥目录（.jxai/tmp/<会话id>/.jxbridge/
+//      bx-*，经 JXPY_BRIDGE_DIR 注入 sys.path；该目录本就只有本会话可见），泄露面
+//      = 会话自身，与脚本本身同权，不放大。每次运行独立目录，嵌套/并发脚本互不
+//      覆盖 jx.py。
+//   2. 工具范围 = 本会话工具目录（toolsFor 同源）+ 权限完全跟着对话走：AI 在
+//      对话里能用的工具，脚本 jx.call 都能调（文件 / browser_* / 桌面连接器 /
+//      编排 / 甚至再调 run_python）；权限档、能力开关、沙箱与审批走的是同一个
+//      toolContext 与同一条 authorize/requireCapability 管线——不额外放宽、也不
+//      额外收紧（审批卡照常弹给用户，不存在绕过）。唯一硬限制是 run_python
+//      递归深度（pyMaxDepth=1，防无限套娃）。
 //   3. 限额防失控：单脚本调用总量 200 次、并发 4、同时在跑的桥派子任务 4 个
 //      （对齐 DSH PTC 的调用额度设计——脚本死循环刷不动工具）。
 //
@@ -42,10 +46,10 @@ import (
 )
 
 const (
-	bridgeCallMax   = 200 // 单脚本（一次 run_python 调用）的桥调用总量上限
-	bridgeFlightMax = 4   // 单脚本同时在跑的桥工具调用上限
-	bridgeDispMax   = 4   // 单脚本同时在跑的桥派子任务上限
-	bridgeBodyMax   = 1 << 20
+	bridgeCallMax   = 200      // 单脚本（一次 run_python 调用）的桥调用总量上限
+	bridgeFlightMax = 4        // 单脚本同时在跑的桥工具调用上限
+	bridgeDispMax   = 4        // 单脚本同时在跑的桥派子任务上限
+	bridgeBodyMax   = 4 << 20  // 嵌套 run_python 的脚本全文（含中文）经 JSON 过桥，1MB 会误伤
 	bridgeReportMax = 8 * 1024 // wait 返回给脚本的回报正文截断（字节）
 )
 
@@ -54,6 +58,8 @@ type bridgeToken struct {
 	token     string
 	sessionID string
 	key       string // 归集键：前台 = call:<id>；后台 = job:<id>。释放与回报归集都用它
+	depth     int    // 本脚本的 run_python 嵌套深度（AI 直接调用=0；脚本里再调 run_python 启动的=1）
+	bridgeDir string // 本次运行专属桥目录（jx.py 在这里；释放时删掉）
 	calls     int
 	inFlight  int
 	dispAlive int // 已派发、回报未取走的子任务数
@@ -81,18 +87,21 @@ func (a *App) bridgeState() {
 	}
 }
 
-// bridgeAllow 是桥上可调用的工具白名单（按 toolsFor 各模式目录里的 Spec.Name）。
-// assistant 模式的工具目录本就没有写/执行类，桥在 assistant 会话调 write 会在
-// 「工具不在本会话目录」处被拒——权限语义与模型前台完全一致。
-var bridgeAllow = map[string]bool{
-	"read": true, "glob": true, "grep": true, "list_dir": true,
-	"write": true, "edit": true, "snapshot_file": true,
-	"run_command": true, "web_fetch": true, "web_search": true, "read_skill": true,
-}
+// 桥上可调用的工具不再另设白名单：直接以本会话 toolsFor(mode) 的工具目录为准
+//（与 AI 在对话里能用/能调的工具完全一致），权限与能力门控由各工具自己的
+// authorize/requireCapability 按会话判定——同权限同能力，不额外放宽、不收紧。
 
 // bridgeClientPy 是落盘给脚本的 jx.py 模板（端口与 token 两处注入）。模板内
 // 刻意不用 %s/%d 以外的百分号，Sprintf 安全。纯标准库，便携运行时可直接跑。
 const bridgeClientPy = `# jx —— 坚祥数字助理工具桥客户端（run_python 自动生成；token 一次性，仅本次脚本运行期有效）
+# 用法：import jx
+#   jx.call("read", {"path": "a.txt"})              # 调本会话工具（与 AI 对话里可用工具一致）
+#   jx.call("browser_open", {"url": "https://example.com"})
+#   jx.call("browser_click", {"x": 300, "y": 200, "clicks": 2})   # 坐标双击（canvas 表格）
+#   jx.call("browser_type", {"text": "内容"})       # 省略 selector = 输入到当前聚焦元素
+#   jx.call("run_command", {"command": "git status"})
+#   jx.dispatch("子任务描述") / jx.wait(session_id)  # 派子对话并等回报
+#   jx.tools()                                      # 列出本会话桥可调工具
 import json as _json
 import urllib.request as _rq
 
@@ -100,14 +109,20 @@ _URL = "http://127.0.0.1:%d/api/bridge/tool"
 _TOKEN = "%s"
 
 def call(tool, args=None, timeout=600):
-    """调用本会话白名单内的工具（read/glob/grep/list_dir/write/edit/snapshot_file/
-    run_command/web_fetch/web_search/read_skill）。返回 dict：
+    """调用本会话工具目录里的任意工具（与 AI 在对话里能用的一致：文件类、browser_*、
+    桌面连接器 mcp_*、run_command、todo_*、dispatch_sub、deliver_result、甚至 run_python
+    再跑一段脚本——嵌套最多 1 层；用 tools() 看本会话可用名单）。返回 dict：
     {"ok": true, "result": "<工具输出文本>"} 或 {"ok": false, "error": "<原因>"}。
-    需要用户审批的操作（如沙箱升级）会被拒绝——把这类动作留给模型前台执行。"""
-    body = _json.dumps({"token": _TOKEN, "tool": tool, "args": args or {}}).encode("utf-8")
-    req = _rq.Request(_URL, data=body, headers={"Content-Type": "application/json"})
+    权限、能力开关、沙箱与审批和 AI 在对话里手动调用同一条管线：会话没开的能力
+    或沙箱外的动作照样被拒；需要审批的操作照常弹审批卡并等用户决定（不绕过）。"""
+    body = _json.dumps({"token": _TOKEN, "tool": tool, "args": args or {}}, ensure_ascii=False).encode("utf-8")
+    req = _rq.Request(_URL, data=body, headers={"Content-Type": "application/json; charset=utf-8"})
     with _rq.urlopen(req, timeout=timeout) as resp:
         return _json.loads(resp.read().decode("utf-8"))
+
+def tools():
+    """列出本会话当前可经桥调用的工具名（= AI 在对话里能用的工具目录）。"""
+    return call("_tools", {}, timeout=30)
 
 def dispatch(task, title="", model="", permission=""):
     """派发一个后台子任务（与 dispatch_task 同一管线：自足任务描述，看不到本对话
@@ -136,15 +151,20 @@ def sessions():
 // bridgeSitecustomize 是写进便携运行时 site-packages 的启动钩子：运行时是
 // ._pth 隔离形态（Python 3.14 + python314._pth：PYTHONPATH 与脚本目录都不进
 // sys.path），而 ._pth 已解锁 import site + Lib/site-packages——sitecustomize
-// 在解释器启动时自动执行，从 JXPY_SESSION_DIR 读会话脚本目录注进 sys.path。
-// 每次桥装配幂等重写（运行时被更新机制整体替换后，下次 run_python 自动补上，
-// 无需迁移逻辑）。
-const bridgeSitecustomize = `# 坚祥数字助理 run_python 工具桥：把会话脚本目录注进 sys.path（._pth 隔离形态下
-# PYTHONPATH 与脚本目录默认都不进 sys.path，import jx 会失败）。由 bridge.go 幂等维护。
+// 在解释器启动时自动执行，从 JXPY_BRIDGE_DIR 读本次运行专属桥目录（放最前，
+// 保证 import jx 拿到本次 token）、从 JXPY_SESSION_DIR 读会话脚本目录注进
+// sys.path。每次桥装配幂等重写（运行时被更新机制整体替换后，下次 run_python
+// 自动补上，无需迁移逻辑）。
+const bridgeSitecustomize = `# 坚祥数字助理 run_python 工具桥：把会话脚本目录与本次运行桥目录注进 sys.path
+#（._pth 隔离形态下 PYTHONPATH 与脚本目录默认都不进 sys.path，import jx 会失败）。
+# 由 bridge.go 幂等维护。
 import os, sys
 _d = os.environ.get("JXPY_SESSION_DIR")
 if _d and _d not in sys.path:
     sys.path.insert(0, _d)
+_b = os.environ.get("JXPY_BRIDGE_DIR")
+if _b and _b not in sys.path:
+    sys.path.insert(0, _b)
 `
 
 // bridgeSiteDir 解释器对应的 site-packages 目录：
@@ -165,14 +185,16 @@ func bridgeSiteDir(pyExe string) string {
 	return filepath.Join(exeDir, "Lib", "site-packages")
 }
 
-// bridgePrepare 为一次 run_python 调用装配桥：生成 jx.py（注入端口与新 token）、
-// 确保 sitecustomize 就位，返回归集 key 与收尾函数。收尾函数（bridgeRelease）
-// 注销 token、把未取走的子任务回报转交常规投递——前台在 runChild 返回后调，
-// 后台在作业收尾回调里调，都调且幂等。pyExe 是便携 Python 解释器路径。
-func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, func(), error) {
+// bridgePrepare 为一次 run_python 调用装配桥：在本次运行专属桥目录生成 jx.py
+//（注入端口与新 token）、确保 sitecustomize 就位，返回归集 key、桥目录与收尾
+// 函数。收尾函数（bridgeRelease）注销 token、删桥目录、把未取走的子任务回报
+// 转交常规投递——前台在 runChild 返回后调，后台在作业收尾回调里调，都调且幂等。
+// pyExe 是便携 Python 解释器路径。桥目录按 token 隔离：并发/嵌套脚本各有各的
+// jx.py，记在 token 上（depth = t.pyDepth，供递归深度限制用）。
+func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, string, func(), error) {
 	dir := pySessionDir(t)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("创建脚本目录失败: %w", err)
+		return "", "", nil, fmt.Errorf("创建脚本目录失败: %w", err)
 	}
 	if pyExe != "" { // 运行时就绪才写（未就绪时 jx.py 也写——前台报错路径同样无害）
 		sp := bridgeSiteDir(pyExe)
@@ -180,18 +202,24 @@ func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, func(), error
 			_ = os.WriteFile(filepath.Join(sp, "sitecustomize.py"), []byte(bridgeSitecustomize), 0o644)
 		}
 	}
+	bridgeDir := filepath.Join(dir, ".jxbridge", "bx-"+newID())
+	if err := os.MkdirAll(bridgeDir, 0o755); err != nil {
+		return "", "", nil, fmt.Errorf("创建桥目录失败: %w", err)
+	}
 	a.bridgeMu.Lock()
 	a.bridgeState()
-	tok := &bridgeToken{token: newID(), sessionID: t.sess.ID, key: "call:" + newID()}
+	tok := &bridgeToken{token: newID(), sessionID: t.sess.ID, key: "call:" + newID(),
+		depth: t.pyDepth, bridgeDir: bridgeDir}
 	a.bridgeTokens[tok.token] = tok
 	a.bridgeMu.Unlock()
 	code := fmt.Sprintf(bridgeClientPy, a.listenPort, tok.token)
-	if err := os.WriteFile(filepath.Join(dir, "jx.py"), []byte(code), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bridgeDir, "jx.py"), []byte(code), 0o644); err != nil {
 		a.bridgeDropToken(tok)
-		return "", nil, fmt.Errorf("写入 jx.py 失败: %w", err)
+		_ = os.RemoveAll(bridgeDir)
+		return "", "", nil, fmt.Errorf("写入 jx.py 失败: %w", err)
 	}
-	log.Printf("[桥] 会话 %s 装配脚本桥 key=%s", t.sess.ID, tok.key)
-	return tok.key, func() { a.bridgeRelease(tok.key) }, nil
+	log.Printf("[桥] 会话 %s 装配脚本桥 key=%s depth=%d", t.sess.ID, tok.key, tok.depth)
+	return tok.key, bridgeDir, func() { a.bridgeRelease(tok.key) }, nil
 }
 
 // bridgeDropToken 只注销 token（不动收集条目）。
@@ -217,6 +245,9 @@ func (a *App) bridgeRelease(key string) {
 	}
 	if tok != nil {
 		delete(a.bridgeTokens, tok.token)
+		if tok.bridgeDir != "" {
+			_ = os.RemoveAll(tok.bridgeDir) // 本次运行的 jx.py 随收尾清掉（token 已失效，留着也无用）
+		}
 	}
 	var finished []*bridgeWait
 	for sid, bw := range a.bridgeWaits {
@@ -367,6 +398,8 @@ func (a *App) handleBridgeTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a.bridgeWait(r, req.Args))
 	case "_sessions":
 		writeJSON(w, http.StatusOK, a.bridgeSessions(tok.key))
+	case "_tools":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": bridgeToolNames(a, m)})
 	case "":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "tool 不能为空"})
 	default:
@@ -374,17 +407,20 @@ func (a *App) handleBridgeTool(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// bridgeRunTool 以会话身份执行一个白名单真工具。
+// bridgeToolNames 本会话桥可调的工具名清单（与 toolsFor 工具目录同源）。
+func bridgeToolNames(a *App, m *SessionMeta) []string {
+	out := []string{}
+	for _, tl := range a.toolsFor(m.Mode) {
+		out = append(out, tl.Spec.Function.Name)
+	}
+	return out
+}
+
+// bridgeRunTool 以会话身份执行一个工具：可调范围 = 当前会话工具目录（与 AI
+// 在对话里能用的完全一致），权限档/能力门控/沙箱/审批由工具自身按该会话走
+// 既有管线——不额外放宽、也不额外收紧（参数原样传入，不剥审批参数、不绕过
+// 审批）。唯一附加约束是 run_python 的嵌套深度（见 run_python.go）。
 func (a *App) bridgeRunTool(r *http.Request, m *SessionMeta, tok *bridgeToken, tool string, args map[string]any) map[string]any {
-	if !bridgeAllow[tool] {
-		return map[string]any{"ok": false, "error": "工具 " + tool + " 不在桥白名单内。可用：" +
-			"read/glob/grep/list_dir/write/edit/snapshot_file/run_command/web_fetch/web_search/read_skill" +
-			"；派子任务用 jx.dispatch。需要审批、浏览器/桌面/连接器类的操作不在桥上——回到模型前台调。"}
-	}
-	// 剥审批与嵌套后台参数：桥上没有交互上下文，绝不允许弹卡或起嵌套作业
-	for _, k := range []string{"sandbox_permissions", "justification", "run_in_background", "visible"} {
-		delete(args, k)
-	}
 	argsJSON, err := json.Marshal(args)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "参数序列化失败: " + err.Error()}
@@ -398,9 +434,11 @@ func (a *App) bridgeRunTool(r *http.Request, m *SessionMeta, tok *bridgeToken, t
 		}
 	}
 	if run == nil {
-		return map[string]any{"ok": false, "error": "工具 " + tool + " 不在当前会话（模式 " + m.Mode + "）的工具目录里"}
+		return map[string]any{"ok": false, "error": "工具 " + tool + " 不在当前会话（模式 " + m.Mode +
+			"）的工具目录里。本会话可用：" + strings.Join(bridgeToolNames(a, m), "/")}
 	}
-	tc := &toolContext{ctx: r.Context(), app: a, sess: m, toolName: tool, callID: "bridge", emit: func(Event) {}}
+	tc := &toolContext{ctx: r.Context(), app: a, sess: m, toolName: tool, callID: "bridge",
+		emit: func(Event) {}, pyDepth: tok.depth + 1}
 	started := time.Now()
 	out, err := run.Run(tc, argsJSON)
 	dur := time.Since(started).Round(time.Millisecond)

@@ -8,14 +8,16 @@ package main
 // 靠自身幂等」的散装自愈（历史上的 migrateBuiltinFromUser /
 // purgeLeakedUserSkills 就是那种形态：没有账本，说不出哪些执行过、执行到哪了）。
 //
-// 账本作用域（2026-11-09 事故后定死）：<技能目录>/.migrations.json，**与迁移
-// 改动的对象同域**（程序目录级），不再是 data/migrations.json（数据目录级）。
-// 数据目录是「实例」域：开发版、隔离验证实例、并行实例各有自己的 dataDir，
-// 却共用同一个程序目录的技能目录——账本放数据目录时，每个新实例首跑都会把
-// 一次性清理再执行一遍。事故实证：隔离验证实例首跑重跑 purge，把市场正式
-// 安装（主实例有市场记账豁免）的 4 个技能当泄漏技能删掉了。
-// 数据目录里的旧账本升级后仍读（只读不删）：老账本记着哪些一次性任务早已
-// 跑过，丢了就等于让它们再跑一遍。
+// 账本作用域（2026-11-09 事故后定死，2026-12-13 随技能双目录演进再校准）：
+// <技能主目录>/.migrations.json，**与迁移改动的对象同域**。技能主目录如今
+// 是可写数据域（<DataDir>/技能/，见 skills.go 的 SkillsDir——安装目录只读
+// 的形态）：开发版、隔离验证实例各有自己的 dataDir → 各有各的技能主目录
+// → 账本与迁移对象（用户技能、技能热更落点）始终同实例同域，错位不可能
+// 再发生。事故年代的错位是「账本在数据目录、迁移对象在程序目录的技能目录」
+// ——隔离实例首跑重跑 purge，把市场正式安装的 4 个技能当泄漏技能删掉了；
+// 同域后账本跟对象走，天然一致。历史包袱仍只读兼容：数据目录的旧账本
+// （migrations.json）与「包内技能目录可写时代」的 .migrations.json（目录
+// 变只读后写不进）升级后一并只读合并进本域视图，已跑过的任务不重跑。
 //
 // 与 Flyway 的差异（有意为之）：
 //   - 失败不拒绝启动——助手是给人用的，迁移失败最多退化某项功能，不能起不来；
@@ -81,17 +83,29 @@ var appMigrations = []appMigration{
 			return migrateExeName(a)
 		},
 	},
+	{
+		id:   "20261213.skills-from-readonly",
+		desc: "只读包内技能目录里的用户技能搬到可写主目录（.app 曾在可写位置跑、技能装进了包内，挪进 /Applications 后仍可见可更新）",
+		run: func(a *App) error {
+			return a.migrateSkillsFromReadonly()
+		},
+	},
 }
 
-// 账本文件名：本域账本放技能目录（点前缀，与同目录的 .skills-version 同款，
-// 不会被当成技能目录扫出来）；旧账本在数据目录，名字是当年写下的 migrations.json。
+// 账本文件名：本域账本放技能主目录（点前缀，与同目录的 .skills-version
+// 同款，不会被当成技能目录扫出来）；旧账本两个位置——当年写在数据目录
+// 的 migrations.json，以及「安装目录可写时代」写在包内技能目录的
+// .migrations.json（目录变只读后读得到写不进，升级迁移后只作只读合并，
+// 防止已跑过的一次性任务在新主目录重跑）。
 const (
 	migrationsFileName       = ".migrations.json"
 	legacyMigrationsFileName = "migrations.json"
 )
 
-// migrationsPath 本域账本：<技能目录>/.migrations.json。技能目录解析不出来
-// （极端：目录不可写且释放失败）才退回数据目录，宁可账本域收窄也不能没有账本。
+// migrationsPath 本域账本：<技能主目录>/.migrations.json（可写主目录与迁移
+// 改动的对象同域：用户/市场技能、技能热更的落点都在这里）。技能目录解析
+// 不出来（极端：目录不可写且释放失败）才退回数据目录，宁可账本域收窄也
+// 不能没有账本。
 func (a *App) migrationsPath() string {
 	if dir, err := a.SkillsDir(); err == nil {
 		return filepath.Join(dir, migrationsFileName)
@@ -114,9 +128,16 @@ func (a *App) loadMigrationRecsAt(path string) map[string]time.Time {
 	return recs
 }
 
-// loadMigrationRecs 账本合并视图：旧账本先铺底、本域账本覆盖（同 id 以本域为准）。
+// loadMigrationRecs 账本合并视图：数据目录旧账本先铺底 → 只读源账本
+//（包内可写时代的记账，见 migrationsFileName 注释）→ 本域（主目录）账本
+// 覆盖（同 id 以本域为准）。
 func (a *App) loadMigrationRecs() map[string]time.Time {
 	recs := a.loadMigrationRecsAt(a.legacyMigrationsPath())
+	if ro := a.readonlySkillsDir(); ro != "" {
+		for id, at := range a.loadMigrationRecsAt(filepath.Join(ro, migrationsFileName)) {
+			recs[id] = at
+		}
+	}
 	own := a.migrationsPath()
 	if own == a.legacyMigrationsPath() {
 		return recs

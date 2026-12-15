@@ -1,8 +1,19 @@
 package main
 
 // 技能（Skill）体系：文件类能力以「技能」形态组织——每个技能一个独立目录
-// （SKILL.md 标准说明 + manifest.json 依赖清单 + scripts/ 脚本），统一放在
-// 软件目录的 技能/ 下。浏览器/电脑操作与权限强相关，保持为组件不在此列。
+// （SKILL.md 标准说明 + manifest.json 依赖清单 + scripts/ 脚本）。目录分两层：
+//
+//   - 只读源：随包分发的 技能/（.app 的 Contents/MacOS/技能、Windows 安装
+//     目录旁的 技能/）。mac 装进 /Applications 后整棵只读——内置技能与
+//     技能/_runtime 运行时基线都从这里**只读共享**（任务口径：运行时基线
+//     不参与热更、永不改动）。
+//   - 可写主目录（SkillsDir）：配置指定 > 可执行文件旁（可写时）> 数据目录
+//     下的 技能/（安装目录只读时的落点）。用户技能（user/）、市场安装、
+//     技能与运行时的热更新落点**只写这里**；读经 resolveSkillDir 合并两处，
+//     同名可写优先（用户/热更版本覆盖包内基线）。
+//
+// 开发模式（仓库目录跑，exe 旁技能目录可写）主目录=仓库 技能/，一切照旧：
+// 读写同目录、无只读源。浏览器/电脑操作与权限强相关，保持为组件不在此列。
 //
 // 运行环境自包含：技能一律使用随包分发的便携运行时（技能/_runtime/python），
 // 不探测、不依赖用户机器上的系统 Python——面向非编程用户，发行包必须
@@ -10,7 +21,7 @@ package main
 // 使用联网装配一次（下载 embeddable Python + 镜像装 wheel），此后离线
 // 可用；打包脚本会校验运行时依赖齐全，缺一不出包。
 // 技能母本内嵌在可执行文件里（_runtime 因下划线前缀被 go:embed 天然排除），
-// 软件目录缺技能目录时首次启动自动释放。
+// 主目录与只读源都没有技能目录时（裸 exe 形态）首次启动自动释放。
 
 import (
 	"archive/zip"
@@ -62,8 +73,20 @@ var (
 	provisionedPy *pythonRuntime
 )
 
-// SkillsDir 解析技能目录：配置指定 > 可执行文件旁 > 数据目录；
-// 目录不存在时从内嵌母本释放（覆盖缺目录的新装场景）。
+// SkillsDir 解析「可写技能主目录」：配置指定 > 随包分发的 技能/（存在且
+// 可写，读写同目录）> 数据目录下的 技能/。用户技能、市场安装、技能与
+// 运行时的热更新一律写主目录（写失败如实报错，绝不静默回落去改只读源）。
+//
+// 可执行文件旁的 技能/ 存在但不可写（mac .app 装进 /Applications 的安装
+// 形态，见 打包/打包Mac版.py——引擎与资源都在 Contents/MacOS）：主目录
+// 落 <DataDir>/技能/，包内目录转 readonlySkillsDir() 只读源——读经
+// resolveSkillDir 合并（可写优先），写永远只进主目录。目录不存在时
+// （最小包形态——技能母本内嵌、运行时启动后热更自举；或裸 exe）：
+// 主目录**直接落数据区**，不因「exe 旁可写」就落过去——可写位置的
+// .app（~/Applications 安装）会把 216MB 自举运行时写进 .app，破坏签名
+// seal、违背「补齐资产落数据目录、不写进 .app」的发行口径（2026-12-13
+// 最小包实测：冒烟校验 python fork/exec 路径落 .app 内）。裸 exe 同理
+// 落数据区（cwd/data 下），内嵌母本由 materializeSkills 释放到主目录。
 func (a *App) SkillsDir() (string, error) {
 	a.skillsMu.Lock()
 	defer a.skillsMu.Unlock()
@@ -71,13 +94,24 @@ func (a *App) SkillsDir() (string, error) {
 		return a.skillsDirOurs, nil
 	}
 	dir := a.Cfg.SkillsDir
+	ro := ""
 	if dir == "" {
 		dir = filepath.Join("技能")
 		if exe, err := os.Executable(); err == nil {
 			candidate := filepath.Join(filepath.Dir(exe), "技能")
-			if dirWritable(candidate) || dirExists(candidate) {
+			switch {
+			case dirExists(candidate) && dirWritable(candidate):
+				// 随包分发的技能目录可写（完整包装在可写位置）：读写同
+				// 目录，历史行为不变
 				dir = candidate
-			} else {
+			case dirExists(candidate):
+				// 存在但写不进去：只读安装形态。包内目录当只读源共享
+				// （读合并见 resolveSkillDir），可写主目录落数据区。
+				ro = candidate
+				dir = filepath.Join(a.Cfg.DataDir, "技能")
+			default:
+				// exe 旁没有技能目录（最小包 / 裸 exe）：数据区兜底（旧行为
+				// 是「父目录可写就落 exe 旁」，2026-12-13 起收口——见上）
 				dir = filepath.Join(a.Cfg.DataDir, "技能")
 			}
 		}
@@ -86,14 +120,93 @@ func (a *App) SkillsDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !dirExists(abs) {
+	if ro != "" {
+		if roAbs, rerr := filepath.Abs(ro); rerr == nil {
+			ro = roAbs
+		}
+	}
+	if !dirExists(abs) && ro == "" {
 		if err := materializeSkills(abs); err != nil {
 			return "", fmt.Errorf("释放内嵌技能失败: %w", err)
 		}
 	}
 	a.skillsDirOurs = abs
+	a.skillsRODir = ro
 	a.skillsReady = true
 	return abs, nil
+}
+
+// readonlySkillsDir 只读技能源（包内随包分发的 技能/）：仅「exe 旁技能
+// 目录存在但不可写」的安装形态有值；开发模式、显式配置 skillsDir、可写
+// 安装目录（Windows 便携/安装）一律为空——读写同目录，行为与历史完全
+// 一致。配置显式指定 skillsDir 时不启用只读源：用户指定了技能目录就是
+// 全部（单目录语义，读它写它）。
+func (a *App) readonlySkillsDir() string {
+	a.skillsMu.Lock()
+	if a.skillsReady {
+		ro := a.skillsRODir
+		a.skillsMu.Unlock()
+		return ro
+	}
+	a.skillsMu.Unlock()
+	_, _ = a.SkillsDir() // 未解析过：先触发一次解析（锁内置位缓存）
+	a.skillsMu.Lock()
+	defer a.skillsMu.Unlock()
+	return a.skillsRODir
+}
+
+// resolveSkillDir 解析技能相对路径（如 "pdf"、"user/foo"、"_runtime"）的
+// 实际目录——读路径合并：可写主目录优先（用户装的、市场装的、热更过的
+// 覆盖包内基线——同名时用户的版本说了算），主目录没有而只读源有则用
+// 只读源（随包分发的基线只读共享）。两边都没有时返回主目录拼接：调用
+// 方读它得到「不存在」的如实错误，写它落到可写位置。rel 由调用方用
+// 白名单/清洗过的名字构造，不经用户输入直拼。
+func (a *App) resolveSkillDir(rel string) string {
+	main, err := a.SkillsDir()
+	if err != nil {
+		return ""
+	}
+	cand := filepath.Join(main, rel)
+	if st, serr := os.Stat(cand); serr == nil && st.IsDir() {
+		return cand
+	}
+	if ro := a.readonlySkillsDir(); ro != "" {
+		cand = filepath.Join(ro, rel)
+		if st, serr := os.Stat(cand); serr == nil && st.IsDir() {
+			return cand
+		}
+	}
+	return filepath.Join(main, rel)
+}
+
+// runtimeExeCandidates 共享运行时解释器候选（按优先级）：可写主目录的
+// _runtime（运行时热更与联网装配的落点，applyRuntimeBlock / ensureSkillRuntime）
+// → 只读源的 _runtime（随包分发的基线，永不改动）。组件桥（语音 worker）、
+// Windows-MCP 连接器、各平台技能解释器发现（darwinPythonExe 等）都用这
+// 一份顺序——运行时共享原则：组件与技能永远用同一份。
+func (a *App) runtimeExeCandidates() []string {
+	var out []string
+	if dir, err := a.SkillsDir(); err == nil {
+		out = append(out, runtimePyInside(filepath.Join(dir, "_runtime")))
+	}
+	if ro := a.readonlySkillsDir(); ro != "" {
+		out = append(out, runtimePyInside(filepath.Join(ro, "_runtime")))
+	}
+	return out
+}
+
+// exeInReadonlyRuntime 解释器是否位于只读技能源下（包内运行时基线）：是
+// 则 pip 绝不能往它自己的 site-packages 写（只读文件系统必然失败），依赖
+// 补装一律走 --user（用户 site 在解释器 sys.path 里，基线本体一个字节不动）。
+// 判定依据 filepath.Rel：在树内的相对路径不以 ".." 开头（跨目录会算出
+// ../.. 形态，不属树内）。
+func (a *App) exeInReadonlyRuntime(exe string) bool {
+	ro := a.readonlySkillsDir()
+	if ro == "" || exe == "" {
+		return false
+	}
+	rel, err := filepath.Rel(ro, exe)
+	return err == nil && rel != "." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, "..")
 }
 
 // leakedInternalSkills 曾随旧安装包/旧引擎误分发的内部技能目录名（2026-10-30
@@ -164,6 +277,70 @@ func (a *App) migrateBuiltinFromUser(dir string) {
 	}
 }
 
+// migrateSkillsFromReadonly 一次性迁移（migrations.go，20261213.skills-
+// from-readonly）：只读包内技能目录里的**用户技能**复制到可写主目录。
+// 场景：mac 的 .app 曾放在可写位置（桌面/下载文件夹）跑、技能装进了包内
+// 技能目录，后来挪进 /Applications（只读）——主目录切换到数据区后，这些
+// 技能要搬过来才继续可见、可更新、可卸载（只读源删不动）。复制不删源
+//（只读删不动；读合并同名时主目录优先，源只是无害的影子）。
+// 泄漏名单技能没有市场记账的不搬（搬运即二次扩散，口径同 purgeLeakedUserSkills）。
+func (a *App) migrateSkillsFromReadonly() error {
+	ro := a.readonlySkillsDir()
+	if ro == "" {
+		return nil // 没有只读源（开发/可写安装/显式配置）：无事可做
+	}
+	roUser := filepath.Join(ro, "user")
+	entries, err := os.ReadDir(roUser)
+	if err != nil {
+		return nil // 只读源没有 user/（正常打包：SKILLS_SKIP_DIRS 排除）
+	}
+	main, err := a.SkillsDir()
+	if err != nil {
+		return err // 主目录解析失败：基础设施问题，不记账下次重试
+	}
+	recs := a.loadMarketRecs()
+	moved, failed := []string{}, []string{}
+	for _, e := range entries {
+		id := e.Name()
+		if !e.IsDir() || strings.HasPrefix(id, ".") || builtinSkillIDs[id] {
+			continue
+		}
+		leaked := false
+		for _, name := range leakedInternalSkills {
+			if name == id {
+				leaked = true
+				break
+			}
+		}
+		if leaked {
+			if _, market := recs["skill:"+id]; !market {
+				continue // 误发名单且非市场正式安装：不搬
+			}
+		}
+		dst := filepath.Join(main, "user", id)
+		if dirExists(dst) {
+			continue // 主目录已有（本迁移或用户后装）：主目录优先，不覆盖
+		}
+		if err := os.MkdirAll(filepath.Join(main, "user"), 0755); err != nil {
+			return err // 主目录建不出来：下次启动重试（幂等）
+		}
+		if err := copyDir(filepath.Join(roUser, id), dst); err == nil {
+			moved = append(moved, id)
+		} else {
+			log.Printf("[迁移] 技能 %s 从只读源复制失败（下次启动重试）: %v", id, err)
+			failed = append(failed, id)
+		}
+	}
+	if len(moved) > 0 {
+		log.Printf("[迁移] 已把只读包内技能目录的用户技能复制到可写主目录（→ %s）: %s", filepath.Join(main, "user"), strings.Join(moved, "、"))
+	}
+	if len(failed) > 0 {
+		// 有失败的整单不记账（幂等：成功的下轮跳过），下次启动续搬
+		return fmt.Errorf("迁移用户技能失败 %d 个: %s", len(failed), strings.Join(failed, "、"))
+	}
+	return nil
+}
+
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
@@ -218,13 +395,12 @@ func writeEmbeddedFile(dest, embeddedPath string) error {
 	return os.WriteFile(dest, data, 0644)
 }
 
-// readSkillManifest 读取技能的 manifest.json。
+// readSkillManifest 读取技能的 manifest.json（读路径合并：主目录优先，
+// 只读源兜底，见 resolveSkillDir——热更过的内置技能落在主目录，覆盖包内
+// 基线）。返回的 skillDir 是实际目录（入口脚本等按它寻址，只读源里的
+// 技能只读执行，不写）。
 func (a *App) readSkillManifest(skillID string) (*SkillManifest, string, error) {
-	dir, err := a.SkillsDir()
-	if err != nil {
-		return nil, "", err
-	}
-	skillDir := filepath.Join(dir, skillID)
+	skillDir := a.resolveSkillDir(skillID)
 	data, err := os.ReadFile(filepath.Join(skillDir, "manifest.json"))
 	if err != nil {
 		return nil, "", fmt.Errorf("技能 %s 缺少 manifest.json: %w", skillID, err)
@@ -236,13 +412,10 @@ func (a *App) readSkillManifest(skillID string) (*SkillManifest, string, error) 
 	return m, skillDir, nil
 }
 
-// readSkillGuide 读取技能的 SKILL.md 正文（给模型看的标准说明）。
+// readSkillGuide 读取技能的 SKILL.md 正文（给模型看的标准说明；读路径
+// 合并，主目录优先）。
 func (a *App) readSkillGuide(skillID string) (string, error) {
-	dir, err := a.SkillsDir()
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(filepath.Join(dir, skillID, "SKILL.md"))
+	data, err := os.ReadFile(filepath.Join(a.resolveSkillDir(skillID), "SKILL.md"))
 	if err != nil {
 		return "", err
 	}
@@ -317,6 +490,18 @@ func (a *App) ensureSkillRuntime(modules, wheels []string) (*pythonRuntime, erro
 		return nil, err
 	}
 	rtDir := filepath.Join(dir, "_runtime", "python")
+	// 只读基线共享（安装目录只读的形态，如 mac .app / Windows Program Files）：
+	// 基线模块齐就直接用它——绝不往只读目录写、也不复制几百 MB 到主目录；
+	// 缺依赖才落到主目录联网装配一份独立的（基线原样保留，此后优先用主目录）。
+	if ro := a.readonlySkillsDir(); ro != "" {
+		if base := filepath.Join(ro, "_runtime", "python", "python.exe"); fileExists(base) {
+			cand := &pythonRuntime{Exe: base, Version: "便携运行时（只读基线）"}
+			if pyModulesReady(cand, modules) {
+				provisionedPy = cand
+				return cand, nil
+			}
+		}
+	}
 	py, err := provisionPythonRuntime(rtDir, modules, wheels, emit)
 	if err != nil {
 		return nil, err

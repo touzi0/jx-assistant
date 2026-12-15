@@ -31,6 +31,9 @@ func precheckCall(t *testing.T, a *App, sess *SessionMeta, args map[string]any) 
 }
 
 func TestRunPythonComPrecheckBlocked(t *testing.T) { // ①
+	if !isWindowsRuntime {
+		t.Skip("COM 预检仅 Windows（mac/Linux 无 COM，预拦与文案都不出现）")
+	}
 	a := newRunPyTestApp(t)
 	sess := &SessionMeta{ID: "testpycom04abcdef", Workspace: a.Cfg.Workspace, Permission: permWorkspace}
 	for _, code := range []string{
@@ -62,7 +65,13 @@ func TestRunPythonLaunchPrecheckBlocked(t *testing.T) { // ②
 		if err == nil || !strings.Contains(err.Error(), "[sandbox: browser/app launch blocked") {
 			t.Fatalf("浏览器/GUI 启动特征脚本应被预拦:\n%s\nerr=%v", code, err)
 		}
-		wantAll(t, err.Error(), "启动预检", "browser_*", "windows-mcp", "run_in_background")
+		// 出路②按平台断言：windows-mcp 指路只在 Windows 上出现（2026-12-13
+		// 平台条件化后，mac/Linux 指路换成「请用户自己打开」）。
+		openHint := "windows-mcp"
+		if !isWindowsRuntime {
+			openHint = "请用户自己打开"
+		}
+		wantAll(t, err.Error(), "启动预检", "browser_*", openHint, "run_in_background")
 	}
 }
 
@@ -107,6 +116,9 @@ func TestRunPythonPrecheckGating(t *testing.T) { // ③ + ⑤
 }
 
 func TestRunPythonPrecheckPathRerun(t *testing.T) { // ④
+	if !isWindowsRuntime {
+		t.Skip("COM 预检仅 Windows（mac/Linux 无 COM，path 重跑的 COM 预拦不出现）")
+	}
 	a := newRunPyTestApp(t)
 	sess := &SessionMeta{ID: "testpycom08abcdef", Workspace: a.Cfg.Workspace, Permission: permWorkspace}
 	dir := filepath.Join(a.Cfg.Workspace, ".jxai", "tmp", sess.ID)

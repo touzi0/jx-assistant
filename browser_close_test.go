@@ -42,6 +42,10 @@ func (f *fakeBrowserTarget) Content() (string, string, string, error) {
 }
 func (f *fakeBrowserTarget) Click(string) error                  { return nil }
 func (f *fakeBrowserTarget) TypeInto(string, string, bool) error { return nil }
+func (f *fakeBrowserTarget) TypeFocused(string, bool) (string, error) {
+	return "", nil
+}
+func (f *fakeBrowserTarget) ClickAt(float64, float64, int) error { return nil }
 func (f *fakeBrowserTarget) Scroll(string, int) error            { return nil }
 func (f *fakeBrowserTarget) SetViewport(int, int) error          { return nil }
 func (f *fakeBrowserTarget) Evaluate(string) (any, error)        { return nil, nil }

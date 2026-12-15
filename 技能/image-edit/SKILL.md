@@ -177,7 +177,7 @@ python "$T" to-pdf  a.jpg b.jpg --out 相册.pdf
 目录在 `<安装目录>\技能\image-edit\`。用户技能才放 `技能\user\<id>\`。
 依赖 cv2 在 Windows / Linux 运行时基线里，macOS 暂缺（见坑 16）。
 
-维护时改完本目录，三处名单要同步（漏一处：出包自检失败，或热更整块被客户端拒收）：
+维护时改完本目录，三处名单要同步（漏一处：出包自检失败，或热更整块被客户端拒收；第三行 `打包\发布静默更新.ps1` 是 Windows 侧打包流程的名单）：
 
 | 位置 | 内容 |
 | --- | --- |
@@ -185,7 +185,7 @@ python "$T" to-pdf  a.jpg b.jpg --out 相册.pdf
 | `skill_manager.go` | `builtinSkillOrder`（设置页展示顺序、热更白名单、user/ 旧副本迁移共用） |
 | `打包\发布静默更新.ps1` | `$builtin` 列表（发 skills 块用） |
 
-出包/发新版前删掉 `scripts\__pycache__\`（跑过脚本就会生成，换台机器没用还变大）：
+出包/发新版前删掉 `scripts\__pycache__\`（跑过脚本就会生成，换台机器没用还变大；macOS 上等价命令 `rm -rf <安装目录>/技能/image-edit/scripts/__pycache__`）：
 
 ```powershell
 Remove-Item "<安装目录>\技能\image-edit\scripts\__pycache__" -Recurse -Force -ErrorAction SilentlyContinue

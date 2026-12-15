@@ -38,6 +38,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
@@ -86,8 +88,11 @@ func newBrowserHost(app *App, headless bool, profile string) *BrowserHost {
 
 // findBrowserExe 优先找系统自带的 Edge（Win10/11 必装，符合自包含
 // 原则——不依赖用户另装浏览器）；Edge 异常缺失时兜底找 Chrome；
-// macOS 没有必装的可 CDP 浏览器（Safari 不支持 CDP），按常见安装位置找
-// Chrome/Edge/Chromium；都找不到交给 chromedp 自行探测。
+// macOS 没有必装的可 CDP 浏览器（Safari 不支持 CDP——见 darwinSafariInstalled，
+// 它进不了这份候选表：给出去只会被当驱动对象，启动必败），按常见安装位置找
+// Chrome/Edge/Chromium；都找不到交给 chromedp 自行探测（darwin 上即默认
+// google-chrome，必然报 exec not found——所以错误文案必须走 browserExeHint
+// 分平台说清楚，别把 exec 原文甩给用户）。
 func findBrowserExe() string {
 	var candidates []string
 	if isDarwinRuntime {
@@ -117,6 +122,48 @@ func findBrowserExe() string {
 		}
 	}
 	return ""
+}
+
+// darwinSafariInstalled 报告本机是否装有 Safari。它不是可驱动对象（Safari
+// 没有 CDP，chromedp 驱动不了），探测它只为了错误文案：mac 上没装 Chrome/
+// Edge 时，最常见的「本机明明有浏览器」其实就是 Safari——得说清楚它替代不了
+// （装了 Safari ≠ 有可驱动的浏览器），否则用户按文案自查会得出「有浏览器，
+// 是助手的毛病」的错误结论。
+func darwinSafariInstalled() bool {
+	if !isDarwinRuntime {
+		return false
+	}
+	for _, p := range []string{
+		"/Applications/Safari.app/Contents/MacOS/Safari",
+		"/System/Applications/Safari.app/Contents/MacOS/Safari",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// browserExeHint 启动失败文案（分平台，只拼进错误信息，不改行为）：
+//   - Windows 口径保持原样（Edge 必装，兜底 Chrome）；
+//   - mac 找得到 Chrome/Edge/Chromium：提示需要已安装的 Chrome/Edge；
+//   - mac 一台都没有：说清事实——本机没有可被 AI 驱动的浏览器，Safari（若有）
+//     不支持被驱动不能算数，给出两条真出路（装 Chrome / 用右栏面板+授权），
+//     别再指一条本机走不通的路（2026-12-13 验收缺陷④：文案让用户改用
+//     mode=headed，mac 无 Chrome 时照做直接撞 exec: google-chrome not found）。
+func browserExeHint() string {
+	if !isDarwinRuntime {
+		return "需要系统自带的 Edge，或已安装的 Chrome"
+	}
+	if findBrowserExe() != "" {
+		return "需要已安装的 Chrome/Edge"
+	}
+	hint := "本机没有可被 AI 驱动的 Chromium 内核浏览器（Chrome/Edge/Chromium 均未找到"
+	if darwinSafariInstalled() {
+		hint += "；本机的 Safari 不支持被 AI 驱动，不能替代"
+	}
+	hint += "）：请安装 Chrome；或直接用右栏「浏览器」面板（browser_open 默认形态）——页面内 JS 驱动，无需辅助功能授权（仅显式 trusted=true 的合成键鼠需要授权）"
+	return hint
 }
 
 // Browser 返回（惰性创建）该会话的无头宿主：网页形态的内嵌目标（桌面原生
@@ -685,12 +732,12 @@ func (h *BrowserHost) startIfNeeded() (bool, error) {
 		if err != nil {
 			cancel()
 			allocCancel()
-			return reopened, fmt.Errorf("启动浏览器失败（需要系统自带的 Edge，或已安装的 Chrome）: %w", err)
+			return reopened, fmt.Errorf("启动浏览器失败（%s）: %w", browserExeHint(), err)
 		}
 	case <-time.After(20 * time.Second):
 		cancel()
 		allocCancel()
-		return reopened, fmt.Errorf("启动浏览器失败（需要系统自带的 Edge，或已安装的 Chrome）: 20 秒内未完成启动（可能被残留浏览器实例占用配置目录）")
+		return reopened, fmt.Errorf("启动浏览器失败（%s）: 20 秒内未完成启动（可能被残留浏览器实例占用配置目录）", browserExeHint())
 	}
 	h.allocCancel, h.tabCancel = allocCancel, cancel
 	h.tabCtx = ctx
@@ -1108,6 +1155,75 @@ func (h *BrowserHost) TypeInto(selector, text string, clear bool) error {
 	return nil
 }
 
+func (h *BrowserHost) ClickAt(x, y float64, count int) error {
+	if x < 0 || y < 0 {
+		return fmt.Errorf("坐标不能为负: (%.1f, %.1f)（视口 CSS 像素，左上角为原点）", x, y)
+	}
+	if count < 1 {
+		count = 1
+	}
+	st := h.State()
+	if st.VW > 0 && st.VH > 0 && (x > float64(st.VW) || y > float64(st.VH)) {
+		return fmt.Errorf("坐标 (%.1f, %.1f) 超出视口 %dx%d（CSS 像素，左上角为原点）：按 browser_screenshot 的换算提示重新核对坐标", x, y, st.VW, st.VH)
+	}
+	if err := h.do(func(ctx context.Context) error {
+		return chromedp.Run(ctx, input.DispatchMouseEvent(input.MouseMoved, x, y).WithButton(input.None))
+	}); err != nil {
+		return err
+	}
+	for i := 1; i <= count; i++ {
+		if err := h.do(func(ctx context.Context) error {
+			return chromedp.Run(ctx,
+				input.DispatchMouseEvent(input.MousePressed, x, y).WithButton(input.Left).WithClickCount(int64(i)),
+				input.DispatchMouseEvent(input.MouseReleased, x, y).WithButton(input.Left).WithClickCount(int64(i)),
+			)
+		}); err != nil {
+			return err
+		}
+		if i < count {
+			time.Sleep(60 * time.Millisecond)
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // 页面反应窗口（双击进入编辑态等）
+	return nil
+}
+
+func (h *BrowserHost) TypeFocused(text string, clear bool) (string, error) {
+	var probe struct {
+		Ok  float64 `json:"ok"`
+		Tag string  `json:"tag"`
+		ID  string  `json:"id"`
+		Cls string  `json:"cls"`
+		Why string  `json:"why"`
+	}
+	js := fmt.Sprintf(focusedProbeJS, strconv.FormatBool(clear))
+	if err := h.do(func(ctx context.Context) error {
+		return chromedp.Run(ctx, chromedp.Evaluate(js, &probe))
+	}); err != nil {
+		return "", err
+	}
+	if probe.Ok != 1 {
+		why := probe.Why
+		if why == "" {
+			why = "聚焦元素不可输入"
+		}
+		return "", fmt.Errorf("输入失败：%s", why)
+	}
+	if text != "" {
+		if err := h.do(func(ctx context.Context) error {
+			return chromedp.Run(ctx, input.InsertText(text))
+		}); err != nil {
+			return "", fmt.Errorf("输入失败: %w", err)
+		}
+	}
+	var v string
+	_ = h.do(func(ctx context.Context) error {
+		return chromedp.Run(ctx, chromedp.Evaluate(focusedReadbackJS, &v))
+	})
+	return fmt.Sprintf("已向当前聚焦元素 %s 输入 %d 个字符（整段注入）；当前值：%q",
+		focusedDesc(probe.Tag, probe.ID, probe.Cls), len([]rune(text)), v), nil
+}
+
 func (h *BrowserHost) Scroll(direction string, amount int) error {
 	if amount <= 0 {
 		amount = 5
@@ -1127,6 +1243,186 @@ func (h *BrowserHost) Evaluate(js string) (any, error) {
 		return nil, err
 	}
 	return res, nil
+}
+
+// ---------- 程序化文件上传（browser_click 的 upload_files，CDP 形态） ----------
+//
+// mac 右栏面板靠 WKUIDelegate 的 runOpenPanel 回调交文件；CDP 形态（网页形态
+// 的后台无头实例、有头独立窗口，以及 Windows 侧的无头实例）没有那个回调，
+// 走浏览器自己的通道：**Page 文件选择框拦截 + DOM.setFileInputFiles**。
+// 两条支路按「点的是什么」分：
+//   * 选择器本身就是 <input type=file>（含 display:none 的隐藏输入框）：直接
+//     把文件塞给它，change/input 事件由浏览器派发，页面行为与真人选完文件一致；
+//   * 点的是按钮/label（页面自己调 input.click()）：开启拦截后点下去，浏览器
+//     报 fileChooserOpened（带那个 input 的 backendNodeID），在它上面塞文件——
+//     时机与面板版的 runOpenPanel 回调等价，页面代码完全不用改。
+//
+// 为什么不用「先点一次、再找 input」的猜法：真实站点（Gitea 的 Dropzone 等）
+// 的隐藏输入框是点下去才通过页面脚本 click 的，猜不到它究竟是哪一个；拦截
+// 事件是浏览器给的确定答案。
+func (h *BrowserHost) ClickUpload(selector string, trusted bool, files []string, wait time.Duration) (string, error) {
+	// 进度钩子必须先于「把文件交给页面」落地：页面收到文件当场就发请求。
+	hookErr := installUploadHook(h)
+	sel, _ := json.Marshal(selector)
+	var probe struct {
+		Found    bool `json:"found"`
+		IsInput  bool `json:"isInput"`
+		Multiple bool `json:"multiple"`
+	}
+	js := `(function(){var el=document.querySelector(` + string(sel) + `);if(!el)return {found:false};` +
+		`var isFile=function(n){return !!n&&n.tagName==='INPUT'&&String(n.type).toLowerCase()==='file';};` +
+		`return {found:true,isInput:isFile(el),multiple:isFile(el)?!!el.multiple:false};})()`
+	if err := h.do(func(ctx context.Context) error {
+		return chromedp.Run(ctx, chromedp.Evaluate(js, &probe))
+	}); err != nil {
+		return "", fmt.Errorf("探测文件输入框失败: %w", err)
+	}
+	if !probe.Found {
+		return "", fmt.Errorf("元素不存在: %s", selector)
+	}
+	use := files
+	dropped := 0
+	if probe.IsInput && !probe.Multiple && len(use) > 1 {
+		dropped = len(use) - 1
+		use = use[:1] // 与面板版同口径：页面只收一个，取第一个并如实报丢弃
+	}
+	if probe.IsInput {
+		// 直接命中文件输入框（隐藏的也算）：把文件塞给它，change/input 由浏览器
+		// 派发。必须走 chromedp 的查询动作（它自己维护节点缓存）——手写
+		// DOM.getDocument 会把 chromedp 的节点表冲掉，之后任何「查询型点击」
+		// 都查不到节点、活活等到超时（实测踩过）。
+		// 空清单＝清空输入框（页面拿到空 files，等同用户点「取消」）。
+		if err := h.do(func(ctx context.Context) error {
+			return chromedp.Run(ctx, chromedp.SetUploadFiles(selector, use, chromedp.ByQuery))
+		}); err != nil {
+			return "", err
+		}
+	} else if err := h.clickViaChooser(selector, use); err != nil {
+		return "", err
+	}
+
+	// 读回证据：优先用页面侧 change 记录（钩子里的 __jxPick——站点拿到文件后
+	// 常立刻清空 input，事后读会读成 0）；没有记录时退回读 DOM 里真正拿着这批
+	// 文件的那个 input（同一批文件再选一次时 Chromium 不再派发 change，但
+	// input.files 事实仍在）。
+	wantNames := make([]string, 0, len(use))
+	for _, f := range use {
+		wantNames = append(wantNames, filepath.Base(f))
+	}
+	wantJSON, _ := json.Marshal(wantNames)
+	var got struct {
+		N     int      `json:"n"`
+		Names []string `json:"names"`
+	}
+	for i := 0; i < 6; i++ {
+		err := h.do(func(ctx context.Context) error {
+			var raw string
+			rjs := `(function(){var want=` + string(wantJSON) + `;` +
+				`var pick=window.__jxPick||null;` +
+				`if(pick&&pick.n>0) return JSON.stringify({src:'change',n:pick.n,names:pick.names||[]});` +
+				`var hit=null,list=document.querySelectorAll('input[type=file]');` +
+				`for(var i=0;i<list.length;i++){var fs=Array.prototype.slice.call(list[i].files||[]);` +
+				`if(!fs.length)continue;var names=fs.map(function(f){return f.name;});` +
+				`if(!want.length||want.every(function(w){return names.indexOf(w)>=0;})){hit={src:'dom',n:fs.length,names:names};break;}}` +
+				`return JSON.stringify(hit||{src:'none',n:0,names:[]});})()`
+			if err := chromedp.Run(ctx, chromedp.Evaluate(rjs, &raw)); err != nil {
+				return err
+			}
+			return json.Unmarshal([]byte(raw), &got)
+		})
+		if err != nil {
+			return "", fmt.Errorf("读回页面收到的文件失败: %w", err)
+		}
+		if got.N > 0 || len(use) == 0 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	h.readNav()
+	var note string
+	switch {
+	case len(files) == 0:
+		note = "已点击 " + selector + "（CDP 通道），页面收到空清单（本次按取消处理，未上传任何文件）"
+	case got.N == 0:
+		note = "已点击 " + selector + "（CDP 通道），但页面文件输入框里没有文件（可能被页面立即重置或上传后即清空）"
+	default:
+		note = fmt.Sprintf("已点击 %s（CDP 通道：DOM.setFileInputFiles），页面已收到 %d 个本地文件：%s",
+			selector, got.N, strings.Join(got.Names, "、"))
+		if dropped > 0 {
+			note += fmt.Sprintf("；该文件选择框只接受单个文件，另 %d 个已丢弃", dropped)
+		}
+	}
+	if hookErr != nil {
+		return note + "；" + hookErr.Error() + "（本次上传没有进度上报）", nil
+	}
+	if got.N == 0 {
+		return note, nil
+	}
+	return note + browserUploadWatch(h, h.app, files[:min(got.N, len(files))], wait), nil
+}
+
+// clickViaChooser 点一下「触发文件选择框」的元素（按钮/label，页面自己调
+// input.click()），拦截浏览器弹出的选择框，把文件塞进它报告的那个 input。
+//
+// 为什么点击要放在 goroutine 里发而不等它返回（实测教训）：页面正在上传
+// 东西时，这一次鼠标点击的命令会一直不返回（浏览器那边要先处理完在途的
+// handler），等它就成了干等 60 秒。真正的信号是 fileChooserOpened 事件——事件
+// 到了就能塞文件，点击命令什么时候返回无关紧要。
+func (h *BrowserHost) clickViaChooser(selector string, files []string) error {
+	// Page 域必须先启起来：fileChooserOpened 是 Page 域事件，域没启用就永远
+	// 收不到（点击会一直等到超时）。
+	if err := h.do(func(ctx context.Context) error {
+		if err := page.Enable().Do(ctx); err != nil {
+			return err
+		}
+		return page.SetInterceptFileChooserDialog(true).Do(ctx)
+	}); err != nil {
+		return fmt.Errorf("开启文件选择框拦截失败: %w", err)
+	}
+	disable := func() {
+		_ = h.do(func(ctx context.Context) error { return page.SetInterceptFileChooserDialog(false).Do(ctx) })
+	}
+	h.mu.Lock()
+	sessCtx := h.tabCtx
+	h.mu.Unlock()
+	if sessCtx == nil {
+		return errBrowserClosed
+	}
+	// 监听只在本动作期间有效（chromedp 的 ListenTarget 绑在 ctx 上，没有反注册
+	// 句柄）：结束之后迟到的同类型事件不许再往 chooser 里塞。
+	var listening atomic.Bool
+	listening.Store(true)
+	defer listening.Store(false)
+	chooser := make(chan cdp.BackendNodeID, 1)
+	chromedp.ListenTarget(sessCtx, func(ev any) {
+		if !listening.Load() {
+			return
+		}
+		if e, ok := ev.(*page.EventFileChooserOpened); ok && e.BackendNodeID != 0 {
+			select {
+			case chooser <- e.BackendNodeID:
+			default:
+			}
+		}
+	})
+	clickCtx, clickCancel := context.WithTimeout(sessCtx, browserTimeout)
+	defer clickCancel()
+	go func() { _ = chromedp.Run(clickCtx, chromedp.Click(selector, chromedp.ByQueryAll)) }()
+	var target cdp.BackendNodeID
+	select {
+	case target = <-chooser:
+	case <-time.After(10 * time.Second):
+		disable()
+		return fmt.Errorf("点击后页面没有打开文件选择框（选择器可能不是文件输入的触发器）")
+	}
+	if err := h.do(func(ctx context.Context) error {
+		return dom.SetFileInputFiles(files).WithBackendNodeID(target).Do(ctx)
+	}); err != nil {
+		disable()
+		return err
+	}
+	disable()
+	return nil
 }
 
 func (h *BrowserHost) Where() string {

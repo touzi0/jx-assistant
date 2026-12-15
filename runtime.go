@@ -36,8 +36,8 @@ type sessionRun struct {
 	killed   bool   // 是否已被停止看门狗强制终结（执行体迟到醒来后据此跳过终态交代）
 	cleanEnd bool   // 本轮是否正常收尾（没出错、没被停止）：收口时据此决定要不要兜底续发队列
 
-	modelAbort *modelAbortEntry   // 模型调用进行中的步级打断句柄（插话立即打断用）。只在主循环调模型的窗口内非 nil——工具执行段为 nil，插话此刻到达就不打断、照旧等下一步调用模型前注入
-	toolCancel context.CancelFunc // 当前工具步的取消器（整条撤回用）：主循环进入工具执行段登记、段尾注销；撤回到达时取消它让正在跑的工具立刻收手
+	modelAbort *modelAbortEntry // 模型调用进行中的步级打断句柄（插话立即打断用）。只在主循环调模型的窗口内非 nil——工具执行段走 toolStep 的宽限打断
+	toolStep   *toolStep        // 当前工具步（工具执行段入口登记、段尾注销）：整条撤回立即取消它；插话则宽限到点才取消它（见 scheduleSteerAbort）
 
 	// 整条撤回（用户收回自己刚发的插话，让这次打扰没发生过）：撤回请求由
 	// handleRetract 登记在这里，执行体在步边界（循环顶 / 模型调用返回后 /
@@ -94,7 +94,9 @@ func (a *App) initRuntime() {
 	a.pendVer = map[string]int64{}
 	a.runErrors = map[string]runErr{}
 	a.stopWatchdog = stopWatchdogDefault // 停止看门狗：协作取消后 3 秒仍未收口就强制终结（测试可缩短）
-	a.streamKills = map[string]func(){}  // 在跑模型流的强断句柄登记（llm.go 注册，硬终结时调用）
+	a.steerToolWait = steerToolWaitDefault // 插话遇到工具执行：宽限这么久还没结束才取消工具步
+	a.steerToolKillWait = steerToolKillWaitDefault // 插话取消工具步后仍不返回的补刀等待（按 PID 强杀工具子进程）
+	a.streamKills = map[string]func(){} // 在跑模型流的强断句柄登记（llm.go 注册，硬终结时调用）
 	// 受保护路径：助手配置文件本身与数据目录（含 API Key 与会话记录），
 	// 任何模式禁访问。注意只保护配置文件本身，不保护其所在目录——默认
 	// 工作区就是程序目录，整目录保护会让开箱即用的会话什么都写不了。
@@ -452,9 +454,9 @@ func (e *modelAbortEntry) end() {
 	e.r.mu.Unlock()
 }
 
-// kickModelStream 打断该会话正在进行的模型调用（若有）：插话入队后调用。
-// 不在模型调用中（工具执行段 / 会话空闲 / 已收口）就是空操作——插话留在
-// 队列里，主循环下一步调用模型前照旧注入，与原有行为一致。
+// kickModelStream 打断该会话正在进行的模型调用（若有）：插话/撤回入队后调用。
+// 不在模型调用中（工具执行段 / 会话空闲 / 已收口）就是空操作——插话走
+// kickForSteer 的宽限打断，撤回走 cancelToolStep 立即取消工具步。
 func (a *App) kickModelStream(id string) {
 	r := a.runOf(id)
 	if r == nil {
@@ -466,6 +468,210 @@ func (a *App) kickModelStream(id string) {
 	if e != nil {
 		e.cancel()
 	}
+}
+
+// kickForSteer 是「插话入队后」的统一打断入口（pushPending / 提前为插话都走
+// 这里）：模型调用中立即掐断当前流（原行为不变）；工具执行中给宽限——
+// 先不打断，等 steerToolWait（5 秒）工具还没结束才取消当前工具步。
+func (a *App) kickForSteer(id string) {
+	r := a.runOf(id)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	model, step := r.modelAbort, r.toolStep
+	r.mu.Unlock()
+	if model != nil {
+		model.cancel()
+		return
+	}
+	if step != nil {
+		a.scheduleSteerAbort(id, step)
+	}
+}
+
+// ---------- 插话遇到工具执行：宽限后打断（与停止同一套 ctx 取消） ----------
+//
+// 设计意图（2026-12-15 用户口径）：插话来时如果正在跑命令（下载等待、长命令），
+// 不能像原来那样一直等它自己结束；但也不能一插话就杀——大多数命令两三秒就
+// 完了，正常跑完再注入插话最好。所以分两级：
+//  1. 插话入队后先给工具一个宽限期（steerToolWaitDefault=5 秒：比停止看门狗
+//     的 3 秒多等 2 秒，覆盖常见的 2-3 秒短命令）；期间命令自己结束 → 照旧在
+//     下一步调用模型前注入，正常完成、不打断；
+//  2. 宽限到点仍在跑 → 取消当前工具步（与停止/撤回同一套 ctx 取消：
+//     exec.CommandContext 的 cmd.Cancel 按 Job Object 整树终止子进程），工具
+//     结果带「用户插话，工具执行被中止」落库，用户的话紧接着注入、本轮继续；
+//  3. 取消后再等 steerToolKillWaitDefault（2 秒）工具仍不返回 → 按 PID 对仍在
+//     跑的工具子进程补刀（停止看门狗第二级的单步版，只动工具子进程、不动
+//     后台作业）。
+//
+// 若宽限期内用户把插话撤回/编辑移出了队列（队列已空），到点不打断工具。
+const (
+	steerToolWaitDefault     = 5 * time.Second
+	steerToolKillWaitDefault = 2 * time.Second
+)
+
+// toolStep 是一次工具执行段的登记（主循环进入工具段时 beginToolStep，段尾
+// end）：把「取消当前工具步」的句柄与插话的宽限定时器收在一处，段尾统一收口
+// （停定时器、注销、取消 ctx），迟到到点的定时器看到 closed 直接空转。
+type toolStep struct {
+	r      *sessionRun // 不在执行注册表里（直接调 RunAgent 的测试）时为 nil
+	cancel context.CancelFunc
+
+	mu         sync.Mutex
+	closed     bool
+	steerAbort bool // 本步是被插话宽限到点取消的（与撤回的立即取消区分）
+	steerTimer *time.Timer
+	killTimer  *time.Timer
+}
+
+// beginToolStep 登记当前工具步（工具执行段入口调用）。
+func (r *sessionRun) beginToolStep(cancel context.CancelFunc) *toolStep {
+	s := &toolStep{cancel: cancel}
+	if r == nil {
+		return s
+	}
+	s.r = r
+	r.mu.Lock()
+	r.toolStep = s
+	r.mu.Unlock()
+	return s
+}
+
+// end 工具段结束：注销登记、停掉还没到点的定时器、取消本步 ctx（幂等）。
+func (s *toolStep) end() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	if s.steerTimer != nil {
+		s.steerTimer.Stop()
+		s.steerTimer = nil
+	}
+	if s.killTimer != nil {
+		s.killTimer.Stop()
+		s.killTimer = nil
+	}
+	s.mu.Unlock()
+	if s.r != nil {
+		s.r.mu.Lock()
+		if s.r.toolStep == s {
+			s.r.toolStep = nil
+		}
+		s.r.mu.Unlock()
+	}
+	s.cancel()
+}
+
+// steerAborted 本步是否因插话宽限到点被取消（主循环据此给工具调用补
+// 「用户插话，工具执行被中止」的结尾，而不是按撤回把结果丢掉）。
+func (s *toolStep) steerAborted() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.steerAbort
+}
+
+// isClosed 工具段是否已结束（定时器到点时的复核）。
+func (s *toolStep) isClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// scheduleSteerAbort 插话到达且当前在工具执行段：起宽限计时，到点仍在跑才
+// 取消本步。同一步多条插话只按第一条的到点时间算一次。
+func (a *App) scheduleSteerAbort(sessionID string, s *toolStep) {
+	wait := a.steerToolWait
+	if wait <= 0 {
+		wait = steerToolWaitDefault
+	}
+	killWait := a.steerToolKillWait
+	if killWait <= 0 {
+		killWait = steerToolKillWaitDefault
+	}
+	s.mu.Lock()
+	if s.closed || s.steerAbort || s.steerTimer != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.steerTimer = time.AfterFunc(wait, func() {
+		// 插话可能在宽限期内被撤回/编辑移出了队列：没有待生效插话就不打断工具。
+		// 清掉计时器后复核一次：若是清空前一刻刚来了新插话（它的 schedule 看到
+		// 旧计时器还在就跳过了），这里替它重新起表，不丢宽限打断。
+		if !a.hasPendingSteer(sessionID) {
+			s.mu.Lock()
+			if !s.closed {
+				s.steerTimer = nil
+			}
+			s.mu.Unlock()
+			if !s.isClosed() && a.hasPendingSteer(sessionID) {
+				a.scheduleSteerAbort(sessionID, s)
+			}
+			return
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		s.steerAbort = true
+		s.steerTimer = nil
+		s.mu.Unlock()
+		log.Printf("[插话] 会话 %s 正在执行的工具已等 %v 仍未结束，取消当前工具步（与停止同一套取消，子进程整树终止）", sessionID, wait)
+		s.cancel()
+		s.mu.Lock()
+		if !s.closed {
+			s.killTimer = time.AfterFunc(killWait, func() {
+				s.mu.Lock()
+				closed := s.closed
+				if !closed {
+					s.killTimer = nil
+				}
+				s.mu.Unlock()
+				if closed {
+					return
+				}
+				n := killSessionToolChildren(sessionID)
+				log.Printf("[插话] 会话 %s 取消后 %v 工具仍未返回，按进程树补刀终止 %d 个子进程", sessionID, killWait, n)
+				s.cancel()
+			})
+		}
+		s.mu.Unlock()
+	})
+	s.mu.Unlock()
+}
+
+// hasPendingSteer 会话插话队列里是否还有待生效消息（宽限到点时的复核）。
+func (a *App) hasPendingSteer(sessionID string) bool {
+	a.pendMu.Lock()
+	defer a.pendMu.Unlock()
+	return len(a.pendingSteer[sessionID]) > 0
+}
+
+// killSessionToolChildren 是插话取消工具步后的补刀（停止看门狗第二级的单步版）：
+// 按 PID 强杀该会话登记在册、仍在跑的工具子进程（后台作业是跨轮的独立资源，
+// 不随插话打断——排除 Label=job:* 的登记项）。返回补刀的进程数。
+func killSessionToolChildren(id string) int {
+	childRegMu.Lock()
+	mine := []*childRun{}
+	for _, c := range childReg {
+		if c.SessionID == id && c.Exit() == "" && c.PID > 0 && !strings.HasPrefix(c.Label, "job:") {
+			mine = append(mine, c)
+		}
+	}
+	childRegMu.Unlock()
+	for _, c := range mine {
+		killChildTree(c.PID)
+		c.setExit("被插话打断（强制终止）")
+	}
+	return len(mine)
 }
 
 // killSessionStreams 强制断开该会话在跑的模型流连接。ctx 取消本应让 HTTP 流
@@ -551,29 +757,19 @@ func (r *sessionRun) setCutSeq(seq int64) {
 	r.mu.Unlock()
 }
 
-// setToolCancel 登记当前工具步的取消器（工具执行段入口调用；nil=注销）。
-func (r *sessionRun) setToolCancel(fn context.CancelFunc) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	r.toolCancel = fn
-	r.mu.Unlock()
-}
-
-// cancelToolStep 取消该会话正在执行的工具步（整条撤回用）：工具收到 ctx 取消
-// 尽力收手（与停止同一套取消语义），主循环在工具段退出后处理撤回。不在工具
-// 段就是空操作（模型调用中由 kickModelStream 负责）。
+// cancelToolStep 取消该会话正在执行的工具步（整条撤回用，立即取消）：工具收到
+// ctx 取消尽力收手（与停止同一套取消语义），主循环在工具段退出后处理撤回。
+// 不在工具段就是空操作（模型调用中由 kickModelStream 负责）。
 func (a *App) cancelToolStep(id string) {
 	r := a.runOf(id)
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	fn := r.toolCancel
+	s := r.toolStep
 	r.mu.Unlock()
-	if fn != nil {
-		fn()
+	if s != nil {
+		s.cancel()
 	}
 }
 
@@ -759,9 +955,10 @@ func (a *App) broadcast(ev Event) {
 // pushPending 记下一条待生效消息：mode=steer 插话（下一步调用模型前注入），
 // 其他按排队（本轮结束后作为独立一轮发送）。kind/origin 决定它落库后的身份
 // （空 = chat，即用户自己发的；长期助理派发注入的传 report/task）。
-// steer 入队后顺手 kick 当前模型调用：模型正在思考/吐正文就立即掐断，主循环
-// 下一步带着插话重组重调（工具执行段 kick 无效，照旧等下一步注入）——所有
-// 插话入口（用户 interject、排队坞提前、AI 派发投递）在此统一生效。
+// steer 入队后走 kickForSteer：模型正在思考/吐正文就立即掐断，主循环下一步
+// 带着插话重组重调；工具执行中则宽限 5 秒（steerToolWaitDefault），正常跑完
+// 就照旧注入，宽限到点还没结束才取消工具步、强制打断并注入——所有插话入口
+// （用户 interject、排队坞提前、AI 派发投递）在此统一生效。
 func (a *App) pushPending(sessionID, mode, content, kind, origin string) *PendingMsg {
 	return a.pushPendingMsg(sessionID, mode, &PendingMsg{Content: content, Kind: kind, Origin: origin})
 }
@@ -772,7 +969,7 @@ func (a *App) pushPending(sessionID, mode, content, kind, origin string) *Pendin
 func (a *App) pushPendingMsg(sessionID, mode string, pm *PendingMsg) *PendingMsg {
 	a.enqueuePending(sessionID, mode, pm)
 	if mode == "steer" {
-		a.kickModelStream(sessionID)
+		a.kickForSteer(sessionID)
 	}
 	a.broadcastPending(sessionID)
 	return pm
@@ -806,7 +1003,7 @@ func (a *App) pushPendingBatch(sessionID, mode string, pms []*PendingMsg) {
 		a.enqueuePending(sessionID, mode, pm)
 	}
 	if mode == "steer" {
-		a.kickModelStream(sessionID)
+		a.kickForSteer(sessionID)
 	}
 	a.broadcastPending(sessionID)
 }
@@ -911,7 +1108,7 @@ func toolReportPair(tool, args, result string) *PendingMsg {
 // startToolReportRound 把一条合成工具回执对投进会话并接上续跑轮（模板照
 // startReportRound / deliverToSession，时机语义与派发回报完全一致）：空闲 =
 // 落对并起轮（模型按工具结果续跑）；正在执行 = 插话注入它当前那一轮（模型
-// 调用中立见打断重组重调，工具执行段等下一步调用模型前注入）。多条回执同时
+// 调用中立见打断重组重调，工具执行段宽限后打断/等下一步调用模型前注入）。多条回执同时
 // 到达时，第一条起轮、其余自然插话进同一轮（pushPendingMsg 保序）。
 // 事件分发必须与 executeRun 同一套（runEmitOf）：这种轮没有 HTTP 请求挂着流，
 // 前端全靠广播的 session_updated 翻新并接上执行流——只 run.publish 不广播的
@@ -962,9 +1159,10 @@ func (a *App) deliverToolReportNoKick(m *SessionMeta, pm *PendingMsg) {
 
 // subQueueNote 组织「目标会话正在执行，派发需求已插话」时回给模型的文案：
 // 模型调用中插话会立即打断其当前输出、下一步就带着这句话重调；工具执行中
-// 则等下一步调用模型前注入——两种情况对方都立刻能看到。
+// 则宽限几秒，正常跑完就下一步注入，超时仍未结束会打断工具步再注入——两种情况
+// 对方都立刻能看到。
 func subQueueNote(sub *SessionMeta, note string) string {
-	return fmt.Sprintf("已插话：目标会话正在执行——若它正在调用模型（思考/输出中），当前输出会立即被打断、下一步就带着这句话重新调模型；若在执行工具，则等它下一步调用模型前注入。两种情况对方立刻都能看到（会话 %s「%s」）。%s本工具立即返回，不要等待；"+
+	return fmt.Sprintf("已插话：目标会话正在执行——若它正在调用模型（思考/输出中），当前输出会立即被打断、下一步就带着这句话重新调模型；若在执行工具（命令等），会先宽限几秒让短命令正常跑完，仍未结束就打断当前工具步再注入。两种情况对方立刻都能看到（会话 %s「%s」）。%s本工具立即返回，不要等待；"+
 		"被派发的会话完成后系统会自动收到压缩摘要并触发你处理回报。现在可以先回用户一句「已经安排」。",
 		sub.ID, sub.Title, note)
 }
@@ -1122,7 +1320,7 @@ func (a *App) updatePending(sessionID, msgID, action string) bool {
 		a.broadcastPending(sessionID)
 	}
 	if moved != nil {
-		a.kickModelStream(sessionID) // 提前为插话：与直接插话同款——模型调用中立见生效
+		a.kickForSteer(sessionID) // 提前为插话：与直接插话同款——模型调用中立见生效，工具执行中宽限后打断
 	}
 	return found
 }

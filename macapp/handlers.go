@@ -26,6 +26,17 @@ type PanelCallbacks struct {
 	DownloadFail func(path, reason string)
 }
 
+// SnapshotOptions takeSnapshot 的参数（零值＝可视区，与旧行为完全一致）。
+// 三个旋钮对应的能力：Rect 指定区域（整页截图靠它，先在页面里量
+// scrollWidth/scrollHeight 再整幅传进来）、Width 等比缩放输出宽、
+// AfterScreenUpdates 先等一轮渲染（macOS 10.15+）。
+// 定义在共用文件里：无壳构建（CGO_ENABLED=0）的桩也要用同一个类型。
+type SnapshotOptions struct {
+	Rect               *[4]float64 // CSS 点矩形 {x,y,宽,高}，原点＝文档左上
+	Width              float64     // 输出宽（点）；0＝按屏幕 scale 原尺寸
+	AfterScreenUpdates bool
+}
+
 // PanelResult 面板异步动作（evaluateJavaScript / takeSnapshot）的回执。
 // Err=true 时 Value 是错误描述；成功时 Value 是 JSON 值文本（eval）或空、
 // Data 是 PNG 字节（snapshot）。

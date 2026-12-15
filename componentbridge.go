@@ -162,15 +162,20 @@ func (m *bridgeManager) pythonExe() (string, error) {
 }
 
 func (m *bridgeManager) sharedPythonPath() (string, error) {
-	dir, err := m.app.SkillsDir()
-	if err != nil {
-		return "", err
+	// 候选链（可写主目录 → 只读基线，见 runtimeExeCandidates）：安装目录
+	// 只读的形态（mac .app）组件与技能共享包内基线，运行时热更后优先用
+	// 主目录的新版。都不在时返回主目录位置（错误信息给装配目标）。
+	cands := m.app.runtimeExeCandidates()
+	for _, py := range cands {
+		if _, err := os.Stat(py); err == nil {
+			return py, nil
+		}
 	}
-	py := runtimePyInside(filepath.Join(dir, "_runtime"))
-	if _, err := os.Stat(py); err != nil {
-		return py, err
+	py := ""
+	if len(cands) > 0 {
+		py = cands[0]
 	}
-	return py, nil
+	return py, os.ErrNotExist
 }
 
 // get 懒拉起（或复用）组件 worker。调用方不得持有 w.mu。

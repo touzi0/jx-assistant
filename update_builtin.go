@@ -26,6 +26,14 @@ func (a *App) applyBuiltinBlock(b *updateBlock, rel releaseInfo, sourceURL strin
 	if b == nil || strings.TrimSpace(b.Version) == "" || strings.TrimSpace(b.File) == "" {
 		return
 	}
+	if isDarwinRuntime {
+		// 内置组件目录（cua-driver / Windows-MCP 依赖）随包在 .app 内、只读
+		// ——块应用要整目录改名换位，等于动 .app、破坏签名 seal。mac 不做
+		// builtin 块热更，cua-driver 升级随整包（dmg）走；服务端 mac 通道
+		// 不应发这块。
+		log.Printf("[更新] mac 跳过 builtin 块 %s（内置组件目录在 .app 内只读，升级随整包安装走）", b.Version)
+		return
+	}
 	dir := builtinComponentsPath()
 	if dir == "" {
 		log.Printf("[更新] 内置组件块跳过（本机没有可用的安装位置）")
@@ -41,7 +49,7 @@ func (a *App) applyBuiltinBlock(b *updateBlock, rel releaseInfo, sourceURL strin
 		log.Printf("[更新] 内置组件块在附件里找不到 %s，跳过", b.File)
 		return
 	}
-	zipPath, cleanup, err := downloadUpdateFile(url, b.SHA256)
+	zipPath, cleanup, err := a.downloadUpdateFile(url, b.SHA256)
 	if err != nil {
 		log.Printf("[更新] 内置组件包下载失败（本地未改动）: %v", err)
 		setUpdateError("内置组件更新失败: " + err.Error())

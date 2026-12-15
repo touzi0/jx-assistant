@@ -1220,7 +1220,9 @@ func (t *toolContext) authorize(act permAction) (*Grant, error) {
 			}
 			// COM 预拦（与浏览器预拦同一层、同一理由）：沙箱内 New-Object
 			// -ComObject 挂起或报 429，白跑换超时。指路 com 通道而不是升级。
-			if comLaunchHit(act.Command) {
+			// 仅 Windows（COM 是 Windows 独有技术；mac/Linux 上没有 COM 一说，
+			// 也不会有这个挂起形态——预拦与文案都不出现）。
+			if isWindowsRuntime && comLaunchHit(act.Command) {
 				return nil, fmt.Errorf("[sandbox: COM automation blocked under %s mode]\n"+
 					"命令试图创建 COM 对象（New-Object -ComObject / GetTypeFromProgID），已被预拦、没有执行：受限令牌沙箱内 COM 客户端会挂起或报 429，跑了只会超时白等。\n"+
 					"出路：COM 驱动 Office/WPS/其他软件一律走 run_python 的 com 通道——先调 office_skill(kind=com) 取分册指南（含 ProgID 与纪律）；"+

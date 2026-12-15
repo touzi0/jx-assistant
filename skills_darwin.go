@@ -19,18 +19,41 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // darwinPythonExe 技能解释器候选（按优先级），找不到返回空。
+// 可写主目录的 _runtime（运行时热更/装配落点）→ 只读源基线（随包分发，
+// mac 安装形态在 .app 里，只读共享）→ 系统 python3。
+//
+// 系统 python3 是**最后的桥**而不是替代品：最小包自举（运行时块还没下完）
+// 或运行时热更失败时它让技能先能用（行为不回归），但必须打日志说清「功能
+// 可能不完整」——绝不静默当成本内置运行时（2026-12-13 用户口径：同包在
+// 有/无 python3 的两种机器上表现必须一致，缺运行时就该补运行时）。
 func (a *App) darwinPythonExe() string {
-	if dir, err := a.SkillsDir(); err == nil {
-		if p := filepath.Join(dir, "_runtime", "macos", "bin", "python3"); fileExists(p) {
+	for _, p := range a.runtimeExeCandidates() {
+		if fileExists(p) {
 			return p
 		}
+	}
+	if p := darwinSystemPython(); p != "" {
+		logSystemPythonFallback(p)
+		return p
+	}
+	return ""
+}
+
+// darwinSystemPython 系统解释器探测。JX_NO_SYSTEM_PY=1 是测试钩子：模拟
+// 「没装 Xcode CLT 的干净 mac」（/usr/bin/python3 不存在）——本机开发 mac
+// 装了 CLT 无法真实移除，验收「无 python3 环境」全靠它。
+func darwinSystemPython() string {
+	if os.Getenv("JX_NO_SYSTEM_PY") == "1" {
+		return ""
 	}
 	if fileExists("/usr/bin/python3") {
 		return "/usr/bin/python3"
@@ -41,14 +64,46 @@ func (a *App) darwinPythonExe() string {
 	return ""
 }
 
+// logSystemPythonFallback 回退系统 python3 的说明日志：进程内只打一次
+// （候选链每次技能装配都会走，重复打就成了刷屏噪声）。
+var systemPyFallbackOnce sync.Once
+
+func logSystemPythonFallback(p string) {
+	systemPyFallbackOnce.Do(func() {
+		log.Printf("[技能] 内置运行时（技能/_runtime/macos）未就绪，暂用系统 python3（%s）——"+
+			"功能可能不完整；内置运行时会经更新通道自动补齐、装好后自动切换（无需操作）", p)
+	})
+}
+
+// logOnceDarwinPyExe 装配成功时把「本次进程实际用的解释器」打一行（进程内
+// 一次）：验收口径「日志能看出来用的是哪个」——内置运行时还是系统 python3
+// 一眼可辨。
+var darwinPyExeOnce sync.Once
+
+func logOnceDarwinPyExe(exe string) {
+	darwinPyExeOnce.Do(func() {
+		log.Printf("[技能] macOS 解释器就位：%s", exe)
+	})
+}
+
 // ensureDarwinSkillRuntime 保证 macOS 技能解释器 + 依赖可用（幂等，结果进程级缓存）。
+// 解释器位于只读源（包内基线）时 pip 依赖补装走 --user（用户 site 在解释器
+// sys.path 里；基线本体一个字节不动）——写基线 site-packages 必然失败于
+// 只读文件系统，绝不尝试。
+//
+// 解释器一个都没有（最小包在没装 Xcode CLT 的干净 mac 上的常态）：不再让
+// 用户去装 Xcode——点一次自举（找更新源拉 runtime 块，nudge 节流防抖），
+// 给「正在自动安装」的口径。分块下载正跑着时这句话就是事实；没跑起来时
+// nudge 把它拉起来。
 func (a *App) ensureDarwinSkillRuntime(modules, wheels []string, emit func(string)) (*pythonRuntime, error) {
 	exe := a.darwinPythonExe()
 	if exe == "" {
-		return nil, fmt.Errorf("macOS 上没有可用的 python3：内置运行时（技能/_runtime/macos）缺失，" +
-			"且系统未安装（装 Xcode 命令行工具：xcode-select --install，或 brew install python3）后重试")
+		a.darwinBootstrapNudge()
+		return nil, fmt.Errorf("技能运行时正在自动安装（从更新源下载，进度见界面顶部传输进度条，无需操作）；" +
+			"完成后 PDF / OCR / Office 技能即可用。若长时间未完成，检查网络后重启软件重试")
 	}
 	py := &pythonRuntime{Exe: exe, Version: "macOS 运行时"}
+	logOnceDarwinPyExe(exe)
 	missing := []string{}
 	for _, m := range modules {
 		if !py.hasModule(m) {
@@ -62,8 +117,8 @@ func (a *App) ensureDarwinSkillRuntime(modules, wheels []string, emit func(strin
 	ctx, cancel := context.WithTimeout(context.Background(), provisionTimeout)
 	defer cancel()
 	args := []string{"-m", "pip", "install", "--quiet", "--no-warn-script-location", "-i", pipMirror}
-	if exe == "/usr/bin/python3" {
-		// 系统解释器：装到用户 site（系统 site 目录受 SIP 保护不可写）
+	// 系统解释器（系统 site 受 SIP 保护）与只读基线：装到用户 site
+	if exe == "/usr/bin/python3" || a.exeInReadonlyRuntime(exe) {
 		args = append(args, "--user")
 	}
 	args = append(args, wheels...)

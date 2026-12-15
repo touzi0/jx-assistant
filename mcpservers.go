@@ -574,6 +574,14 @@ func (r *MCPServersRegistry) CallToolByName(ctx context.Context, connector, tool
 		desktopCalls.Add(1)
 		defer desktopCalls.Add(-1)
 		noteDesktopUse()
+		// AX 守卫（P0-3）：辅助功能未授权时拒绝整个连接器调用，绝不把键鼠
+		// 事件盲发进用户当时的前台窗口（2026-12-11 事故：Cmd+W 误关窗口）。
+		// 检查点集中在此一处（同键释放打点的分支）；mac 实现
+		// desktopguard_darwin.go（未授权 fail closed），其他平台恒放行。
+		// 守卫在连接器进程启动之前——拒绝时驱动根本不会拉起。
+		if err := desktopEventGuard(); err != nil {
+			return "", nil, err
+		}
 	}
 	c := r.clientOf(e)
 	r.mu.Unlock()

@@ -183,3 +183,43 @@ func TestListComponentsRescanParam(t *testing.T) {
 		t.Fatal("带 rescan=1 时应发现新组件（打开设置页即见）")
 	}
 }
+
+// 只读源合并（mac 安装形态，.app 内 组件/ 只读 + <DataDir>/组件 可写主目录）：
+// 主目录没有的组件从只读源补（包内基线照常可用），同名时主目录优先——组件
+// 块热更落在主目录后无需碰 .app，Rescan 即生效。readonlyComponentsDir 的
+// exe 旁探测在测试环境不可复现，直接构造 roDir 验证 rescan 的合并语义。
+func TestComponentsReadonlySourceMerge(t *testing.T) {
+	main := t.TempDir()
+	ro := t.TempDir()
+	writeComp(t, ro, "user-memory", "记忆（包内基线）", "1.1.0")
+	writeComp(t, ro, "git-panel", "Git 面板（包内基线）", "1.0.0")
+
+	r := InitComponents(main, filepath.Join(t.TempDir(), "components.json"))
+	r.roDir = ro
+	r.Rescan()
+	for _, id := range []string{"user-memory", "git-panel"} {
+		m, ok := r.Manifest(id)
+		if !ok || !r.IsBuiltin(id) {
+			t.Fatalf("只读源里的 %s 应进清单且归属内置: ok=%v", id, ok)
+		}
+		if m.Version != "1.1.0" && id == "user-memory" {
+			t.Fatalf("包内基线版本读错: %s", m.Version)
+		}
+	}
+
+	// 组件块热更：写主目录同名组件（新版本），Rescan 后主目录优先生效
+	writeComp(t, main, "user-memory", "记忆（热更）", "1.2.0")
+	r.Rescan()
+	m, _ := r.Manifest("user-memory")
+	if m.Version != "1.2.0" {
+		t.Fatalf("同名时主目录（热更版）应优先，实得 %s", m.Version)
+	}
+	if dir, _ := r.CompDir("user-memory"); filepath.Dir(dir) != main {
+		t.Fatalf("生效目录应指主目录（热更落点），实得 %s", dir)
+	}
+	// 只读源里独有的组件不受影响
+	if _, ok := r.Manifest("git-panel"); !ok {
+		t.Fatal("只读源里未被热更覆盖的组件应继续可见")
+	}
+}
+

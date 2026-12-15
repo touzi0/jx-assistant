@@ -5,11 +5,14 @@ package main
 // engine 的原地交换与重启接力不进单测（会动真身 exe/进程，走端到端手测）。
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -148,6 +151,88 @@ func TestPlanComponentBlocks(t *testing.T) {
 	}
 	if got := e.planComponentBlocks(map[string]updateBlock{"keep": {Version: "2.0"}}); len(got) != 1 {
 		t.Fatalf("内置组件落后时仍应热更新: %v", got)
+	}
+}
+
+// captureUpdateLog 把更新日志引到缓冲（测试用），返回还原函数。
+func captureUpdateLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &buf
+}
+
+// 版本号格式异常（1.3.17-hot）必须留下可读的跳过日志：点分比较把非数字段
+// 按 0 计成 1.3.0，行为与从前一致（不更新），但日志要说清块名、两侧版本、
+// 换算结果与格式异常提示——2026-12-13 实测：这种坏版本号曾静默跳过、日志
+// 一个字没有，发布方以为发了、客户端没生效。
+func TestPlanComponentBlocksLogsBadVersionSkip(t *testing.T) {
+	a := &App{Components: mkTestRegistry(t, map[string]string{"voice": "1.3.16"})}
+	blocks := map[string]updateBlock{"voice": {Version: "1.3.17-hot", File: "voice.zip"}}
+
+	buf := captureUpdateLog(t)
+	if got := a.planComponentBlocks(blocks); len(got) != 0 {
+		t.Fatalf("1.3.17-hot 按 0 计应判为不比 1.3.16 新（比较行为不变），实际选中: %v", got)
+	}
+	out := buf.String()
+	for _, want := range []string{"voice", "1.3.17-hot", "1.3.16", "1.3.0", "非数字"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("跳过日志缺关键信息 %q，实际:\n%s", want, out)
+		}
+	}
+}
+
+// 合法新版本照常选中进应用流程，且没有「跳过」日志。
+func TestPlanComponentBlocksCleanVersionSelected(t *testing.T) {
+	a := &App{Components: mkTestRegistry(t, map[string]string{"voice": "1.3.16"})}
+	blocks := map[string]updateBlock{"voice": {Version: "1.3.17", File: "voice.zip"}}
+
+	buf := captureUpdateLog(t)
+	if got := a.planComponentBlocks(blocks); !reflect.DeepEqual(got, []string{"voice"}) {
+		t.Fatalf("1.3.17 > 1.3.16 应选中更新: %v", got)
+	}
+	if out := buf.String(); strings.Contains(out, "跳过") {
+		t.Fatalf("合法新版本不应有跳过日志:\n%s", out)
+	}
+}
+
+// 端到端：合法新版本走完「下载→校验→整目录替换→记账」正常应用（对应验收
+// 「1.3.17 → 正常应用、无多余日志」）。
+func TestApplyComponentBlocksCleanVersionEndToEnd(t *testing.T) {
+	manifest := `{"id":"voice","name":"voice","version":"1.3.17","client":{}}`
+	zipData := makeZip(t, map[string]string{
+		"voice/manifest.json": manifest,
+		"voice/main.js":       "//new-1.3.17",
+	})
+	rel, hits := serveZip(t, "voice-1.3.17.zip", zipData)
+
+	root := t.TempDir()
+	writeComp(t, root, "voice", "voice", "1.3.16")
+	reg := InitComponents(root, filepath.Join(t.TempDir(), "components.json"))
+	reg.Rescan()
+	a := &App{Cfg: &Config{DataDir: t.TempDir()}, Components: reg}
+
+	buf := captureUpdateLog(t)
+	a.applyComponentBlocks(map[string]updateBlock{"voice": {Version: "1.3.17", File: "voice-1.3.17.zip"}},
+		[]string{"voice"}, rel, "")
+
+	if m, ok := reg.Manifest("voice"); !ok || m.Version != "1.3.17" {
+		t.Fatalf("组件应已热更到 1.3.17，实际 %+v", m)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "voice", "main.js"))
+	if err != nil || string(got) != "//new-1.3.17" {
+		t.Fatalf("新文件应已落地: %q %v", string(got), err)
+	}
+	if st := a.loadUpdateBlockState(); st.Applied["voice"] != "1.3.17" {
+		t.Fatalf("记账应记 voice→1.3.17: %+v", st.Applied)
+	}
+	if n := atomic.LoadInt32(hits); n != 1 {
+		t.Fatalf("应恰好下载一次，实际 %d", n)
+	}
+	if out := buf.String(); strings.Contains(out, "跳过") {
+		t.Fatalf("正常应用不应有跳过日志:\n%s", out)
 	}
 }
 

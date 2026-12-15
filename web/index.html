@@ -27,7 +27,7 @@
       </button>
       <button id="btn-new-task" class="side-btn" data-short="新任务">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        <span class="sb-label">派任务给新助理</span>
+        <span class="sb-label">新任务</span>
       </button>
     </div>
 
@@ -115,6 +115,12 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
       </button>
     </header>
+
+    <!-- mac 首启系统权限引导卡（app-permguide.js，后端 permguide_darwin.go）：
+         启动检测到权限缺失时出现在对话区顶部——文档流内嵌向下撑开，不浮层、
+         不遮挡（置顶的更新横幅/传输条是 fixed 浮层，与本卡互不重叠）。
+         全部权限已授权或用户已忽略同批缺失时不渲染。非 macOS 恒不渲染。 -->
+    <div id="perm-guide" class="perm-guide hidden"></div>
 
     <!-- 市场视图、企业小程序视图均已组件化（组件/skill-market/ 与
          组件/sites-platform/，视图 DOM 由组件注入 #main）。 -->
@@ -532,7 +538,7 @@
             <div class="set-field">
               <div class="sf-label">对话中途发送行为</div>
               <div id="sel-midrun"></div>
-              <p class="sf-desc">插话会立即打断模型正在进行的思考或正文输出，下一步带着插话重新调用模型；工具执行中不打断，等下一步调用模型时注入。等待则排入队列，本轮彻底结束后逐条发送。</p>
+              <p class="sf-desc">插话会立即打断模型正在进行的思考或正文输出，下一步带着插话重新调用模型；工具执行中（命令等）先宽限等 5 秒——短命令正常跑完再注入，超过 5 秒仍未结束就打断当前工具步（子进程一并终止）并注入插话。等待则排入队列，本轮彻底结束后逐条发送。</p>
             </div>
             <div class="set-field">
               <div class="sf-label">排队消息自动续发</div>
@@ -575,6 +581,11 @@
                 <span class="sf-desc">提醒触发时朗读这句话；留空用默认文案</span>
               </div>
             </div>
+          </div>
+          <div class="gen-section" id="sysperm-section" style="display:none">
+            <h4>系统权限（mac）</h4>
+            <div id="sysperm-list"></div>
+            <p class="sf-desc">辅助功能是「操作电脑」模拟点击/输入的前提，屏幕录制是截屏的前提，文件夹访问决定 AI 能否读写桌面/文稿/下载；未授权时对应操作会被直接拒绝或指路（不会盲发误伤前台窗口）。macOS 不允许程序代替你授权——「立即申请」只负责把系统弹窗弹到你面前，点「允许」的必须是你。首次启动检测到缺失会自动弹引导卡；全部已授权则不打扰。</p>
           </div>
           <div class="gen-section" id="render-mode-section" style="display:none">
             <h4>界面渲染（桌面版）</h4>
@@ -1076,6 +1087,14 @@
   </div>
 </div>
 
+<!-- 图片预览层：对话里工具行的图片信封缩略图点开在这里看原图（web/app-imgview.js）。
+     整层任意位置点击（图片/空白/✕）都关闭，返回键也先关它 -->
+<div id="imgview" class="imgview hidden" role="dialog" aria-modal="true" aria-label="图片预览">
+  <button type="button" id="imgview-close" class="imgview-close" title="关闭预览（也可点图片或空白处）" aria-label="关闭预览">✕</button>
+  <img id="imgview-img" class="imgview-img" alt="图片预览">
+  <div class="imgview-tip">点图片或空白处关闭</div>
+</div>
+
 <!-- 加号弹出菜单 -->
 <div id="plus-menu" class="popover hidden">
   <button class="pop-item" id="pm-upload">
@@ -1278,6 +1297,20 @@
 
 <input type="file" id="file-input" multiple class="hidden">
 
+<!-- 传输进度条（transfer 事件驱动，app-core.js）：引擎往外传/往里收大块数据的
+     统一进度展示——分块热更（运行时/技能/组件按容量分段）、完整安装包下载、
+     远程页面取交付文件都用这一条。非交互（无按钮无确认，进度到终态自动收起）；
+     多段时整条按各块体积占比分段，段内显示名字与状态，随下载逐段填充。
+     进行中时 <body> 加 xfer-on，把更新横幅往下让一位避免叠住。 -->
+<div id="transfer-bar" class="transfer-bar hidden">
+  <div class="tb-head">
+    <span class="tb-name"></span>
+    <span class="tb-meta"></span>
+  </div>
+  <div class="tb-track"></div>
+  <div class="tb-err hidden"></div>
+</div>
+
 <!-- 更新横幅：双模式（在线推送 + 打开页面时从 /api/status 恢复）——
      ①整包路：检查到新版本提示「确认更新」直接下载安装包；
      ②分块静默路：主程序已交换时提示「已就绪，重启生效」，可立即重启接力 -->
@@ -1327,9 +1360,11 @@
 <script src="/app-ctxmenu.js"></script>
 <script src="/app-ccplugins.js"></script>
 <script src="/app-mcp.js"></script>
+<script src="/app-permguide.js"></script>
 <script src="/app-settings.js"></script>
 <script src="/app-cxsession.js"></script>
 <script src="/app-whiteboard.js"></script>
+<script src="/app-imgview.js"></script>
 <script src="/app-wizard.js"></script>
 <script src="/app.js"></script>
 <script src="/cx.js"></script>

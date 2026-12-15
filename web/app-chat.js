@@ -801,7 +801,8 @@ function sysChangeRow(prev, sys, seq) {
 }
 
 // 工具定义变更行：标题列出新增/移除的工具名（引擎随快照行记录的 chg.toolsAdd /
-// toolsDel），正文是新 tools JSON
+// toolsDel），正文是新 tools JSON。**这里一律显示原名、不过 toolLabel**：这一行是
+// 「模型收到了什么」的镜像（所见即所发），翻成中文就失真了（见 AGENT.md「工具显示名」）。
 function toolsChangeRow(tools, add, del, seq) {
   const parts = [];
   if (del && del.length) parts.push('移除 ' + del.join('、'));
@@ -981,18 +982,31 @@ function thinkRow(text, seq, opts = {}) {
   return row;
 }
 
-// 工具行：只显示工具名与运行态，点开看参数/结果（含图片信封与 4000 字截断）
+// 工具行：抬头显示中文显示名与运行态（名字经 toolLabel 取词，内部名一个字不动）；
+// 点开看工具原名 + 这条调用在对话里的编号（seq，第几条）+ 参数/结果（含图片信封
+// 与 4000 字截断）。老板 2026-12-14 口径：不加悬浮提示，原名与编号都放展开里看。
 function toolRow(tc, result, opts = {}) {
   const row = document.createElement('div');
-  const name = (tc.function && tc.function.name) || '?';
+  const raw = (tc.function && tc.function.name) || '?';
+  const name = toolLabel(raw);
   row.className = 'proc-row' + (result ? '' : ' running');
   if (opts.seq != null) row.dataset.seq = opts.seq;
   row.innerHTML =
     '<div class="proc-head">' + chev('p-chev') +
     '<span class="p-name">' + esc(name) + '</span>' +
+    (opts.seq != null ? '<span class="p-seq">#' + opts.seq + '</span>' : '') +
     (result ? '' : '<span class="p-sub">· 运行中…</span>') + '</div>' +
     '<div class="proc-body"></div>';
   const body = row.querySelector('.proc-body');
+  // 展开第一块：工具原名 + 编号（#seq 就是落库那条消息的 seq，与搜索定位、
+  // 「原文可经历史查询工具读取」的序号同一口径）
+  const cap0 = document.createElement('div');
+  cap0.className = 'pb-cap';
+  cap0.textContent = '工具' + (opts.seq != null ? ' · #' + opts.seq + '（对话第 ' + opts.seq + ' 条）' : '');
+  const pre0 = document.createElement('pre');
+  pre0.textContent = raw;
+  body.appendChild(cap0);
+  body.appendChild(pre0);
   let argsDisp = (tc.function && tc.function.arguments) || '';
   try { argsDisp = JSON.stringify(JSON.parse(argsDisp), null, 2); } catch (e) { /* 原样显示 */ }
   const cap1 = document.createElement('div');
@@ -1020,8 +1034,9 @@ function toolRow(tc, result, opts = {}) {
       for (const f of imgFiles) {
         const a = document.createElement('a');
         const attURL = '/attachments/' + encodeURIComponent(f);
-        a.target = '_blank';
+        a.target = '_blank'; // 只给 Ctrl/中键「新标签打开」留的口子；普通点击由 app-imgview.js 拦下开页内预览层
         a.title = '点击查看原图';
+        a.setAttribute('data-att', attURL); // 远程模式缩略图还没 blob 化时点了：预览层按它补取
         const im = document.createElement('img');
         im.className = 'tc-img';
         im.loading = 'lazy';
@@ -1772,7 +1787,7 @@ function renderSubActs(sid) {
 
 function pushSubAct(ev) {
   const arr = (subActs[ev.sessionId] = subActs[ev.sessionId] || []);
-  arr.push(ev.output ? `✓ ${ev.name}` : `→ ${ev.name} ${String(ev.args || '').slice(0, 60)}`);
+  arr.push(ev.output ? `✓ ${toolLabel(ev.name)}` : `→ ${toolLabel(ev.name)} ${String(ev.args || '').slice(0, 60)}`);
   if (arr.length > 6) arr.shift();
   renderSubActs(ev.sessionId);
 }
@@ -2194,7 +2209,7 @@ function renderVersionList(view, path, list, d) {
     const head = document.createElement('div');
     head.className = 'fv-head';
     head.innerHTML = '<span class="fv-idx">v' + (i + 1) + '</span>' +
-      '<span class="fv-when">' + esc(when) + ' · ' + esc(v.toolName || '') + '</span>' +
+      '<span class="fv-when">' + esc(when) + ' · ' + esc(toolLabel(v.toolName || '')) + '</span>' +
       '<span class="fv-note">' + esc(what) + ' · 改动后 ' + fmtBytes(v.afterSize || 0) + '</span>' +
       (v.current ? '<span class="fv-cur">当前</span>' : '');
     const acts = document.createElement('span');
@@ -3452,7 +3467,7 @@ function renderMessages(msgs, view, opts) {
       nb.appendChild(badge);
       const prev = document.createElement('span');
       const txt = String(pm.content || '');
-      prev.textContent = ' ' + pm.toolName + '：' + (txt.length > 160 ? txt.slice(0, 160) + '…' : txt);
+      prev.textContent = ' ' + toolLabel(pm.toolName) + '：' + (txt.length > 160 ? txt.slice(0, 160) + '…' : txt);
       prev.title = txt;
       nb.appendChild(prev);
       nw.appendChild(nb);
@@ -4027,9 +4042,13 @@ function handleGlobalEvent(ev) {
       }).catch(() => {});
       break;
     case 'update_ready':
-      // 主程序已静默交换：就绪横幅（立即重启 / 稍后等自然重启）
+      // 主程序已静默交换：就绪横幅（立即重启 / 稍后等自然重启）。
+      // 只有 pendingRestart（engine 真交换待重启）才弹横幅——runtime/内置
+      // 组件块的 update_ready 只是「资产已热更」，静默路不该把「新版本可用」
+      // 横幅带出来（最小包自举期间用户只看顶部传输进度条，2026-12-13 口径：
+      // 零交互、无确认按钮）。
       api('/api/status').then((st) => {
-        if (st.update) showUpdateBanner(st.update);
+        if (st.update && st.update.pendingRestart) showUpdateBanner(st.update);
       }).catch(() => {});
       break;
     case 'update_installer': {
@@ -4055,6 +4074,11 @@ function handleGlobalEvent(ev) {
       bar.classList.remove('hidden');
       break;
     }
+    case 'transfer':
+      // 传输进度条（app-core.js showTransfer）：分块热更 / 安装包下载 / 远程
+      // 取文件的统一进度。非交互——这里只投递数据，组件自己管展示与收起。
+      showTransfer(ev.data || {});
+      break;
     case 'company_resync': {
       // 新版一次性重新接入的结果（sync.go companyResyncOnce）：
       //   needWizard → 连不上公司服务端，弹带原有配置的向导让用户点一下；
@@ -4485,9 +4509,9 @@ const askFolded = new Set(); // 卡片 key → 用户已折叠
 function askFoldMeta(e) {
   const it = e.it || {};
   if (e.type === 'approval') {
-    const sum = [it.tool, it.summary].filter(Boolean).join(' · ');
+    const sum = [toolLabel(it.tool), toolLabelText(it.summary)].filter(Boolean).join(' · ');
     return { label: '🔐 需要批准', sum: sum || '有个操作等你批准',
-      full: [it.summary, it.reason].filter(Boolean).join('｜') };
+      full: [toolLabelText(it.summary), toolLabelText(it.reason)].filter(Boolean).join('｜') };
   }
   const kind = it.kind || 'ask';
   if (kind === 'plan') {
@@ -4561,7 +4585,7 @@ function buildApprovalCard(e, own) {
   if (ap.sessionId !== own) card.appendChild(askSrcStrip(ap.sessionId, ap.sessionTitle));
   const head = document.createElement('div');
   head.className = 'ap-head';
-  head.innerHTML = '<b>需要批准</b>' + (ap.tool ? '<span>' + esc(ap.tool) + '</span>' : '');
+  head.innerHTML = '<b>需要批准</b>' + (ap.tool ? '<span>' + esc(toolLabel(ap.tool)) + '</span>' : '');
   const hright = document.createElement('div');
   hright.className = 'ap-head-right';
   hright.appendChild(askFoldBtn(card));
@@ -4569,8 +4593,8 @@ function buildApprovalCard(e, own) {
   card.appendChild(head);
   const body = document.createElement('div');
   body.className = 'ap-body';
-  body.innerHTML = '<code>' + esc(ap.summary || '') + '</code>' +
-    (ap.reason ? '<p>' + esc(ap.reason) + '</p>' : '');
+  body.innerHTML = '<code>' + esc(toolLabelText(ap.summary || '')) + '</code>' +
+    (ap.reason ? '<p>' + esc(toolLabelText(ap.reason)) + '</p>' : '');
   card.appendChild(body);
   const acts = document.createElement('div');
   acts.className = 'ap-actions';
@@ -5585,7 +5609,7 @@ function drawProgress() {
       // 现身，时长文字（.pg-run-elapsed）同时让位隐藏；按钮绝不向外扩，不会把
       // 列表的横向滚动条顶出来（见 .pg-run-stop 的 right:0 定位）
       html += '<li class="pg-run' + (live ? ' live' : '') + '">'
-        + '<span class="pg-run-label">' + esc(r.label || '子进程') + '</span>'
+        + '<span class="pg-run-label">' + esc(toolLabel(r.label || '子进程')) + '</span>'
         + '<span class="pg-run-cmd" title="' + esc(cmd) + '">' + esc(cmd.length > 70 ? cmd.slice(0, 70) + '…' : cmd) + '</span>'
         + '<span class="pg-run-time"><span class="pg-run-elapsed">' + (live ? '已跑 ' + fmtElapsed(r.elapsed) : esc(r.exit || '已结束')) + '</span>'
         + (live ? '<button type="button" class="pg-run-stop" data-id="' + esc(r.id) + '" title="停止这个程序（会通知 AI：这是用户停止的，不是出错）">停止</button>' : '')
@@ -6427,7 +6451,7 @@ function renderQueueDock(view) {
     const txt = document.createElement('span');
     txt.className = 'qd-text';
     const qdPrev = qdPreviewText(pm.content); // 摘要跳过块开头，直接显示用户正文
-    const qdLabel = pm.toolName ? '【后台回执·' + pm.toolName + '】' : ''; // 合成回执对排队项：标明身份
+    const qdLabel = pm.toolName ? '【后台回执·' + toolLabel(pm.toolName) + '】' : ''; // 合成回执对排队项：标明身份
     const qdBody = qdPrev.length > 200 ? qdPrev.slice(0, 200) + '…' : qdPrev;
     txt.textContent = qdLabel + qdBody;
     txt.title = pm.content;
@@ -8409,10 +8433,17 @@ function renderModelPop(view) {
       let quotaBadge = '';
       if (m.providerId === 'company-internal' && companyQuota) {
         const q = companyQuota;
-        let txt = q.unlimited ? '额度不限量' : '剩余 ' + fmtPoints(q.remainPoints) + ' 积分';
+        // remainPoints == null（含字段缺失）= 服务端取不到余额：显示「—」而不是 0
+        //（0 = 真的用完，null = 取不到，服务端 quotaError 带原因——2026-12-13 修复）
+        const noBal = q.remainPoints == null;
+        let txt = q.unlimited ? '额度不限量'
+          : (noBal ? '余额 —' : '剩余 ' + fmtPoints(q.remainPoints) + ' 积分');
         if (q.status === 2) txt = '额度已用完';
         let tip = q.unlimited ? '公司通道：额度不限量（只记账）'
-          : '公司通道剩余 ' + fmtPoints(q.remainPoints) + ' 积分（≈' + ((q.remainPoints || 0) / 1000).toFixed(2) + ' 元）· 已用 ' + fmtPoints(q.usedPoints) + ' 积分';
+          : noBal
+            ? '公司通道余额暂时取不到' + (q.quotaError ? '：' + q.quotaError : '') + '，数字恢复后自动更新'
+            : '公司通道剩余 ' + fmtPoints(q.remainPoints) + ' 积分（≈' + (q.remainPoints / 1000).toFixed(2) + ' 元）'
+              + (q.usedPoints != null ? ' · 已用 ' + fmtPoints(q.usedPoints) + ' 积分' : '');
         tip += ' · 规则：' + (q.periodText || '') + (q.points ? '，每次 ' + fmtPoints(q.points) + ' 积分' : '');
         tip += q.nextAt ? ' · 下次重置 ' + q.nextAt.replace('T', ' ').slice(0, 16) : ' · 不自动重置';
         tip += '（由公司服务端与中转站结算；设置·模型的公司通道卡片里可刷新）';

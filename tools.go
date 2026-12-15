@@ -52,6 +52,9 @@ type toolContext struct {
 	seq      int64
 	callID   string
 	toolName string
+	// pyDepth 本次工具调用所处 run_python 嵌套层数（0=AI 直接调的 run_python；
+	// 桥脚本里再调 run_python = 1 …），超 pyMaxDepth 拒绝（防无限套娃）。
+	pyDepth int
 	// planApproved 只在 RunAgent 主循环构造的 toolContext 里非 nil：exit_plan_mode
 	// 获批时置 true，主循环据此把步数预算从头计（计划阶段的探索不挤占执行阶段）。
 	planApproved *bool
@@ -241,7 +244,10 @@ func (t *toolContext) envReadFile(p string) ([]byte, error) {
 		}
 		return rc.readFile(p)
 	}
-	return os.ReadFile(p)
+	// 本地读走 TCC 守卫（tccguard_darwin.go）：mac 上未授权的受保护路径会把
+	// open 挂在授权弹窗上，无人值守即无限挂死。远程 SSH 走 rc.readFile，
+	// 不经过本机 TCC，无需守卫。
+	return readFileGuarded(p)
 }
 
 // envWriteFile 写文件（不核销凭证；带凭证的写入口是 envWriteFileWithGrant）。
@@ -305,7 +311,7 @@ func (t *toolContext) envListDir(p string) ([]envEntry, error) {
 		}
 		return rc.listDir(p)
 	}
-	entries, err := os.ReadDir(p)
+	entries, err := listDirGuarded(p)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +335,7 @@ func (t *toolContext) envStat(p string) (isDir bool, size int64, err error) {
 		}
 		return rc.stat(p)
 	}
-	info, err := os.Stat(p)
+	info, err := statGuarded(p)
 	if err != nil {
 		return false, 0, err
 	}
@@ -412,6 +418,13 @@ func (t *toolContext) envWalkSkip(root string, skip func(rel, name string, isDir
 		if err == filepath.SkipAll {
 			return nil
 		}
+		return err
+	}
+	// TCC 读守卫（darwin）：root 未授权时 filepath.Walk 的首次 ReadDir 会挂死
+	// 在授权弹窗上——进树前先对 root 做一次带超时的 open 探测（授权一次覆盖
+	// 整棵子树，root 过了子树不会再弹新窗）。非 darwin 平台 walkRootGuarded
+	// 恒放行，行为与从前完全一致。
+	if err := walkRootGuarded(root); err != nil {
 		return err
 	}
 	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {

@@ -232,8 +232,182 @@ async function openSettings(pane) {
   try {
     const st = await api('/api/status');
     $('about-version').textContent = '版本 ' + (st.version || '-');
+    renderSysPermSection(st); // 常规页：系统权限（mac，sysperms 字段非 darwin 为 null）
     } catch (e) { /* 状态取不到时保留页面默认版本文本 */ }
 }
+
+/* ---------- 常规页：系统权限（mac）----------
+   /api/status 的 sysperms 字段（sysperm_darwin.go + permguide_darwin.go 每次
+   请求现查：tccutil reset / 用户在系统设置改开关后即时反映）。四项：
+   文件夹/辅助功能/屏幕录制带状态与操作（复用 app-permguide.js 的
+   PERM_GUIDE_COPY 文案与 permGuideRequestItem 申请通道，一处改两处生效）；
+   麦克风只说明（不主动弹，首次用语音时系统自己问）。另设两个入口：
+   「重新打开权限引导」（主界面引导卡忽略 dismissed 重看）与「恢复自动提示」
+   （清 dismissed 标记，缺失项下次启动恢复自动弹）。 */
+function renderSysPermSection(st) {
+  const sec = $('sysperm-section');
+  if (!sec) return;
+  const sp = st && st.sysperms;
+  if (!sp || sp.platform !== 'darwin') { sec.style.display = 'none'; return; }
+  sec.style.display = '';
+  const list = $('sysperm-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const items = [
+    { key: 'folders', name: '文件夹访问（桌面/文稿/下载）',
+      val: permGuideFolderValue(sp), action: '立即申请',
+      why: 'AI 读写桌面、文稿、下载文件夹里文件的前提；未授权时相关操作会卡住报错（点「立即申请」会依次弹 3 个系统确认窗）' },
+    { key: 'accessibility', name: '辅助功能', action: '去授权',
+      why: '「操作电脑」模拟点击/输入的前提；未授权时会被拒绝执行，不会盲发误伤前台窗口（勾选步骤见下方折叠）' },
+    { key: 'screencapture', name: '屏幕录制', action: '立即申请',
+      why: '截屏与窗口截图的前提；未授权时截屏类操作会被拒绝（授权后需重启一次软件才生效，macOS 的规定）' },
+  ];
+  for (const it of items) {
+    // 键名与 permguide 一致（folders/accessibility/screencapture）；状态读
+    // sysperms 对应字段并归并成 ok / no / unknown 三态
+    const v = it.key === 'folders' ? it.val : sp[it.key === 'screencapture' ? 'screenCapture' : 'accessibility'];
+    const state = v === 'ok' || v === true ? 'ok' : (v === 'no' || v === false ? 'no' : 'unknown');
+    const row = document.createElement('div');
+    row.className = 'set-field';
+    const label = document.createElement('div');
+    label.className = 'sf-label';
+    label.textContent = it.name;
+    row.appendChild(label);
+    const inline = document.createElement('div');
+    inline.className = 'sf-inline';
+    const pill = document.createElement('span');
+    let desc = '';
+    if (state === 'ok') {
+      pill.className = 'pill ok';
+      pill.textContent = '已授权';
+      desc = '可直接使用，无需处理';
+    } else if (state === 'no') {
+      pill.className = 'pill warn';
+      pill.textContent = it.key === 'folders' ? '未授权' : '未授权';
+      desc = it.why;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mc-btn';
+      btn.textContent = it.action;
+      // 申请/跳转都走 permGuideRequestItem（app-permguide.js）：按钮进入
+      // 等待态、完成/超时后自动刷新（jx:perm-refresh 事件重渲染本区块）
+      btn.onclick = () => permGuideRequestItem(it.key, btn);
+      inline.appendChild(btn);
+    } else {
+      if (it.key === 'folders') {
+        // 文件夹「还没问过」≠ 查询不了：从未申请过的目录探测会弹窗，刻意
+        // 只显示未确认，确认动作留给「立即申请」
+        pill.className = 'pill warn';
+        pill.textContent = '还没问过';
+        desc = it.why;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mc-btn';
+        btn.textContent = it.action;
+        btn.onclick = () => permGuideRequestItem(it.key, btn);
+        inline.appendChild(btn);
+      } else {
+        // null/未知（老系统无符号或无壳构建）：如实展示，不误导用户白跑设置
+        pill.className = 'pill gray';
+        pill.textContent = '未知';
+        desc = '当前构建查询不了授权状态；不确定时直接试对应功能，被拒绝会给出指引';
+      }
+    }
+    inline.insertBefore(pill, inline.firstChild);
+    row.appendChild(inline);
+    const d = document.createElement('p');
+    d.className = 'sf-desc';
+    d.textContent = desc;
+    row.appendChild(d);
+    // 详细步骤折叠（与引导卡同一份文案，默认收起，别一屏字）
+    const copy = PERM_GUIDE_COPY[it.key];
+    if (copy && state !== 'ok') {
+      const det = document.createElement('details');
+      det.className = 'pg-steps';
+      const sum = document.createElement('summary');
+      sum.textContent = '详细步骤（怎么给）';
+      det.appendChild(sum);
+      const ol = document.createElement('ol');
+      for (const s of copy.steps) {
+        const li = document.createElement('li');
+        li.textContent = s;
+        ol.appendChild(li);
+      }
+      det.appendChild(ol);
+      row.appendChild(det);
+    }
+    list.appendChild(row);
+  }
+  // 麦克风：可选能力，刻意不主动弹（首次用语音时系统自己问），只说明
+  {
+    const row = document.createElement('div');
+    row.className = 'set-field';
+    const label = document.createElement('div');
+    label.className = 'sf-label';
+    label.textContent = '麦克风（语音输入）';
+    row.appendChild(label);
+    const inline = document.createElement('div');
+    inline.className = 'sf-inline';
+    const pill = document.createElement('span');
+    pill.className = 'pill gray';
+    pill.textContent = '用语音时再要';
+    inline.appendChild(pill);
+    row.appendChild(inline);
+    const d = document.createElement('p');
+    d.className = 'sf-desc';
+    d.textContent = '不用提前设置——第一次使用语音功能时系统会自动弹窗询问，点「允许」即可；不给也不影响其他功能。';
+    row.appendChild(d);
+    list.appendChild(row);
+  }
+  // 引导入口：重看引导卡 / 恢复自动提示（清 dismissed）
+  {
+    const row = document.createElement('div');
+    row.className = 'set-field';
+    const label = document.createElement('div');
+    label.className = 'sf-label';
+    label.textContent = '权限引导';
+    row.appendChild(label);
+    const inline = document.createElement('div');
+    inline.className = 'sf-inline';
+    const btnShow = document.createElement('button');
+    btnShow.type = 'button';
+    btnShow.className = 'mc-btn';
+    btnShow.textContent = '重新打开权限引导';
+    btnShow.title = '在主界面顶部重新显示权限引导卡（关闭设置后可见）';
+    btnShow.onclick = async () => {
+      try { await permGuideForceShow(); closeSettingsUI(); } catch (e) { /* forceShow 内部已 toast */ }
+    };
+    inline.appendChild(btnShow);
+    const btnReset = document.createElement('button');
+    btnReset.type = 'button';
+    btnReset.className = 'mc-btn';
+    btnReset.textContent = '恢复自动提示';
+    btnReset.title = '清除「跳过」记录：有权限缺失时下次启动恢复自动弹引导卡';
+    btnReset.onclick = async () => {
+      try {
+        await api('/api/sysperms/guide', { method: 'POST', body: JSON.stringify({ action: 'reset' }) });
+        btnReset.textContent = '已恢复';
+        setTimeout(() => { btnReset.textContent = '恢复自动提示'; }, 2500);
+      } catch (e) { alert('恢复自动提示失败：' + e.message); }
+    };
+    if ((sp.dismissed || []).length) inline.appendChild(btnReset); // 有忽略记录才显示
+    row.appendChild(inline);
+    const d = document.createElement('p');
+    d.className = 'sf-desc';
+    d.textContent = '首次启动检测到权限缺失会自动弹引导卡（全部已授权则不打扰）；点过「跳过」后同批缺失不再自动弹，缺失项变化才会再提示。';
+    row.appendChild(d);
+    list.appendChild(row);
+  }
+}
+
+// 权限状态变化（引导卡/本区块点过「立即申请」完成）时重渲染本区块：
+// permGuideRequestItem 派发 jx:perm-refresh（app-permguide.js）
+document.addEventListener('jx:perm-refresh', async () => {
+  const sec = $('sysperm-section');
+  const modal = $('settings');
+  if (!sec || !modal || modal.classList.contains('hidden') || sec.style.display === 'none') return;
+  try { renderSysPermSection(await api('/api/status')); } catch (e) { /* 拉不到就保持旧展示 */ }
+});
 
 /* ---------- 组件清单（/api/components + CX 运行时热开关）
    两档归属同一页分两区（与「技能」页同款排版）：
@@ -620,14 +794,21 @@ function buildProvCard(p, key) {
         : '<span class="pv-via-tag" title="配有外网备用地址：内网连不上时自动切换，恢复后切回">内外网</span>')
     : '';
   // 公司通道：卡片头上直接显示额度（服务端随公告下发；展开后还有明细与「刷新额度」）
+  // remainPoints == null（含字段缺失）= 服务端取不到余额：显示「余额暂时取不到」
+  // 而不是「剩余 0 积分」——0 是真用完，null 是取不到（服务端 quotaError 带原因）。
   let quotaChip = '';
   if (p.company && p.quota) {
     const q = p.quota;
     const fmt = (n) => (n || 0).toLocaleString('zh-CN');
-    let txt = q.unlimited ? '额度不限量' : '剩余 ' + fmt(q.remainPoints) + ' 积分';
+    const noBal = q.remainPoints == null;
+    let txt = q.unlimited ? '额度不限量'
+      : (noBal ? '余额暂时取不到' : '剩余 ' + fmt(q.remainPoints) + ' 积分');
     if (q.status === 2) txt = '额度已用完';
     let tip = q.unlimited ? '公司通道额度不限量（只记账）'
-      : '公司通道剩余 ' + fmt(q.remainPoints) + ' 积分（≈' + ((q.remainPoints || 0) / 1000).toFixed(2) + ' 元）· 已用 ' + fmt(q.usedPoints) + ' 积分';
+      : noBal
+        ? '公司通道余额暂时取不到' + (q.quotaError ? '：' + q.quotaError : '') + '，数字恢复后自动更新'
+        : '公司通道剩余 ' + fmt(q.remainPoints) + ' 积分（≈' + (q.remainPoints / 1000).toFixed(2) + ' 元）'
+          + (q.usedPoints != null ? ' · 已用 ' + fmt(q.usedPoints) + ' 积分' : '');
     tip += ' · 规则：' + (q.periodText || '') + (q.points ? '，每次 ' + fmt(q.points) + ' 积分' : '');
     tip += q.nextAt ? ' · 下次重置 ' + q.nextAt.replace('T', ' ').slice(0, 16) : ' · 不自动重置';
     quotaChip = '<span class="pv-quota" title="' + esc(tip) + '">' + esc(txt) + '</span>';
@@ -831,9 +1012,11 @@ function buildProvCard(p, key) {
     let line = '';
     if (q.unlimited) {
       line = '不限量（只记账）';
+    } else if (q.remainPoints == null) { // 取不到 ≠ 0：显示原因而不是「剩余 0 积分」
+      line = '余额暂时取不到' + (q.quotaError ? '：' + q.quotaError : '');
     } else {
-      line = '剩余 ' + fmt(q.remainPoints) + ' 积分（≈' + ((q.remainPoints || 0) / 1000).toFixed(2) + ' 元）';
-      if (q.usedPoints) line += ' · 已用 ' + fmt(q.usedPoints) + ' 积分';
+      line = '剩余 ' + fmt(q.remainPoints) + ' 积分（≈' + (q.remainPoints / 1000).toFixed(2) + ' 元）';
+      if (q.usedPoints != null) line += ' · 已用 ' + fmt(q.usedPoints) + ' 积分';
     }
     if (q.status === 2) line += ' · 令牌已被中转站停用（额度可能已用完）';
     box.textContent = line;

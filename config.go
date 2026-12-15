@@ -200,22 +200,27 @@ type Config struct {
 // CompanyQuotaCfg 公司内部通道的额度快照（服务端 quota.go 的 quotaPayload 结构，
 // 随 /announce 与 /provision 下发）。客户端只存不算：
 //   Points       每次重置为多少积分（0 = 不限量，只记账）
-//   RemainPoints 剩余（积分；快照时的值，最多滞后几分钟）
-//   UsedPoints   已用（积分，new-api 按令牌记账）
+//   RemainPoints 剩余（积分；快照时的值，最多滞后几分钟）。**指针语义**：nil =
+//                服务端取不到余额（new-api 失败/令牌不在快照，显示「—」），
+//                指向 0 = 真的用完了——2026-12-13 修复：裸 int64 把「取不到」
+//                解码成 0，重连一轮就把「剩余 0 积分」盖在真余额上
+//   UsedPoints   已用（积分，new-api 按令牌记账；nil = 同上）
+//   QuotaError   服务端取不到余额时的一句原因（有它必有 nil 的余额字段）
 //   Period/PeriodText  重置周期与给人看的描述（"每月 1 号"/"每 7 天"/"不自动重置"）
 //   NextAt       下次重置时间（RFC3339，空 = 不自动重置）
 //   AsOf         快照时间（显示"更新于 xx"，避免用户以为是实时值）
 //   Status       1=启用 2=被中转站禁用（额度耗尽会被自动停用）
 type CompanyQuotaCfg struct {
 	Points       int64  `json:"points,omitempty"`
-	RemainPoints int64  `json:"remainPoints,omitempty"`
-	UsedPoints   int64  `json:"usedPoints,omitempty"`
+	RemainPoints *int64 `json:"remainPoints,omitempty"`
+	UsedPoints   *int64 `json:"usedPoints,omitempty"`
 	Period       string `json:"period,omitempty"`
 	PeriodText   string `json:"periodText,omitempty"`
 	NextAt       string `json:"nextAt,omitempty"`
 	AsOf         string `json:"asOf,omitempty"`
 	Unlimited    bool   `json:"unlimited,omitempty"`
 	Status       int    `json:"status,omitempty"`
+	QuotaError   string `json:"quotaError,omitempty"`
 }
 
 // AskAlertCfg 询问提醒配置段：Enabled=nil＝默认开启；AfterSec 触发秒数

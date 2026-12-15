@@ -11,10 +11,10 @@
  * （关视图、清定时器与监听、删 DOM 与 window 接口、注销设置区）。
  * 技能/组件/插件/MCP 四 tab + 搜索 + 一键安装/更新/卸载；装/卸后调
  * CX.refresh() 热加载/热卸载组件，不刷新页面。样式在 client.css（mk-*）。
- * 上传（先装后传）覆盖技能/组件/插件三类：本机已装清单里选一个 → 后端从
+ * 上传（先装后传）覆盖技能/组件/插件/MCP 四类：本机已装清单里选一个 → 后端从
  * 安装目录现场打包（组件/插件剔除运行时产物）→ 转发市场服务器 /api/market/
  * publish；服务端开审核时弹「等待管理员审核」文案（message 服务器下发）。
- * MCP 条目不走客户端上传（管理员在服务端管理页/CLI 发布）。
+ * MCP 的「已装」= 设置 · MCP 里的连接器（后端现场打成 mcp.json 包）。
  *
  * 更新申请（2026-12「人人可发布更新」，服务端 jxai-server 同步改造）：别人发布的条目
  * 本机装好、改好之后，卡片上多一个「提交更新」——与本人条目的「更新发布」共用上传
@@ -241,10 +241,9 @@
   }
 
   function renderMarket() {
-    // 「＋ 上传」在技能/组件/插件三个 tab 出现（MCP 条目由管理员在服务端
-    // 管理页/CLI 发布，不走客户端上传）；按钮文字跟 tab 走
+    // 「＋ 上传」四类都有（技能/组件/插件/MCP 共用先装后传链路）；按钮文字跟 tab 走
     const ubtn = $('mk-upload-btn');
-    const typeLabel = { skill: '技能', component: '组件', plugin: '插件' }[mkTab];
+    const typeLabel = { skill: '技能', component: '组件', plugin: '插件', mcp: 'MCP 连接器' }[mkTab];
     if (ubtn) {
       const show = !!typeLabel;
       ubtn.classList.toggle('hidden', !show);
@@ -332,7 +331,7 @@
         skill: '市场里还没有技能。让服务器管理员用 jxai-server publish 发布（或检查市场地址）。',
         component: '市场里还没有组件。',
         plugin: '市场里还没有插件。也可以添加外部 Claude Code 插件市场（右上角入口）。',
-        mcp: '市场里还没有 MCP 连接器。管理员在服务端管理页（/admin）或 CLI 发布 mcp.json 即可（也支持直接上传 .json 配置文件）。',
+        mcp: '市场里还没有 MCP 连接器。点右上角「＋ 上传 MCP 连接器」把本机已装好的连接器发上来（也可以由管理员在服务端管理页 /admin 或 CLI 发布）。',
       })[mkTab] + '</div>';
       return;
     }
@@ -540,14 +539,14 @@
     });
   }
 
-  /* ---------- 上传到市场（技能 / 组件 / 插件三类共用一个弹层） ----------
+  /* ---------- 上传到市场（技能 / 组件 / 插件 / MCP 四类共用一个弹层） ----------
      先装后传：从本机已装的东西里选一个 → 后端从安装目录现场打包、走发布
      校验链 → 转发市场服务器。身份=本机发布者姓名（X-Jxai-User 头），归属
      记录与「只能动自己发的」判权都在服务端；下架是进服务端回收站。
 
-     三类的差异收敛在 MKU_TYPES：
+     四类的差异收敛在 MKU_TYPES：
        · 列表来源（GET /api/skills 的 user / GET /api/components 的非内置 /
-         GET /api/plugins 的 claude 层）；
+         GET /api/plugins 的 claude 层 / GET /api/mcp 的非内置连接器）；
        · 元信息预填（GET /api/market/publish-meta?type=…，后端单一事实来源）；
        · 技能的 id/版本可手填（回退链与中文→英文 ID 词表在 Go 一份）；
          组件/插件的 id 与版本锁定为包内清单值（manifest.json / plugin.json）
@@ -555,7 +554,7 @@
          「内容有变化必须升号」的落点就在清单文件里，弹层只读展示。
 
      提交契约：POST /api/market/publish JSON {type, skillId|componentId|
-     pluginKey, id, name, version, description, tags, base?, message?}，成功回
+     pluginKey|mcpRef, id, name, version, description, tags, base?, message?}，成功回
      {ok:1, id, version, sha256, size, message?, pending?, request?}；服务端开了
      发布审核时回 pending:true + message（「已上传成功，等待管理员审核…」），
      非本人条目回 request:{id,status,baseVersion,proposedVersion} + message
@@ -563,7 +562,7 @@
      （2026-11-15 口径），三类一致；失败非 2xx + {error, code?}（code 是版本冲突
      的具体原因，文案已写明，前端只展示 error）。 */
 
-  // MKU_TYPES 三类上传的类型差异（见节注释）
+  // MKU_TYPES 四类上传的类型差异（见节注释）
   const MKU_TYPES = {
     skill: {
       label: '技能',
@@ -609,9 +608,52 @@
       lockIdVer: true,
       verSrc: 'plugin.json',
     },
+    // MCP：本机没有「安装目录」，对应物是 MCP 连接器（data/mcp-servers.json）。
+    // 列表按来源分组：市场装的一包整体算一条（多服务器条目不拆开），其余每个
+    // 连接器单独一条；内置连接器随程序分发，列表里直接不出现。包内没有清单
+    // 文件，所以 id 与版本都跟技能一样可填（不锁死）。
+    mcp: {
+      label: 'MCP 连接器',
+      sub: '从<b>本机已安装的 MCP 连接器</b>里选一个发布——先在 设置 · MCP 里装好、测通，再上市场（后端把连接器定义现场打成 mcp.json 包，另一台装下来就能注册成同样的连接器）。内置连接器随程序分发，不走市场。',
+      empty: '本机还没有可上传的 MCP 连接器（内置连接器随程序分发，不走市场）。<br>先在 设置 · MCP 添加一个（stdio 命令或 http/sse 地址），测通再回来发布。',
+      load: async () => {
+        const d = await api('/api/mcp');
+        const list = d.servers || [];
+        const groups = new Map();
+        for (const s of list) {
+          const src = String(s.source || '');
+          if (/^builtin:/.test(src)) continue;
+          const m = /^market:(.+)$/.exec(src);
+          const ref = m ? m[1] : s.name;
+          if (!groups.has(ref)) groups.set(ref, { id: ref, names: [], note: '', disabled: false });
+          const g = groups.get(ref);
+          g.names.push(s.name);
+          if (s.enabled === false) g.disabled = true;
+        }
+        const out = [];
+        for (const g of groups.values()) {
+          g.names.sort();
+          out.push({
+            id: g.id,
+            name: g.names.join(' + '),
+            version: '',
+            description: 'MCP 连接器' + (g.names.length > 1 ? '包（含 ' + g.names.length + ' 个连接器）' : '') + '：' + g.names.join('、'),
+            note: g.disabled ? '（已停用）' : '',
+          });
+        }
+        out.sort((x, y) => (x.name || '').localeCompare(y.name || ''));
+        return out;
+      },
+      metaURL: (ref) => '/api/market/publish-meta?type=mcp&ref=' + encodeURIComponent(ref),
+      idPattern: /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+      idBad: 'MCP 条目 ID 只能用字母/数字开头，只用字母/数字/中划线/下划线/点（如 sw-drawing-mcp）：中文名或含空格的包请填一个英文 ID。',
+      lockIdVer: false,
+      idLockVer: true, // 版本可填，但「同号不复用」与组件/插件同一口径
+      verSrc: '',
+    },
   };
 
-  let mkuType = 'skill';  // 当前弹层类型：skill | component | plugin（打开时取当前 tab）
+  let mkuType = 'skill';  // 当前弹层类型：skill | component | plugin | mcp（打开时取当前 tab）
   let mkuSkills = [];     // 已装清单（按类型取，元素 {id,name,version,description,note?}）
   let mkuSel = '';        // 选中的条目标识（技能/组件 id、插件 key）
   let mkuSuggested = false; // 技能 ID 是后端词表建议的（不是包内自带或用户手填的）
@@ -842,8 +884,8 @@
     const isReq = mkuMode === 'request';
     const meName = (mkData && mkData.me && mkData.me.name) || '';
     const mktVer = mkuMarketVersion(id);
-    // 同版本拦截：组件/插件（清单锁定）一直有；「提交更新」的技能也不允许与在架同版本
-    const sameVer = (T.lockIdVer || isReq) && id && mktVer !== null && mktVer === ver;
+    // 同版本拦截：组件/插件/MCP（同号不再复用）一直有；「提交更新」的技能也不允许与在架同版本
+    const sameVer = (T.lockIdVer || T.idLockVer || isReq) && id && mktVer !== null && mktVer === ver;
     let msg = '';
     let kind = '';
     if (!mkuSel) {
@@ -851,7 +893,7 @@
     } else if (!id) {
       msg = T.lockIdVer
         ? T.label + ' ID 没读到（清单里缺 id/name）：请检查包内清单文件。'
-        : '技能 ID 还没推导出来：请手填英文短名（如 wechat-chat-ops）。';
+        : T.label + ' ID 还没推导出来：请手填英文短名（如 wechat-chat-ops / sw-drawing-mcp）。';
       kind = 'warn';
     } else if (!idOk) {
       msg = T.idBad;
@@ -874,7 +916,7 @@
         ? '将提交更新申请 ' + id + (ver ? ' v' + ver : '') + (base ? '（基于市场 v' + base + '）' : '') + '：包体取自本机已装的「' + esc(mkuSel) + '」，管理员批准后发布。'
         : '将发布 ' + id + (ver ? ' v' + ver : '') + '：包体取自本机已装的「' + esc(mkuSel) + '」。';
       kind = 'ok';
-      if (T.lockIdVer && mktVer) msg += '（市场在架 v' + mktVer + ' → 本次 v' + ver + '）';
+      if ((T.lockIdVer || T.idLockVer) && mktVer) msg += '（市场在架 v' + mktVer + ' → 本次 v' + ver + '）';
       if (mkuSuggested) msg += '（ID 是按中文词表建议的，可改）';
       if (!($('mku-desc').value || '').trim()) msg += '（没写描述：市场卡片上会没有说明文字，建议补一行）';
       if (!isReq && note) msg += '\n更新说明将随本版显示在卡片上。';
@@ -929,9 +971,10 @@
       description: ($('mku-desc').value || '').trim(),
       tags: ($('mku-tags').value || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean),
     };
-    // 三类各自的「已装来源」引用字段（先装后传）
+    // 四类各自的「已装来源」引用字段（先装后传）
     if (mkuType === 'component') body.componentId = mkuSel;
     else if (mkuType === 'plugin') body.pluginKey = mkuSel;
+    else if (mkuType === 'mcp') body.mcpRef = mkuSel;
     else body.skillId = mkuSel;
     // 「更新发布」/「提交更新」：带上基于的市场版本（服务端判基线是否过期）与更新说明
     //（申请必填；直发可选，有则随本版显示在卡片上）

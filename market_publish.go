@@ -66,6 +66,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -871,6 +872,170 @@ func (a *App) preparePluginPublish(pluginKey string) (data []byte, meta publishM
 	return data, meta, excluded, nil
 }
 
+/* ---------- MCP 连接器：打包与元信息（四类同一条「先装后传」链路） ----------
+   MCP 条目没有「安装目录」，本机的对应物是 MCP 连接器注册表
+   （data/mcp-servers.json）。所以「先装后传」在 MCP 上落成：从**已在设置 ·
+   MCP 里装好、能连上**的连接器里选一包，把它们的定义（type/command/args/
+   env/url/headers）现场打成 mcp.json 装进 zip——市场端 readMCPPackage 认这
+   个形态，另一台装下来就能直接注册成同样的连接器（安装走
+   UpsertFromDefs，卸载按来源整组撤销）。
+
+   包的粒度按**来源**分组（与安装记账对齐）：
+     · source=market:<id> 的连接器整体算一包（引用 = 条目 id）：更新发布时
+       把这一包全部连接器重打一遍，不会漏掉多服务器条目里的任何一个；
+     · 其余（manual / catalog:<id>）每个连接器单独一包（引用 = 连接器名）。
+   内置连接器（source=builtin:<id>，随程序分发的 cua / windows-mcp 等）不走
+   市场——与内置组件同一口径：它由程序携带、随静默更新升级，市场不该覆盖。
+
+   id 与版本：MCP 包内没有清单文件可读，两个值都由弹层表单给（与技能同形态，
+   不锁死）；id 走 reMarketRefID 字符集（服务端 marketID 同口径）。 */
+
+// zipSingleFile 打一个只有单文件的 zip（MCP 包就是 mcp.json 一份）。
+func zipSingleFile(name string, data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	hdr.SetMode(0644)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(data); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// mcpPackEntry 是本机可发布的一包 MCP 内容（见上面来源分组的口径）。
+type mcpPackEntry struct {
+	Ref      string   // 包引用：市场条目 id（market 来源）或连接器名
+	Names    []string // 包里包含的连接器名
+	Name     string   // 展示名（多服务器时是「a + b」）
+	Source   string   // market:<id> / manual / catalog:<id>（前端标「市场安装」用）
+	Note     string   // 前端小字提示（如「含 2 个连接器」）
+	Disabled bool     // 连接器本身是关着的（照样能发布，提示一下）
+}
+
+// mcpPackList 列出本机可发布的 MCP 包（设置 · MCP 里装好的连接器，按来源分组）。
+func (a *App) mcpPackList() []mcpPackEntry {
+	if a.MCPServers == nil {
+		return nil
+	}
+	groups := map[string]*mcpPackEntry{} // 键：包引用（market 条目 id / 连接器名）
+	var order []string
+	for _, st := range a.MCPServers.List() {
+		src := strings.TrimSpace(st.Source)
+		if strings.HasPrefix(src, "builtin:") {
+			continue // 内置连接器随程序分发，不走市场
+		}
+		ref := st.Name
+		if id := strings.TrimPrefix(src, "market:"); id != src && id != "" {
+			ref = id // 市场装的一包整体算一条（多服务器条目不拆开）
+		}
+		g, ok := groups[ref]
+		if !ok {
+			g = &mcpPackEntry{Ref: ref, Source: src}
+			groups[ref] = g
+			order = append(order, ref)
+		}
+		g.Names = append(g.Names, st.Name)
+		if !st.Enabled {
+			g.Disabled = true
+		}
+	}
+	out := make([]mcpPackEntry, 0, len(order))
+	for _, ref := range order {
+		g := groups[ref]
+		sort.Strings(g.Names)
+		g.Name = strings.Join(g.Names, " + ")
+		if len(g.Names) > 1 {
+			g.Note = fmt.Sprintf("（含 %d 个连接器）", len(g.Names))
+		}
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// mcpPackOf 把引用解析成一包可发布的 MCP 内容：先按包引用（market 条目 id 或
+// 连接器名）找，找不到再看这个引用是不是**市场包里的某个连接器名**——是就整包
+// 一起发（包是发布的单位：把多服务器条目里的单个连接器拆出来发，另一台装下来
+// 会缺伙伴）。一个都对不上 = 本机没装（提示先装再传）。
+func (a *App) mcpPackOf(ref string) (mcpPackEntry, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return mcpPackEntry{}, fmt.Errorf("需要指定要发布的本机 MCP 连接器")
+	}
+	list := a.mcpPackList()
+	for _, p := range list {
+		if p.Ref == ref {
+			return p, nil
+		}
+	}
+	for _, p := range list {
+		if strings.EqualFold(p.Ref, ref) { // 连接器名大小写不敏感地兜一次
+			return p, nil
+		}
+		if strings.HasPrefix(p.Source, "market:") {
+			for _, n := range p.Names {
+				if strings.EqualFold(n, ref) {
+					return p, nil // 市场包里的成员 → 按整包发
+				}
+			}
+		}
+	}
+	if a.MCPServers != nil {
+		if e, ok := a.MCPServers.entryOf(ref); ok && strings.HasPrefix(e.Source, "builtin:") {
+			return mcpPackEntry{}, fmt.Errorf("「%s」是内置连接器（随程序分发、随静默更新升级），不走市场上传", ref)
+		}
+	}
+	return mcpPackEntry{}, fmt.Errorf("本机没有已安装的 MCP 连接器 %q：先在 设置 · MCP 里装好、测通，再发布到市场", ref)
+}
+
+// prepareMCPPublish 把本机一包 MCP 连接器打成 mcp.json（zip）并推导元信息。
+func (a *App) prepareMCPPublish(ref string) (data []byte, meta publishMeta, err error) {
+	if a.MCPServers == nil {
+		return nil, meta, fmt.Errorf("MCP 连接器体系未初始化")
+	}
+	pack, err := a.mcpPackOf(ref)
+	if err != nil {
+		return nil, meta, err
+	}
+	names := pack.Names
+	defs := map[string]mcpServerDef{}
+	for _, name := range names {
+		e, ok := a.MCPServers.entryOf(name)
+		if !ok {
+			return nil, meta, fmt.Errorf("连接器 %q 不在注册表里（可能刚被删）", name)
+		}
+		if strings.HasPrefix(e.Source, "builtin:") {
+			return nil, meta, fmt.Errorf("「%s」是内置连接器（随程序分发），不走市场上传", name)
+		}
+		defs[name] = e.def()
+	}
+	doc, merr := json.MarshalIndent(map[string]any{"mcpServers": defs}, "", "  ")
+	if merr != nil {
+		return nil, meta, merr
+	}
+	if data, err = zipSingleFile("mcp.json", doc); err != nil {
+		return nil, meta, fmt.Errorf("打包 MCP 连接器失败: %w", err)
+	}
+	if reMarketRefID.MatchString(pack.Ref) {
+		meta.ID = pack.Ref // 包引用本身就是合法 id（market 条目 id / 连接器名）；拼出来的展示名不合法，留空让弹层填
+	}
+	if len(names) == 1 {
+		meta.Name = names[0]
+		meta.Description = "MCP 连接器：" + names[0]
+	} else {
+		meta.Name = strings.Join(names, " + ")
+		meta.Description = fmt.Sprintf("MCP 连接器包（%d 个服务器：%s）", len(names), strings.Join(names, "、"))
+	}
+	return data, meta, nil
+}
+
 // marketEntryVersion 查市场清单里某条目的当前版本（发布前的同版本拦截用）。
 // 清单拉不到时按「没找到」处理——这是本机的礼貌校验，真正的规则在服务端。
 func (a *App) marketEntryVersion(marketRawURL, typ, id string) (string, bool) {
@@ -886,17 +1051,18 @@ func (a *App) marketEntryVersion(marketRawURL, typ, id string) (string, bool) {
 	return "", false
 }
 
-// handleMarketPublishMeta 选中一个已装技能/组件/插件后取推导元信息（前端预填
-// 表单；词表建议只在这半边发生，Go 单一来源）。type 缺省 skill（老前端只传
-// skill 参数）；组件传 id、插件传 key（name@市场）。
+// handleMarketPublishMeta 选中一个已装技能/组件/插件/MCP 后取推导元信息（前端
+// 预填表单；词表建议只在这半边发生，Go 单一来源）。type 缺省 skill（老前端只传
+// skill 参数）；组件传 id、插件传 key（name@市场）、MCP 传 ref（市场条目 id 或
+// 连接器名，见 mcpPackList）。
 func (a *App) handleMarketPublishMeta(w http.ResponseWriter, r *http.Request) {
 	typ := strings.TrimSpace(r.URL.Query().Get("type"))
 	switch typ {
 	case "":
 		typ = "skill"
-	case "skill", "component", "plugin":
+	case "skill", "component", "plugin", "mcp":
 	default:
-		writeErr(w, 400, "type 只能是 skill / component / plugin")
+		writeErr(w, 400, "type 只能是 skill / component / plugin / mcp")
 		return
 	}
 	var meta publishMeta
@@ -924,6 +1090,13 @@ func (a *App) handleMarketPublishMeta(w http.ResponseWriter, r *http.Request) {
 		} else {
 			_, meta, excluded, err = a.preparePluginPublish(key)
 		}
+	case "mcp":
+		if ref := strings.TrimSpace(r.URL.Query().Get("ref")); ref == "" {
+			writeErr(w, 400, "需要 ref 参数（已装 MCP 连接器的市场条目 id 或连接器名）")
+			return
+		} else {
+			_, meta, err = a.prepareMCPPublish(ref)
+		}
 	}
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -933,12 +1106,13 @@ func (a *App) handleMarketPublishMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, meta)
 }
 
-// handleMarketPublish 把一个**已安装的**技能/组件/插件发布到市场服务器。
-// POST /api/market/publish {type, skillId|componentId|pluginKey, id, name,
+// handleMarketPublish 把一个**已安装的**技能/组件/插件/MCP 发布到市场服务器。
+// POST /api/market/publish {type, skillId|componentId|pluginKey|mcpRef, id, name,
 // version, description, tags, base?, message?}。type 缺省 skill（老前端不带 type 只传 skillId）。
 // 组件/插件的 id 与版本锁定为包内清单值（body 里的 id/version 不生效——
 // 前端也是只读展示），且与市场在架版本相同时拒收：内容有变化必须先在
-// manifest.json / plugin.json 里升版本号。
+// manifest.json / plugin.json 里升版本号。MCP 包内没有清单文件，id 与版本由
+// 表单给（与技能同形态），同版本同样拒收——内容有变就得升号。
 //
 // 创建者直发与他人「提交更新」走的是同一个端点：客户端只多传 base（本机内容基于的
 // 市场版本）与 message（更新说明），是直发还是转成更新申请由服务端按真实身份分流
@@ -946,11 +1120,12 @@ func (a *App) handleMarketPublishMeta(w http.ResponseWriter, r *http.Request) {
 // 给前端——文案与结果都服务器说了算。
 func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Type string `json:"type"` // skill（缺省）/ component / plugin
-		// 三类各自的「已装来源」引用（先装后传）
+		Type string `json:"type"` // skill（缺省）/ component / plugin / mcp
+		// 四类各自的「已装来源」引用（先装后传）
 		SkillID     string   `json:"skillId"`
 		ComponentID string   `json:"componentId"`
 		PluginKey   string   `json:"pluginKey"`
+		MCPRef      string   `json:"mcpRef"` // 市场条目 id 或连接器名（见 mcpPackList）
 		ID          string   `json:"id"`
 		Name        string   `json:"name"`
 		Version     string   `json:"version"`
@@ -976,8 +1151,10 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 		ref = strings.TrimSpace(body.ComponentID)
 	case "plugin":
 		ref = strings.TrimSpace(body.PluginKey)
+	case "mcp":
+		ref = strings.TrimSpace(body.MCPRef)
 	default:
-		writeErr(w, 400, "type 只能是 skill / component / plugin")
+		writeErr(w, 400, "type 只能是 skill / component / plugin / mcp")
 		return
 	}
 	user := a.marketUser()
@@ -1005,17 +1182,21 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 		data, meta, excluded, err = a.prepareComponentPublish(ref)
 	case "plugin":
 		data, meta, excluded, err = a.preparePluginPublish(ref)
+	case "mcp":
+		data, meta, err = a.prepareMCPPublish(ref)
 	}
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	sum := sha256.Sum256(data)
-	// id 与版本：技能沿用「表单优先 + 推导回退」（市场端规则：纯小写字母/
-	// 数字/中划线）；组件/插件锁定为包内清单值——市场条目 id 与安装键、
-	// 「已装/可更新」判定全锚在它们上，表单改写只会造出装不上/判不准的条目。
+	// id 与版本：技能与 MCP 沿用「表单优先 + 推导回退」（市场端规则：字母/
+	// 数字与 - _ .；技能更严，纯小写字母/数字/中划线）；组件/插件锁定为包内
+	// 清单值——市场条目 id 与安装键、「已装/可更新」判定全锚在它们上，表单
+	// 改写只会造出装不上/判不准的条目。
 	var id, version string
-	if typ == "skill" {
+	switch typ {
+	case "skill":
 		id = strings.TrimSpace(body.ID)
 		if id != "" {
 			if id = skillIDForMarket(id); id == "" {
@@ -1034,7 +1215,18 @@ func (a *App) handleMarketPublish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		version = firstNonEmptyStr(body.Version, meta.Version, "1.0.0")
-	} else {
+	case "mcp":
+		id = firstNonEmptyStr(strings.TrimSpace(body.ID), meta.ID)
+		if id == "" || !reMarketRefID.MatchString(id) {
+			writeErr(w, 400, "MCP 条目 ID 只能用字母/数字开头，只用字母数字与 - _ .（如 sw-drawing-mcp）；中文名或含空格的包请在弹层里填一个英文 ID")
+			return
+		}
+		version = firstNonEmptyStr(body.Version, meta.Version, "1.0.0")
+		if v, found := a.marketEntryVersion(raw, typ, id); found && v == version {
+			writeErr(w, 400, fmt.Sprintf("市场里 MCP 连接器 %s 已是 v%s：内容有变化请在弹层里把版本号升一号再上传（同版本重传会被拒）", id, version))
+			return
+		}
+	default:
 		id, version = meta.ID, meta.Version
 		if v, found := a.marketEntryVersion(raw, typ, id); found && v == version {
 			src := map[string]string{"component": "组件 manifest.json", "plugin": "插件 plugin.json"}[typ]

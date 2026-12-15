@@ -327,16 +327,170 @@ function esc(s) {
   ));
 }
 
+/* ---------- 工具显示名（内部名 → 中文显示名） ----------
+   界面上的工具名只经这里取词。映射表的唯一出处是后端 toollabels.go 的
+   toolLabels，启动时拉一次（GET /api/tool-labels）；查不到就显示原名——插件
+   工具、MCP 动态工具（mcp__*）、以后新加还没起中文名的工具都不会变空白，也不报错。
+   ⚠️ 只改显示：工具调用名、参数、落库历史、发给模型的 tools 定义一律是原名
+   （老会话历史里存的英文名，渲染时同样过这张表换成中文）。 */
+let TOOL_LABELS = {};
+
+async function loadToolLabels() {
+  try {
+    const d = await api('/api/tool-labels');
+    TOOL_LABELS = (d && d.labels) || {};
+  } catch (e) {
+    TOOL_LABELS = {}; // 拉不到就全按原名显示：显示层的小事，不该挡住界面
+  }
+}
+
+// toolLabel 取工具的中文显示名（查不到返回原名）。三种带前缀/后缀的写法一并认：
+// job:xxx（后台作业的登记标签）、python:脚本路径（后台脚本作业）、
+// run_python(com)（同一工具的分支）。
+function toolLabel(name) {
+  const n = String(name == null ? '' : name);
+  if (!n) return '';
+  if (Object.prototype.hasOwnProperty.call(TOOL_LABELS, n)) return TOOL_LABELS[n];
+  if (n.startsWith('job:')) {
+    const base = n.slice(4);
+    return toolLabel(base) + '（后台作业）';
+  }
+  if (n.startsWith('python:')) return '运行脚本 ' + n.slice(7);
+  const m = /^([a-z_0-9]+)(\(.+\))$/.exec(n);
+  if (m && Object.prototype.hasOwnProperty.call(TOOL_LABELS, m[1])) return TOOL_LABELS[m[1]] + m[2];
+  return n;
+}
+
+// toolLabelText 把一段给人看的文案里的工具名换成中文（审批摘要那种句子：
+// 「开启「允许使用其他软件」能力以使用 run_command」）。长名优先、按整词匹配
+// ——只用于显示，后端存着的原文与发给模型的文字一个字不动。
+function toolLabelText(text) {
+  const s = String(text == null ? '' : text);
+  if (!s) return s;
+  const names = Object.keys(TOOL_LABELS).sort((a, b) => b.length - a.length);
+  const isWord = (ch) => /[A-Za-z0-9_]/.test(ch);
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    let hit = '';
+    for (const n of names) {
+      if (!s.startsWith(n, i)) continue;
+      const prevOK = i === 0 || !isWord(s[i - 1]);
+      const nextOK = i + n.length >= s.length || !isWord(s[i + n.length]);
+      if (prevOK && nextOK) { hit = n; break; }
+    }
+    if (hit) { out += TOOL_LABELS[hit]; i += hit.length; } else { out += s[i]; i++; }
+  }
+  return out;
+}
+
 /* ---------- 安装包下载：后端静默下载 + 自动运行，界面零打扰 ----------
  * 「确认更新 / 下载完整安装包」统一走 POST /api/update/installer：后端把发布
  * 附件下载到 data/update-cache/，完成后自动运行安装包；旧安装包在每轮检查
- * 更新时清理。全程只有横幅行内提示（update_installer 事件），不弹窗、不开
- * 浏览器、不换页——旧实现（a[download].click() 顶层导航）在官网不可达时会把
- * 整个主界面变成 Edge 错误页（2026-10-31 客户故障，桌面壳另有导航守卫兜底）。 */
+ * 更新时清理。全程只有横幅行内提示（update_installer 事件）+ 传输进度条，
+ * 不弹窗、不开浏览器、不换页——旧实现（a[download].click() 顶层导航）在官网
+ * 不可达时会把整个主界面变成 Edge 错误页（2026-10-31 客户故障，桌面壳另有
+ * 导航守卫兜底）。 */
 function jxDownload(u) {
   api('/api/update/installer', { method: 'POST', body: JSON.stringify({ url: String(u || '').trim() }) })
     .catch((e) => { toast('启动下载失败：' + e.message); });
 }
+
+/* ---------- 传输进度条（transfer 事件；本地与远程页面共用） ----------
+ * 引擎收发大块数据的唯一进度展示（一条，不分场景）：分块热更（运行时/技能/
+ * 语音组件，按容量分段，段装好即渐进可用）、完整安装包下载、远程页面取交付
+ * 文件（remote-boot.js 经 window.jxTransferReport 上报它自己量到的进度）。
+ * 非交互：无按钮无确认，done/error 后自动收起（error 多留几秒给用户看清）。
+ * 载荷契约（后端 transfer.go）：{id, dir, name, stage: active|done|error,
+ * received, total(0=未知), speed, text, segs:[{id,name,size,received,state,err}]}。
+ * total 未知（上传不知道远端收了多少）显示「已传输 X」而不是百分比。 */
+function fmtBytes2(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+let transferHideTimer = null;
+function transferBarHide() {
+  const bar = $('transfer-bar');
+  if (!bar) return;
+  bar.classList.add('hidden');
+  bar.classList.remove('tb-done');
+  document.body.classList.remove('xfer-on');
+}
+function showTransfer(d) {
+  const bar = $('transfer-bar');
+  if (!bar) return;
+  d = d || {};
+  const stage = String(d.stage || 'active');
+  if (stage === 'done' || stage === 'error') {
+    // 终态：就地展示结果后自动收起（完成 2.5s / 失败 12s），不留常驻条
+    const nameEl = bar.querySelector('.tb-name');
+    const metaEl = bar.querySelector('.tb-meta');
+    if (nameEl) nameEl.textContent = d.name || '传输';
+    if (metaEl) metaEl.textContent = stage === 'done' ? (d.text || '已完成') : '';
+    const err = bar.querySelector('.tb-err');
+    if (err) {
+      err.textContent = stage === 'error' ? ('传输失败：' + (d.text || '未知原因') + '（将自动重试）') : '';
+      err.classList.toggle('hidden', stage !== 'error');
+    }
+    bar.classList.toggle('tb-done', stage === 'done');
+    bar.classList.remove('hidden');
+    document.body.classList.add('xfer-on');
+    if (transferHideTimer) clearTimeout(transferHideTimer);
+    transferHideTimer = setTimeout(transferBarHide, stage === 'done' ? 2500 : 12000);
+    return;
+  }
+  // active：标题行 + 分段轨道
+  const nameEl = bar.querySelector('.tb-name');
+  const metaEl = bar.querySelector('.tb-meta');
+  const total = Number(d.total) || 0;
+  const received = Number(d.received) || 0;
+  const speed = Number(d.speed) || 0;
+  if (nameEl) nameEl.textContent = d.name || '传输';
+  if (metaEl) {
+    const pct = total > 0 ? Math.min(100, Math.floor(received * 100 / total)) : 0;
+    let meta = total > 0
+      ? '<span class="tb-pct">' + pct + '%</span> · ' + fmtBytes2(received) + ' / ' + fmtBytes2(total)
+      : '已传输 ' + fmtBytes2(received);
+    if (speed > 0) meta += ' · ' + fmtBytes2(speed) + '/s';
+    metaEl.innerHTML = meta;
+  }
+  const segs = Array.isArray(d.segs) ? d.segs : null;
+  const track = bar.querySelector('.tb-track');
+  if (track && segs) {
+    // 按容量分段：flex-grow=体积占比（小段给最小宽度，可读优先于严格比例）
+    let html = '';
+    for (const s of segs) {
+      const sz = Number(s.size) || 0;
+      const rc = Number(s.received) || 0;
+      const st = String(s.state || 'pending');
+      // 内联宽度只在 active 态给（分段进行中）；done/error/skip/applying 的
+      // 填充交给 class 规则（100%/条纹）——内联 0% 会压过 class 的 100%。
+      const fill = st === 'active' && sz > 0 ? Math.min(100, Math.floor(rc * 100 / sz)) : null;
+      const label = esc(s.name || s.id || '') + (sz > 0 ? ' ' + fmtBytes2(sz) : '');
+      html += '<div class="tb-seg s-' + esc(st) + '" style="flex-grow:' + Math.max(sz, 20971520) + '">' +
+        '<div class="tb-fill"' + (fill === null ? '' : ' style="width:' + fill + '%"') + '></div>' +
+        '<span class="tb-label">' + label + '</span></div>';
+    }
+    track.innerHTML = html;
+  } else if (track) {
+    // 单段：一条平滑填充（total 未知时给 applying 的流动条纹——同样不写内联
+    // 宽度，交给 class 规则）
+    const pct = total > 0 ? Math.min(100, Math.floor(received * 100 / total)) : null;
+    track.innerHTML = '<div class="tb-seg s-' + (total > 0 ? 'active' : 'applying') + '" style="flex-grow:1">' +
+      '<div class="tb-fill"' + (pct === null ? '' : ' style="width:' + pct + '%"') + '></div>' +
+      '<span class="tb-label">' + (d.text || '') + '</span></div>';
+  }
+  const err = bar.querySelector('.tb-err');
+  if (err) { err.textContent = ''; err.classList.add('hidden'); }
+  bar.classList.remove('hidden', 'tb-done');
+  document.body.classList.add('xfer-on');
+  if (transferHideTimer) { clearTimeout(transferHideTimer); transferHideTimer = null; }
+}
+// 远程页面（remote-boot.js）与任何本地通路共用同一条进度条
+window.jxTransferReport = showTransfer;
 
 /* ---------- 右键菜单的「朗读」取值（发音归语音组件，这里只管念什么） ----------
    「朗读」条目本身由语音组件经 JX.registerCtxMenu 贡献（组件关掉即整条消失，

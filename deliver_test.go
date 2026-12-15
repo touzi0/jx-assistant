@@ -105,7 +105,7 @@ func TestDeliverCardOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := deliverCall(t, tctx, map[string]any{"path": "成果.md"})
-	if !strings.Contains(out, "已登记 1 个交付文件") {
+	if !strings.Contains(out, "已登记 1 个交付文件") || !strings.Contains(out, "用户会在对话正文输出结束后看到交付卡片并可下载") {
 		t.Fatalf("回执异常: %s", out)
 	}
 	if got := deliveryPaths(t, a, sess.ID); len(got) != 1 || got[0] != "成果.md" {

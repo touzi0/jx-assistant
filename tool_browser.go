@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // sessionBrowserKey 当前会话在浏览器记账（active/有头实例）里的键：会话 id；
@@ -128,15 +129,45 @@ func browserContentTool() Tool {
 func browserClickTool() Tool {
 	return Tool{
 		Spec: toolSpec("browser_click",
-			"点击当前网页里匹配 CSS 选择器的元素（第一个匹配项）。点击后稍等页面反应。"+capNoteBrowser,
-			objSchema(withCapRequest(map[string]any{"selector": strProp("CSS 选择器")}), "selector"),
+			"点击当前网页里的元素或坐标，点击后稍等页面反应。两种点法二选一："+
+				"① selector=CSS 选择器（点第一个匹配项）：默认在页面内用 JS 派发完整事件序列（pointerdown/mousedown/mouseup/click，链接导航与 React/Vue 监听都覆盖，无需任何系统授权），返回会如实说明本次路径与页面是否有可观察变化（地址/标题/DOM 变化证据）；"+
+				"② x + y＝视口 CSS 坐标点击（页面内容左上角为原点，走 CDP 真实鼠标事件 Input.dispatchMouseEvent），clicks=1 单击（默认）/2 双击。"+
+				"——**canvas 渲染的页面（腾讯文档/金山文档智能表格等）DOM 里没有单元格元素，querySelector 找不到，必须走坐标**：标准流程＝browser_screenshot 截图看图（按返回里的「视口 CSS 宽高 / 图片宽高」把图上的像素换算成 CSS 坐标）→ browser_click({x, y, clicks: 2}) 按坐标双击进入单元格编辑态（多数 canvas 表格双击后会浮出 DOM 的 input/textarea 或可编辑层）→ browser_type({text: \"...\"})（省略 selector＝输入到当前聚焦的编辑框）→ 需要时用 browser_evaluate 发 Enter 键或点击别处提交。可先用 browser_evaluate 查 document.activeElement 或 document.querySelectorAll('input,textarea,[contenteditable]') 确认编辑态浮层。"+
+				"trusted=true（默认 false）时改走系统级合成键鼠（isTrusted=true，站点视为真人操作——登录表单提交等校验 isTrusted 的场景用）：仅 mac 右栏面板支持且需要辅助功能授权，未授权时返回可读说明（JS 路径仍可用）而不报错；CDP 形态（Windows 面板/无头实例）本就是浏览器内部官方通道，无此区分。"+
+				"upload_files 可选：点的是文件输入框（<input type=file> 或触发它的按钮/label）时，把给定的本地文件直接交给页面，**不弹系统文件面板**——上传要用的就是这条路（多文件按数组顺序，页面只收单文件时取第一个）。路径必须是工作区内的文件，或用户在本会话里明确给出过的路径（上传＝把文件内容交给网页，越界一律拒绝并说明怎么才放行）；传空数组＝明确取消（页面收到空清单，等同用户点「取消」）。面板形态（WKWebView）与后台无头/独立窗口形态（CDP）都支持。"+
+				"上传是页面自己的 XHR/fetch 在发字节：用 upload_wait_sec 决定本次同步等多久，返回里带结果与耗时；上传中随时可用 browser_evaluate 读 window.__jxUpload（received/total/stage）看真实百分比，顶部传输进度条（dir=up）同步走动，传完自动收。"+capNoteBrowser,
+			objSchema(withCapRequest(map[string]any{
+				"selector": strProp("CSS 选择器（与 x/y 二选一）；用坐标点击时不需要"),
+				"x":        map[string]any{"type": "number", "description": "视口 CSS 坐标 x（页面内容左上角为原点；与 y 一起给＝按坐标点击，适合 canvas 表格；0 有效）"},
+				"y":        map[string]any{"type": "number", "description": "视口 CSS 坐标 y（与 x 同时给；按坐标点击）"},
+				"clicks":   intProp("坐标点击的连击数：1=单击（默认）、2=双击（canvas 单元格进入编辑态用 2）"),
+				"trusted":  boolProp("true 时走系统级 trusted 合成事件（isTrusted=true，需辅助功能授权，仅 mac 右栏面板）；默认 false 走页面内 JS 派发，无需授权"),
+				"upload_files": map[string]any{
+					"type":        "array",
+					"items":       strProp("本地文件的绝对路径（相对路径按会话工作区解析）"),
+					"description": "可选：点击文件输入框时要交给页面的本地文件清单（不弹系统面板）；空数组＝明确取消。工作区外的路径需用户在本会话明确给出",
+				},
+				"upload_wait_sec": map[string]any{
+					"type":        "integer",
+					"description": "可选：交文件后同步等上传收口多少秒（默认 60，0=立即返回）。大文件传得久就先给 0 或小值，再按需 browser_evaluate 读 window.__jxUpload 看进度；等不到收口时进度条与观测会在后台继续",
+				},
+			})),
 		),
 		Run: func(t *toolContext, args json.RawMessage) (string, error) {
 			if err := requireCapability(t, capBrowser, "操作浏览器", args); err != nil {
 				return "", err
 			}
 			var p struct {
-				Selector string `json:"selector"`
+				Selector string   `json:"selector"`
+				X        *float64 `json:"x"`
+				Y        *float64 `json:"y"`
+				Clicks   int      `json:"clicks"`
+				Trusted  bool     `json:"trusted"`
+				// 指针是为了区分「没传」与「传了空数组」：前者是普通点击（用户在
+				// 右栏手动选文件的能力照旧），后者是明确的「本次不给文件」。
+				UploadFiles *[]string `json:"upload_files"`
+				// 上传收口等待预算（秒）：指针区分「没传」（默认 60）与显式 0。
+				UploadWaitSec *int `json:"upload_wait_sec"`
 			}
 			if err := json.Unmarshal(args, &p); err != nil {
 				return "", err
@@ -145,9 +176,64 @@ func browserClickTool() Tool {
 			if err != nil {
 				return "", err
 			}
+			// 坐标点击（canvas 表格）：x/y 同时给即走真实鼠标事件
+			if p.X != nil || p.Y != nil {
+				if p.X == nil || p.Y == nil {
+					return "", fmt.Errorf("坐标点击需要同时给 x 与 y（视口 CSS 像素，左上角为原点）")
+				}
+				if p.UploadFiles != nil {
+					return "", fmt.Errorf("坐标点击不支持 upload_files（文件上传请用 selector 指向 <input type=file> 或其触发按钮）")
+				}
+				count := p.Clicks
+				if count <= 0 {
+					count = 1
+				}
+				if count > 3 {
+					count = 3
+				}
+				if err := h.ClickAt(*p.X, *p.Y, count); err != nil {
+					return "", err
+				}
+				act := "单击"
+				switch count {
+				case 2:
+					act = "双击"
+				case 3:
+					act = "三连击"
+				}
+				return fmt.Sprintf("已在坐标 (%.0f, %.0f) %s（视口 CSS 像素，CDP/浏览器真实鼠标事件）——canvas 单元格进入编辑态后可 browser_type({\"text\": \"...\"})（省略 selector 输入到当前聚焦元素），或 browser_evaluate 检查 document.activeElement", *p.X, *p.Y, act), nil
+			}
+			if strings.TrimSpace(p.Selector) == "" {
+				return "", fmt.Errorf("请给 selector（按元素点击）或 x + y（按坐标点击，canvas 表格用）之一")
+			}
+			if p.UploadFiles != nil {
+				files, err := validateUploadFiles(t, *p.UploadFiles)
+				if err != nil {
+					return "", err
+				}
+				up, ok := h.(panelUploader)
+				if !ok {
+					return "", fmt.Errorf("当前浏览器形态不支持程序化文件上传（%s）：面板形态与 CDP 形态都已接入，若见到本条说明该实例是被裁剪的实现——可先用 browser_click 点该元素让用户手动选文件", h.Where())
+				}
+				wait := 60 * time.Second // 默认等 1 分钟：常规包（十几 MB）足够传完并带回结果
+				if p.UploadWaitSec != nil {
+					wait = time.Duration(clampInt(*p.UploadWaitSec, 0, 600)) * time.Second
+				}
+				return up.ClickUpload(p.Selector, p.Trusted, files, wait)
+			}
+			// mac 原生面板：panelInputRouter（JS 优先，trusted 兜底），返回值
+			// 自带「走哪条路、页面有无变化」的说明。
+			if r, ok := h.(panelInputRouter); ok {
+				return r.ClickJS(p.Selector, p.Trusted)
+			}
+			// 其余形态（chromedp 宿主 / Windows WebView2 面板）：CDP 输入事件
+			// 本就是浏览器内部官方派发，天然可信，无 JS/系统级之分。
 			h.BroadcastPointer(p.Selector) // 先亮出 AI 位置，人看得见要点的元素
 			if err := h.Click(p.Selector); err != nil {
 				return "", err
+			}
+			if p.Trusted {
+				return "已点击 " + p.Selector + "（CDP 输入通道：浏览器内部官方派发，无 trusted 区分）", nil
 			}
 			return "已点击 " + p.Selector, nil
 		},
@@ -157,12 +243,16 @@ func browserClickTool() Tool {
 func browserTypeTool() Tool {
 	return Tool{
 		Spec: toolSpec("browser_type",
-			"向当前网页里匹配 CSS 选择器的输入框输入文本（支持中文，整段注入）。clear=true 时先清空已有内容（默认清空）。"+capNoteBrowser,
+			"向输入框输入文本（支持中文，整段注入），clear=true 时先清空已有内容（默认清空）。两种定位方式："+
+				"① selector=输入框的 CSS 选择器（如 input[name='q']）——默认走页面内 JS：用原生 value setter 设值并派发 input/change 事件（React/Vue 受控组件兼容），contenteditable 富文本用 insertText；返回带输入框当前值的读回证据。"+
+				"② **省略 selector＝输入到当前聚焦元素**（配合 browser_click 坐标双击 canvas 表格单元格后浮出的编辑框：先 browser_click({x,y,clicks:2})，再 browser_type({text: \"...\"})，不必去找选择器；若当前没有聚焦的可输入元素会报错并提示先双击或用 selector）。"+
+				"trusted=true（默认 false）时改走系统级合成输入（真实点击聚焦 + 系统输入法提交，isTrusted=true）：仅 mac 右栏面板支持且需要辅助功能授权，未授权时返回可读说明（JS 路径仍可用）而不报错；CDP 形态本就是浏览器内部官方通道，无此区分。"+capNoteBrowser,
 			objSchema(withCapRequest(map[string]any{
-				"selector": strProp("输入框的 CSS 选择器，如 input[name='q']"),
+				"selector": strProp("输入框的 CSS 选择器，如 input[name='q']；省略＝输入到当前聚焦元素（canvas 表格坐标双击后用）"),
 				"text":     strProp("要输入的文本"),
 				"clear":    boolProp("是否先清空，默认 true"),
-			}), "selector", "text"),
+				"trusted":  boolProp("true 时走系统级 trusted 合成输入（需辅助功能授权，仅 mac 右栏面板）；默认 false 走页面内 JS，无需授权"),
+			}), "text"),
 		),
 		Run: func(t *toolContext, args json.RawMessage) (string, error) {
 			if err := requireCapability(t, capBrowser, "操作浏览器", args); err != nil {
@@ -172,6 +262,7 @@ func browserTypeTool() Tool {
 				Selector string `json:"selector"`
 				Text     string `json:"text"`
 				Clear    *bool  `json:"clear"`
+				Trusted  bool   `json:"trusted"`
 			}
 			if err := json.Unmarshal(args, &p); err != nil {
 				return "", err
@@ -181,9 +272,19 @@ func browserTypeTool() Tool {
 			if err != nil {
 				return "", err
 			}
+			if strings.TrimSpace(p.Selector) == "" {
+				return h.TypeFocused(p.Text, clear)
+			}
+			// mac 原生面板：panelInputRouter（JS 优先，trusted 兜底）。
+			if r, ok := h.(panelInputRouter); ok {
+				return r.TypeJS(p.Selector, p.Text, clear, p.Trusted)
+			}
 			h.BroadcastPointer(p.Selector)
 			if err := h.TypeInto(p.Selector, p.Text, clear); err != nil {
 				return "", err
+			}
+			if p.Trusted {
+				return fmt.Sprintf("已向 %s 输入 %d 个字符（CDP 输入通道：浏览器内部官方派发，无 trusted 区分）", p.Selector, len([]rune(p.Text))), nil
 			}
 			return fmt.Sprintf("已向 %s 输入 %d 个字符", p.Selector, len([]rune(p.Text))), nil
 		},
@@ -193,7 +294,7 @@ func browserTypeTool() Tool {
 func browserScrollTool() Tool {
 	return Tool{
 		Spec: toolSpec("browser_scroll",
-			"滚动当前网页。direction=down/up，amount 为滚动幅度（1≈100 像素，默认 5）。"+capNoteBrowser,
+			"滚动当前网页。direction=down/up，amount 为滚动幅度（1≈100 像素，默认 5）。滚动走页面内 JS（window.scrollBy），无需任何系统授权；返回带 window.scrollY 前后对比作为证据。"+capNoteBrowser,
 			objSchema(withCapRequest(map[string]any{
 				"direction": strProp("down 或 up，默认 down"),
 				"amount":    intProp("滚动幅度，1≈100 像素，默认 5"),
@@ -216,6 +317,10 @@ func browserScrollTool() Tool {
 			h, err := activeHost(t)
 			if err != nil {
 				return "", err
+			}
+			// mac 原生面板：panelInputRouter（纯 JS 滚动，返回 scrollY 前后值）。
+			if r, ok := h.(panelInputRouter); ok {
+				return r.ScrollJS(p.Direction, p.Amount)
 			}
 			if err := h.Scroll(p.Direction, p.Amount); err != nil {
 				return "", err
@@ -308,18 +413,37 @@ func browserEvaluateTool() Tool {
 func browserScreenshotTool() Tool {
 	return Tool{
 		Spec: toolSpec("browser_screenshot",
-			"截取当前网页可见区域，以图片信封返回：用户可在界面查看，支持视觉的模型能直接看到截图。"+capNoteBrowser,
-			objSchema(withCapRequest(map[string]any{})),
+			"截取当前网页可见区域，以图片信封返回：用户可在界面查看，支持视觉的模型能直接看到截图。"+
+				"返回里给出「视口 CSS 宽高 / 图片宽高」——用图片上的像素坐标做 browser_click({x,y}) 坐标点击时，要换算成视口 CSS 像素（图坐标 × 视口宽/图片宽，高同理）。"+
+				"full_page=true 时截整页（先量文档的 scrollWidth/scrollHeight 再整幅出图，不受视口限制）：仅 mac 右栏面板支持，页面过长（超出单张位图上限）会如实报错并建议分屏截。"+capNoteBrowser,
+			objSchema(withCapRequest(map[string]any{
+				"full_page": boolProp("true 时截整页（默认只截可视区；仅 mac 右栏面板支持）"),
+			})),
 		),
 		Run: func(t *toolContext, args json.RawMessage) (string, error) {
 			if err := requireCapability(t, capBrowser, "操作浏览器", args); err != nil {
+				return "", err
+			}
+			var p struct {
+				FullPage bool `json:"full_page"`
+			}
+			if err := json.Unmarshal(args, &p); err != nil {
 				return "", err
 			}
 			h, err := activeHost(t)
 			if err != nil {
 				return "", err
 			}
-			buf, err := h.Screenshot()
+			var buf []byte
+			if p.FullPage {
+				fp, ok := h.(panelFullPageShotter)
+				if !ok {
+					return "", fmt.Errorf("整页截图只在 mac 右栏面板可用；当前形态可以 browser_scroll + browser_screenshot 分屏截")
+				}
+				buf, err = fp.ScreenshotFullPage()
+			} else {
+				buf, err = h.Screenshot()
+			}
 			if err != nil {
 				return "", err
 			}
@@ -328,8 +452,16 @@ func browserScreenshotTool() Tool {
 				return "", err
 			}
 			st := h.State()
-			return fmt.Sprintf("%s\n截图完成：%s（标题：%s，%dx%d）",
-				imageEnvelope(att, "browser-screenshot.png"), st.URL, st.Title, att.Width, att.Height), nil
+			kind := "截图"
+			if p.FullPage {
+				kind = "整页截图"
+			}
+			coordNote := fmt.Sprintf("视口 CSS %dx%d；图片 %dx%d", st.VW, st.VH, att.Width, att.Height)
+			if st.VW > 0 && st.VW != att.Width {
+				coordNote += fmt.Sprintf("（图片与视口不等大：坐标点击的 x/y 用 CSS 像素 = 图片像素 × %d/%d）", st.VW, att.Width)
+			}
+			return fmt.Sprintf("%s\n%s完成：%s（标题：%s，%dx%d；%s）",
+				imageEnvelope(att, "browser-screenshot.png"), kind, st.URL, st.Title, att.Width, att.Height, coordNote), nil
 		},
 	}
 }

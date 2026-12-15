@@ -43,11 +43,16 @@ OUTDIR = os.path.join(HERE, "输出")
 APP_NAME = "坚祥数字助理"
 BUNDLE_ID = "com.jxkj.assistant"
 
-# 技能目录里不进 mac 包的东西：Windows 便携运行时、用户技能、其余平台运行时
+# 技能目录里不进 mac 包的东西：Windows 便携运行时、用户技能、其余平台运行时。
+# （_runtime 的平台裁剪在 copy_skills 里：只拷 macos/，python/（Windows 运行时）
+# 天然不进 mac 包——反向裁剪早已有，不是缺口。）
 SKILLS_SKIP_DIRS = {"user", "linux", "windows", "android", "android-arm64"}
 # 组件里不进 mac 包的东西：Windows 侧 Chrome for Testing 内核（mac 上浏览器
 # 工具走系统已装的 Chrome）、语音模型要带（离线听写）
 COMPONENT_SKIP = {"browser"}
+# 最小包不随包的重资产组件（2026-12-13 用户口径：轻组件随包装、重资产走
+# 热更通道后台补）：voice 含 ~153MB 语音模型，体积接近运行时块量级，走热更。
+MINIMAL_COMPONENT_SKIP = {"browser", "voice"}
 # 组件里按平台剔掉的部分：voice/voicetype 是 Windows 的独立语音输入法（exe +
 # WebView2 窗口，spawnVoiceType 只在 Windows 起），mac 上装进去只是死重量。
 COMPONENT_SUB_SKIP = {os.path.join("voice", "voicetype")}
@@ -192,6 +197,26 @@ def copy_components(dst):
             shutil.copytree(s, d, ignore=shutil.ignore_patterns(*skip) if skip else None)
         else:
             shutil.copy2(s, d)
+
+
+def copy_components_minimal(dst):
+    """最小包的 组件/：轻组件（几十 KB ~ MB 级）随包装、装完即用；只有 voice
+    （含 ~153MB 语音模型，体积接近运行时块量级）不随包，由热更通道后台补齐
+    （引擎 applyComponentBlocks 补装 + 传输进度条上报）。"""
+    src = os.path.join(ROOT, "组件")
+    os.makedirs(dst, exist_ok=True)
+    copied = []
+    for name in os.listdir(src):
+        if name in MINIMAL_COMPONENT_SKIP:
+            continue
+        s = os.path.join(src, name)
+        d = os.path.join(dst, name)
+        if os.path.isdir(s):
+            shutil.copytree(s, d)
+            copied.append(name)
+        else:
+            shutil.copy2(s, d)
+    print(f"  轻组件随包 {len(copied)} 个：{', '.join(copied)}；voice 走热更补齐")
 
 
 def mac_site_packages(macos):

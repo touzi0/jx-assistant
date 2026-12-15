@@ -26,6 +26,8 @@ async function loadStatus() {
     // 更新横幅：SSE 无回放，刚打开页面从 /api/status 恢复——有新版本（整包路）
     // 或主程序已静默交换待重启（分块路）都置顶提示
     if (st.update && (st.update.available || st.update.pendingRestart)) showUpdateBanner(st.update);
+    // 传输进度条同款恢复：页面打开时正好有分块热更/安装包在下载，进度条接着放
+    if (st.transfer) showTransfer(st.transfer);
     // 「操作手机」能力芯片只在安卓端引擎上出现（桌面没有 device_*/adb_* 工具）
     if (!st.android) document.getElementById('perm-opt-device')?.classList.add('hidden');
     syncComposer();
@@ -1317,6 +1319,15 @@ function jxNavBack(e) {
     // popstate 路径不做动作：设置页的监听器正在同一事件里退栈，插手会多退一级
     if (!fromPop) $('set-back').click(); // 壳直接调：等效点设置页的返回按钮
     return 'settings';
+  }
+  // 图片预览层开着（app-imgview.js）：这一次返回只关预览——不弹左栏、不计入
+  // 「3 秒连按两次退出」窗口（关预览这一下不该成为退出的第一下）；关掉后再按
+  // 返回才照常走下面的层级
+  if (typeof jxImgViewIsOpen === 'function' && jxImgViewIsOpen()) {
+    jxImgViewClose(fromPop);
+    if (fromPop) backGuardArm(); // 浏览器手势路径：退掉的可能是守卫哨兵，按需补回
+    lastBackAt = 0;
+    return 'imgview';
   }
   // 连按两次＝退出（与手机 App 原来的 3 秒窗口一致）。放在其余层级之前：这是
   // 「用户要立刻出去」的逃生口，不能被某一层开着挡住（全屏视频除外，归壳）
