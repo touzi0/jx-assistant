@@ -119,9 +119,12 @@ type TaskItem struct {
 	Permission string `json:"permission,omitempty"` // workspace-write（默认） | full
 	// 已完成：收进页面的「已完成」页签，调度不再触发（终态归档，与「停用」的
 	// 暂停语义不同）。完成/重开由用户在卡片上标记（模型走 todo_task_update 的
-	// done 参数）；DoneAt 与 CreatedAt 一样是系统时间，不接受用户指定。
+	// done 参数）；定时一次的任务例外——执行成功即由调度器自动归档（2026-12-19
+	// 拍板：「执行过了就算完成」；跑完≠事办成的风险用 AutoDone 标记留给用户复核）。
+	// DoneAt 与 CreatedAt 一样是系统时间，不接受用户指定。
 	Done      bool  `json:"done,omitempty"`
-	DoneAt    int64 `json:"doneAt,omitempty"` // 标记完成的时刻（重开时清零）
+	DoneAt    int64 `json:"doneAt,omitempty"`   // 标记完成的时刻（重开时清零）
+	AutoDone  bool  `json:"autoDone,omitempty"` // 这次完成是调度器自动落的（update 落的标记一律视为人工；重开时清）
 	CreatedAt int64 `json:"createdAt"`
 	UpdatedAt int64 `json:"updatedAt"`
 	// 最近一次（或最近一个被处理掉的）槽点；防重复触发与错过判定的基准。
@@ -985,12 +988,16 @@ func (s *todoScheduler) update(r todoRequest) (*TaskView, error) {
 		next.Enabled = *r.Enabled
 	}
 	// 完成/重开：完成时刻只在这里落（用户/模型都只给布尔值，时间由系统记）。
+	// update 落的完成一律视为人工标记（清 AutoDone）——调度器自动归档只在
+	// dispatch 成功分支落，两条路互不冒充。
 	if r.Done != nil {
 		next.Done = *r.Done
 		if *r.Done {
 			next.DoneAt = time.Now().UnixMilli()
+			next.AutoDone = false
 		} else {
 			next.DoneAt = 0
+			next.AutoDone = false
 		}
 	}
 	resetBase := false
@@ -1171,6 +1178,15 @@ func (s *todoScheduler) dispatch(task *TaskItem, trigger string, slot int64) (st
 		if sessionID != "" {
 			t.LastSessionID = sessionID
 		}
+		// 定时一次的任务执行成功即自动归档（「执行过了就算完成」口径，2026-12-19
+		// 拍板）。失败不自动归档——留在待执行交用户决定；重复类与 manual 不适用
+		// （重复任务绝不能自动完成，manual 是纯清单语义）。已是 done 的（理论上
+		// 不会再跑，防御 runNow 手动执行）不覆盖人工标记。
+		if t.Schedule.Kind == schedOnce && !t.Done {
+			t.Done = true
+			t.DoneAt = time.Now().UnixMilli()
+			t.AutoDone = true
+		}
 	}
 	s.save()
 	s.mu.Unlock()
@@ -1205,8 +1221,11 @@ func (s *todoScheduler) patchRecord(id string, patch map[string]any) {
 }
 
 // dispatchText 是 AI 任务到点转交的正文（长期助理与新工作任务共用）。
+// 结尾统一带一句完成标记提示：once 任务系统会自动标，这句主要给重复类与
+// manual 待办（它们执行多少次都不会自动归档，办完得有人收）。
 func dispatchText(task *TaskItem, record *RunRecord) string {
-	return fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description)
+	tail := "这事办完后，若该任务到此为止，用 todo_task_update 把它标为完成（done=true，收进「已完成」）。定时一次的任务执行成功后系统会自动标，无需重复。"
+	return fmt.Sprintf("【待办任务派发｜%s】\n任务：%s\n\n%s\n\n%s", triggerLabel(record.Trigger), task.Title, task.Description, tail)
 }
 
 // handToAssistant 是 AI 任务的执行体：把 text 作为一条用户消息投给长期助理主对话

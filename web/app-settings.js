@@ -238,12 +238,13 @@ async function openSettings(pane) {
 
 /* ---------- 常规页：系统权限（mac）----------
    /api/status 的 sysperms 字段（sysperm_darwin.go + permguide_darwin.go 每次
-   请求现查：tccutil reset / 用户在系统设置改开关后即时反映）。四项：
-   文件夹/辅助功能/屏幕录制带状态与操作（复用 app-permguide.js 的
-   PERM_GUIDE_COPY 文案与 permGuideRequestItem 申请通道，一处改两处生效）；
-   麦克风只说明（不主动弹，首次用语音时系统自己问）。另设两个入口：
-   「重新打开权限引导」（主界面引导卡忽略 dismissed 重看）与「恢复自动提示」
-   （清 dismissed 标记，缺失项下次启动恢复自动弹）。 */
+   请求现查：tccutil reset / 用户在系统设置改开关后即时反映）。五项：
+   文件夹/辅助功能/屏幕录制/麦克风带状态与操作（复用 app-permguide.js 的
+   PERM_GUIDE_COPY 文案与 permGuideRequestItem 申请通道，一处改两处生效）
+   ——麦克风 2026-12-15 随 mac 操作录制器接入（录讲解音频的刚需权限，此前
+   只说明不申请的口径作废）。另设两个入口：「重新打开权限引导」（主界面
+   引导卡忽略 dismissed 重看）与「恢复自动提示」（清 dismissed 标记，缺失项
+   下次启动恢复自动弹）。 */
 function renderSysPermSection(st) {
   const sec = $('sysperm-section');
   if (!sec) return;
@@ -261,11 +262,16 @@ function renderSysPermSection(st) {
       why: '「操作电脑」模拟点击/输入的前提；未授权时会被拒绝执行，不会盲发误伤前台窗口（勾选步骤见下方折叠）' },
     { key: 'screencapture', name: '屏幕录制', action: '立即申请',
       why: '截屏与窗口截图的前提；未授权时截屏类操作会被拒绝（授权后需重启一次软件才生效，macOS 的规定）' },
+    { key: 'microphone', name: '麦克风', action: '立即申请',
+      why: '「操作录制器」录讲解音频的前提（语音听写同用）；未授权时起录会被拒绝并给出指路（点「立即申请」会弹系统确认窗）' },
   ];
   for (const it of items) {
-    // 键名与 permguide 一致（folders/accessibility/screencapture）；状态读
-    // sysperms 对应字段并归并成 ok / no / unknown 三态
-    const v = it.key === 'folders' ? it.val : sp[it.key === 'screencapture' ? 'screenCapture' : 'accessibility'];
+    // 键名与 permguide 一致（folders/accessibility/screencapture/microphone）；
+    // 状态读 sysperms 对应字段并归并成 ok / no / unknown 三态
+    const v = it.key === 'folders' ? it.val
+      : it.key === 'screencapture' ? sp.screenCapture
+      : it.key === 'microphone' ? sp.microphone
+      : sp.accessibility;
     const state = v === 'ok' || v === true ? 'ok' : (v === 'no' || v === false ? 'no' : 'unknown');
     const row = document.createElement('div');
     row.className = 'set-field';
@@ -294,9 +300,9 @@ function renderSysPermSection(st) {
       btn.onclick = () => permGuideRequestItem(it.key, btn);
       inline.appendChild(btn);
     } else {
-      if (it.key === 'folders') {
-        // 文件夹「还没问过」≠ 查询不了：从未申请过的目录探测会弹窗，刻意
-        // 只显示未确认，确认动作留给「立即申请」
+      if (it.key === 'folders' || it.key === 'microphone') {
+        // 文件夹/麦克风「还没问过」≠ 查询不了：从未申请过的目录探测会弹窗或
+        // 授权弹窗可主动唤起，显示未确认 + 立即申请按钮
         pill.className = 'pill warn';
         pill.textContent = '还没问过';
         desc = it.why;
@@ -336,27 +342,6 @@ function renderSysPermSection(st) {
       det.appendChild(ol);
       row.appendChild(det);
     }
-    list.appendChild(row);
-  }
-  // 麦克风：可选能力，刻意不主动弹（首次用语音时系统自己问），只说明
-  {
-    const row = document.createElement('div');
-    row.className = 'set-field';
-    const label = document.createElement('div');
-    label.className = 'sf-label';
-    label.textContent = '麦克风（语音输入）';
-    row.appendChild(label);
-    const inline = document.createElement('div');
-    inline.className = 'sf-inline';
-    const pill = document.createElement('span');
-    pill.className = 'pill gray';
-    pill.textContent = '用语音时再要';
-    inline.appendChild(pill);
-    row.appendChild(inline);
-    const d = document.createElement('p');
-    d.className = 'sf-desc';
-    d.textContent = '不用提前设置——第一次使用语音功能时系统会自动弹窗询问，点「允许」即可；不给也不影响其他功能。';
-    row.appendChild(d);
     list.appendChild(row);
   }
   // 引导入口：重看引导卡 / 恢复自动提示（清 dismissed）

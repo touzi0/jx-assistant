@@ -652,12 +652,45 @@ func (a *App) prepareInheritedRows(parent *SessionMeta) ([]*StoredMessage, error
 // （上传登记现在由 Store.CreateWithRows 与历史行同事务写入，见 sessioncreate.go；
 // 旧的 copyInheritedUploads 已撤除——建完会话再补写会撞上并发删除、留下孤儿登记。）
 
-// estimateTokens 粗估一组消息的 token 量（中文为主的启发式）。
+// estimateTokens 粗估一组消息的 token 量（中文为主的启发式）。多模态消息里的
+// image_url 块按 base64 字符数×0.125 估（ZCode 口径）——图片随用户消息直接进
+// 上下文后是真实 token 消耗，自动压缩的触发判定与上下文面板必须把它算进来，
+// 否则图多的会话面板看着没满、判定也永远不触发。
 func estimateTokens(msgs []Message) int {
 	total := 0
 	for _, m := range msgs {
 		if s, ok := m.Content.(string); ok {
 			total += len([]rune(s)) * 3 / 4
+		} else if parts, ok := m.Content.([]ContentPart); ok {
+			for _, p := range parts {
+				switch p.Type {
+				case "text":
+					total += len([]rune(p.Text)) * 3 / 4
+				case "image_url":
+					if p.ImageURL != nil {
+						total += len(p.ImageURL.URL) / 8
+					}
+				}
+			}
+		} else if arr, ok := m.Content.([]any); ok {
+			for _, it := range arr {
+				mm, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				switch mm["type"] {
+				case "text":
+					if s, ok := mm["text"].(string); ok {
+						total += len([]rune(s)) * 3 / 4
+					}
+				case "image_url":
+					if u, ok := mm["image_url"].(map[string]any); ok {
+						if s, ok := u["url"].(string); ok {
+							total += len(s) / 8
+						}
+					}
+				}
+			}
 		}
 		for _, tc := range m.ToolCalls {
 			total += len([]rune(tc.Function.Arguments)) * 3 / 4
@@ -1518,7 +1551,7 @@ func (a *App) compactOne(sid string, m *StoredMessage, res map[string]toolResInf
 		_ = a.Store.SetCompact(sid, m.Seq, toolResultCompact(res[m.ToolCallID], m))
 		return true
 	case m.Role == "assistant" || m.Role == "user":
-		// 多模态消息：图片本体卸载（base64 是上下文里最隐形的体积源），文本保留
+		// 多模态消息：图片本体卸载（base64 是上下文里最隐身的体积源），文本保留
 		if txt, n := contentImageInfo(m.Content); n > 0 {
 			note := txt
 			if strings.TrimSpace(note) == "" {
@@ -1529,7 +1562,10 @@ func (a *App) compactOne(sid string, m *StoredMessage, res map[string]toolResInf
 			return true
 		}
 		if s := m.Text(); strings.TrimSpace(s) != "" {
-			_ = a.Store.SetCompact(sid, m.Seq, s)
+			// 文本里躺着的图片信封（用户上传图片的注记）一并卸载：信封原样留在压缩
+			// 视图里的话，inlineImagesForRequest 每轮都会把附件库里的原图重新内联
+			// 进请求——图片永远退不出上下文（与工具结果信封同一规矩）。
+			_ = a.Store.SetCompact(sid, m.Seq, stripImageEnvelopes(s, m.Seq))
 			return true
 		}
 	}

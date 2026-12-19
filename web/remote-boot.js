@@ -792,7 +792,15 @@
       var rep = function (d) { if (report) { d.id = dlId; d.dir = 'down'; d.name = filename || '下载文件'; report(d); } };
       var totalLen = -1;
       return window.fetch(path).then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) {
+          // 失败把后端 JSON 的 error 文案带出来（如「文件已不存在（可能已被改名或删除）」），
+          // 只报「HTTP 404」用户看不懂也查不了因
+          return r.text().catch(function () { return ''; }).then(function (t) {
+            var msg = t || '';
+            try { var j = JSON.parse(t); if (j && j.error) msg = j.error; } catch (e) {}
+            throw new Error('HTTP ' + r.status + (msg ? '：' + String(msg).slice(0, 200) : ''));
+          });
+        }
         try { totalLen = parseInt(r.headers.get('Content-Length') || '-1', 10) || -1; } catch (e) {}
         rep({ stage: 'active', total: totalLen > 0 ? totalLen : 0, received: 0, speed: 0 });
         if (!r.body || typeof r.body.getReader !== 'function') {

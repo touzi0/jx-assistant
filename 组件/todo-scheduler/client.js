@@ -5,6 +5,7 @@
  * 浮窗：顶栏标题改成本页名字、底部输入区收起，内容随 #messages 自然滚动。
  *   - 一条持久化的任务清单：新建 / 编辑 / 删除（两段确认）/ 启用停用 / 立即执行 /
  *     标为完成（收进「已完成」页，调度随之停，可重新打开）；
+ *     定时一次的任务执行成功后由系统自动标完成（徽标带「自动」，可重新打开捞回）；
  *   - 三类任务：AI 任务（到点按执行目标把描述发给长期助理或一个新的工作任务）、
  *     程序任务（到点运行命令）、自动化钩子（到点跑用户自己写的检查命令，命令把
  *     事件 JSON 打到 stdout，按 id 去重、有新增才唤起 AI，没新增什么都不做）；
@@ -276,7 +277,7 @@
     const shown = st.tasks.filter((t) => (st.tab === 'done' ? t.done : !t.done));
     if (!shown.length) {
       list.innerHTML = '<div class="td-empty">' + (st.tab === 'done'
-        ? '还没有已完成的任务。任务做完后在卡片上点「标为完成」，它就会收进这一页。'
+        ? '还没有已完成的任务。任务做完后在卡片上点「标为完成」；定时一次的任务执行成功后会自动收进这一页。'
         : (st.tasks.length ? '太好了，待执行的任务都清完了（已完成的收在右侧页签里）。' : '还没有任务。点右上角「新建任务」记一条。')) + '</div>';
     } else {
       list.innerHTML = shown.map(cardHTML).join('');
@@ -302,7 +303,7 @@
     const badges =
       '<span class="td-badge kind">' + (cmd ? '程序任务' : hook ? '自动化钩子' : 'AI 任务') + '</span>' +
       (!cmd && !hook && t.target === 'task' ? '<span class="td-badge kind">新的工作任务</span>' : '') +
-      (t.done ? '<span class="td-badge done">已完成</span>' :
+      (t.done ? '<span class="td-badge done"' + (t.autoDone ? ' title="定时一次的任务执行成功后由系统自动归档；若事其实没办成，点「重新打开」捞回待执行"' : '') + '>' + (t.autoDone ? '已完成（自动）' : '已完成') + '</span>' :
         '<span class="td-badge' + (t.enabled ? '' : ' off') + '">' + esc(scheduleText(t.schedule)) + '</span>' +
         (t.enabled ? '' : '<span class="td-badge off">已停用</span>')) +
       (cmd && t.permission === 'full' ? '<span class="td-badge warn">不受限</span>' : '');
@@ -338,6 +339,7 @@
     if (hook) html += '<span><b>触发条件</b>：' + esc((t.hook && t.hook.condition) || '有新增就唤起') + '</span>';
     if (t.enabled && t.schedule.kind === 'manual') html += '<span>不定时 · 手动执行</span>';
     if (t.enabled && t.nextRunAt) html += '<span><b>下次执行</b>：' + fmt(t.nextRunAt) + '</span>';
+    if (t.done) html += '<span><b>完成于</b>：' + fmt(t.doneAt) + (t.autoDone ? '（系统自动归档）' : '') + '</span>';
     html += '<span><b>上次执行</b>：' + fmt(t.lastRunAt) + '</span>';
     html += '</div>';
 

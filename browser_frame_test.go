@@ -47,7 +47,11 @@ func (f *noFrameTarget) State() BrowserState { return BrowserState{Running: true
 
 func TestBrowserFrameMirror(t *testing.T) {
 	a, main := newDispatchTestApp(t)
-	fake := &fakeFrameTarget{frames: [][]byte{[]byte("frame-A"), []byte("frame-B")}}
+	// 帧数据用真实图像魔术字节（PNG / WebP）：mime 按 DetectContentType 识别
+	//（CDP 形态 WebP、mac 面板 PNG），假的文本字节测不出 mime 语义
+	pngA := append([]byte("\x89PNG\r\n\x1a\n"), []byte("frame-A")...)
+	webpB := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), []byte("frame-B")...)
+	fake := &fakeFrameTarget{frames: [][]byte{pngA, webpB}}
 	a.panelMu.Lock()
 	a.panels = map[string]browserTarget{
 		browserProfileKey(main.ID): fake,
@@ -87,11 +91,11 @@ func TestBrowserFrameMirror(t *testing.T) {
 	if code != 200 || m["running"] != true || m["changed"] != true {
 		t.Fatalf("首次轮询应带帧: code=%d m=%v", code, m)
 	}
-	if got := frameData(m); got != "frame-A" {
+	if got := frameData(m); got != string(pngA) {
 		t.Fatalf("首帧内容错误: %q", got)
 	}
-	if m["mime"] != "image/webp" {
-		t.Fatalf("mime 应为 webp: %v", m["mime"])
+	if m["mime"] != "image/png" {
+		t.Fatalf("mime 应按数据识别（PNG 帧 → image/png）: %v", m["mime"])
 	}
 	ver, _ := m["ver"].(float64)
 	if ver <= 0 {
@@ -106,7 +110,7 @@ func TestBrowserFrameMirror(t *testing.T) {
 	if captures() != 1 {
 		t.Fatalf("节流失败：间隔内不应重新截图（captures=%d）", captures())
 	}
-	if m["changed"] != true || frameData(m) != "frame-A" {
+	if m["changed"] != true || frameData(m) != string(pngA) {
 		t.Fatalf("间隔内应回缓存帧: %v", m)
 	}
 	// 客户端已持有当前版本：changed=false，不带帧（静止页面的常态）
@@ -118,11 +122,14 @@ func TestBrowserFrameMirror(t *testing.T) {
 		t.Fatalf("changed=false 不应携带帧数据")
 	}
 
-	// 3) 内容变化：新帧、版本前进
+	// 3) 内容变化：新帧、版本前进（换压缩形态时 mime 跟着数据走：WebP 帧）
 	staleCache()
 	m, _ = get(main.ID, strconv.FormatInt(int64(ver), 10))
-	if m["changed"] != true || frameData(m) != "frame-B" {
+	if m["changed"] != true || frameData(m) != string(webpB) {
 		t.Fatalf("内容变化应下发新帧: %v", m)
+	}
+	if m["mime"] != "image/webp" {
+		t.Fatalf("mime 应按数据识别（WebP 帧 → image/webp）: %v", m["mime"])
 	}
 	ver2, _ := m["ver"].(float64)
 	if ver2 <= ver {

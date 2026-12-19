@@ -555,6 +555,50 @@ function speechPathText(p) {
   return (base && base !== p) ? ('文件 ' + base + '，路径 ' + p) : ('文件 ' + p);
 }
 
+/* ---------- 文件名显示的统一掐法：后缀（文件类型）永远可见 ----------
+ * 用户口径 2026-12-17：「现在经常交付的，我都不知道是什么文件」——文件名一长，
+ * CSS 省略号从右缘截，恰好把类型（.docx/.xlsx）吞掉。掐法按用户说的来：
+ * 文件类型 = 从后往前数到的第一个小数点起的那一段（“报告-20261217.docx”→
+ * “.docx”；没有点就整名，无处可保）。掐 = 保开头 + 保后缀、中间「…」，
+ * 按码点截不劈中文。与 app-chat.js 的 fileClipName（输入框标记胶囊，恒 6 字）
+ * 是两个场景：那个要恒短（插进输入框跟正文混排），这个是卡片一行的显示上限。
+ * 两层配合：JS 掐到 max（宽屏下长名不独占整行）+ 显示处 CSS 把主名/后缀拆两个
+ * 子 span（.nm-pre 可省略 / .nm-ext 不收缩，见 style.css）——窄屏再怎么压，
+ * 省略号也只落在主名中间，任何宽度下后缀都露出来。 */
+
+// 掐文件名（max 为码点数，缺省 32）：够短原样返回；超长掐成“主名前段…后缀”；
+// 无点（没后缀可保）就掐成“前段…”；后缀本身超长（max 装不下）同样掐尾退化。
+function clipFileName(name, max) {
+  const s = String(name || '');
+  const limit = (max >= 4) ? Math.floor(max) : 32; // 下限 4：再短连「a…」都摆不下，失去意义
+  const cps = Array.from(s);
+  if (cps.length <= limit) return s;
+  const i = s.lastIndexOf('.');
+  const ext = i > 0 ? s.slice(i) : ''; // 点在开头（.gitignore）不算类型，整名没后缀可保
+  const extLen = Array.from(ext).length;
+  const head = ext && extLen < limit - 1 ? limit - extLen - 1 : limit - 1; // 「…」占一位
+  return cps.slice(0, head).join('') + '…' + (ext && extLen < limit - 1 ? ext : '');
+}
+
+// 文件名填进显示元素：主名与后缀拆两个子 span（.nm-pre/.nm-ext）——CSS 让
+// .nm-ext 永不收缩，省略号只落在 .nm-pre 上。无后缀名也包一层 .nm-pre
+// （flex 容器里的裸文本节点省略号不可靠，统一走子 span）。
+// 调用方须保证 el 是 flex 容器且自身可被压缩（min-width:0），样式见 style.css。
+function appendFileName(el, name) {
+  const s = String(name || '');
+  const i = s.lastIndexOf('.');
+  const pre = document.createElement('span');
+  pre.className = 'nm-pre';
+  pre.textContent = i > 0 ? s.slice(0, i) : s;
+  el.appendChild(pre);
+  if (i > 0) {
+    const ext = document.createElement('span');
+    ext.className = 'nm-ext';
+    ext.textContent = s.slice(i);
+    el.appendChild(ext);
+  }
+}
+
 /* ---------- 窄屏断点（CSS 宽 <500px）：浮层布局的总开关 ----------
    窄屏下左/右栏是整屏浮层（样式见 style.css 末节），各宽度引擎冻结：
    不推导 --rp-w、不写 --content-w，避免手机宽度污染桌面记忆

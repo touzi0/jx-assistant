@@ -2,7 +2,10 @@
 
 package macapp
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // 非 darwin 兜底桩：主包只在 darwin 的 desktop_darwin.go 里 import 本包
 // （ObjC 源码不受 build tag 控制，只能靠「不 import」隔离），这里的同名
@@ -79,3 +82,41 @@ func ScreenCapturePreflight() (granted, known bool) { return false, false }
 func ScreenCaptureRequest() (granted, known bool) { return false, false }
 
 const PermProbeSupported = false
+
+// 演示记录器（操作录制器）的非 darwin 桩（仅为 go build ./... / go vet 在
+// 其他平台扫到本包时不报缺符号；主包只在 darwin 的 recorder_darwin.go 里
+// import 这些）。
+const RecSupported = false
+
+// RecTapEvent 类型定义（与 darwin cgo 实现同形；非 darwin 不会投递事件）。
+type RecTapEvent struct {
+	Kind, A, X, Y int
+}
+
+func RecTapStart(sink func(RecTapEvent)) error {
+	return fmt.Errorf("操作录制器仅支持 macOS")
+}
+
+func RecTapStop() {}
+
+func RecShotReset() {}
+
+func RecShootScreen() ([]byte, int, int, error) {
+	return nil, 0, 0, fmt.Errorf("操作录制器仅支持 macOS")
+}
+
+func RecMicStatus() int { return 0 }
+
+func RecMicRequest(time.Duration) (bool, bool) { return false, false }
+
+func RecAudioStart(onFrame func(inter []float32, channels int, rate float64)) error {
+	return fmt.Errorf("操作录制器仅支持 macOS")
+}
+
+func RecAudioStop() {}
+
+func RecKeyChar(keyCode uint32, shift, caps bool) string { return "" }
+
+func RecFrontTitle() string { return "" }
+
+func RecSecureInput() bool { return false }

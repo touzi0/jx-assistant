@@ -76,7 +76,7 @@ type recorderStats struct {
 // 事件的内部字段，worker 聚合改写成 text/key 事件后不会落盘。
 type recEvent struct {
 	T      int    `json:"t"`
-	Type   string `json:"type"` // click / wheel / text / key / window / shot
+	Type   string `json:"type"` // click / wheel / text / key / window / shot / note
 	Button string `json:"button,omitempty"`
 	X      int    `json:"x,omitempty"`
 	Y      int    `json:"y,omitempty"`
@@ -501,6 +501,10 @@ func describeRecEvent(ev *recEvent) string {
 		return "切换窗口 → " + strings.ReplaceAll(ev.Title, "|", "／")
 	case "shot":
 		return "截屏（画面变化）"
+	case "note":
+		// 平台侧如实说明（mac 的 Secure Input 盲区等）：读材料的人不该
+		// 把「键盘没记录」误读成「用户没操作」
+		return "备注 " + ev.Text
 	}
 	return ev.Type
 }

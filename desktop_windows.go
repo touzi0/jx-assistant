@@ -720,10 +720,13 @@ func mainWndSubclassProc(hwnd, msg, wp uintptr, lp unsafe.Pointer) uintptr {
 		panelReassertZ()
 	case wmAppPopoutClosed:
 		// 独立窗口线程收尾后投来（runPopoutThread → popoutAfterClose）：主界面的
-		// 输入队列若因那扇窗口的离开而失灵，在这里救回来（见 pqReviveIfIdle）
+		// 输入队列若因那扇窗口的离开而失灵，在这里救回来（见 pqReviveIfIdle）；
+		// 顺手清扫停车毒线程（第二道保险，见 inputQueueHeal——独立窗口线程侧
+		// 摘挂靠若没摘净，这里补摘，覆盖「摘错对象/意外泄漏」的全部分支）
 		if pqReviveIfIdle(hwnd) {
 			log.Printf("[独立窗口] 关闭后：主界面输入队列已复位")
 		}
+		inputQueueHeal("独立窗口关闭")
 		return 0
 	case wmWindowPosChanged:
 		if p := (*windowPosMirror)(lp); p != nil &&

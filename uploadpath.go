@@ -234,6 +234,12 @@ func (a *App) registerUploadPath(sess *SessionMeta, p string) (*Upload, string, 
 	if err != nil {
 		return nil, "", uploadPathErr(500, "%v", err)
 	}
+	// 图片附件：读原件入附件库（入库即体检——闸门铁律），注记尾部追加信封行
+	// ——支持视觉的模型在请求组装时随这条用户消息直接看到图片（不必再调
+	// read_image），纯文本模型由 inlineImagesForRequest 把信封换成「路径 +
+	// 看不了图」说明。失败静默降级为普通文件注记（read_image 兜底），上传本身
+	// 不受影响。信封 path 用原件路径：与注记口径一致（用户拖入/选择的位置）。
+	imgEnv := a.userImageEnvForUpload(abs, size)
 	// 原件就是工作区根下那个同名文件：不复制只登记（历史行为，交付语义不变）
 	dst := filepath.Join(ws, name)
 	if strings.EqualFold(canonicalFor(abs), canonicalFor(dst)) {
@@ -243,7 +249,7 @@ func (a *App) registerUploadPath(sess *SessionMeta, p string) (*Upload, string, 
 		}
 		note := fmt.Sprintf("【文件上传】%s《%s》（%d 字节）：用户给的文件本来就在工作区内 %s，没有另外的「原件位置」——交付工具（deliver_file）只会把它搬回工作区同一目录。",
 			u.UID, name, size, filepath.ToSlash(dst))
-		return u, note, nil
+		return u, note + imgEnv, nil
 	}
 	uploadsDir, err := tctx.uploadsDirOf()
 	if err != nil {
@@ -263,7 +269,7 @@ func (a *App) registerUploadPath(sess *SessionMeta, p string) (*Upload, string, 
 			}
 			note := fmt.Sprintf("【文件上传】%s《%s》（%d 字节）：与工作区已有文件 %s 内容完全一致（大小与逐字节哈希比对通过）%s，当上传成功处理，没有重复复制。原件位于 %s；交付时给 deliver_result 的文件项填 upload=%s（或原件路径）即可把成品送回 %s 这个位置。",
 				u.UID, name, size, filepath.ToSlash(dup), ref, filepath.ToSlash(abs), u.UID, filepath.ToSlash(filepath.Dir(abs)))
-			return u, note, nil
+			return u, note + imgEnv, nil
 		}
 	} // 指纹算不出来（源文件读不了等）：按全新文件继续，复制那步会给出真实错误
 	// 全新内容：分配空闲名（同名不同内容顺延 -2/-3），复制（用户主动上传不走
@@ -283,7 +289,29 @@ func (a *App) registerUploadPath(sess *SessionMeta, p string) (*Upload, string, 
 	}
 	note := fmt.Sprintf("【文件上传】%s《%s》（%d 字节）：原件位于 %s（用户拖入/选择它的位置），已复制一份到工作区 %s（用户上传的文件统一存放在 .jxai/uploads，不占工作区根目录）。%s交付工具（deliver_result 的 upload 参数）会把成品送回 %s 这个位置；只给 path（工作区里的成品文件）即可，upload 不填系统也能按文件自动反查。",
 		u.UID, name, size, filepath.ToSlash(abs), filepath.ToSlash(dst), renamed, filepath.ToSlash(filepath.Dir(abs)))
-	return u, note, nil
+	return u, note + imgEnv, nil
+}
+
+// userImageEnvForUpload 按本机路径读图片入附件库，返回注记末尾追加的信封行
+// （含前置换行）。不是图片、读不了或体检失败（格式不受支持/超上限/像素超限）
+// 返回空串——上传照常成功，read_image 仍是看图兜底。
+func (a *App) userImageEnvForUpload(abs string, size int64) string {
+	if size > attachmentMaxInputBytes {
+		return ""
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return ""
+	}
+	mt := sniffImageMediaType(raw)
+	if mt == "" {
+		return ""
+	}
+	att, err := a.storeAttachment(raw, mt)
+	if err != nil {
+		return ""
+	}
+	return "\n" + imageEnvelope(att, filepath.ToSlash(abs))
 }
 
 // landUploadNote 已删除：上传注记不再作为独立消息落库，一律随上传响应返回，

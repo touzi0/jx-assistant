@@ -683,13 +683,19 @@ func mcpImagesEnvelope(app *App, images []mcpImage) string {
 // inlineImagesForRequest 是发给模型前的最后一步变换：当前模型支持视觉时，
 // 把历史里工具结果携带的图片信封内联为 user 角色的 base64 内容块
 // （紧跟该步全部工具结果之后；部分兼容端不接受 tool 角色直接携带图片）；
+// **用户消息文本里的信封（上传图片的注记）就地升级为多模态消息**——图片
+// 随这条消息直接发给模型，跟文字消息同权，模型不必再调 read_image 看图；
 // 消息 content 里直接躺着的多模态 image_url 块（历史消息形态）也在这里过
 // 预算闸门（gateMultipartImages）——进请求体的视觉内容没有例外。
-// 纯文本模型原样返回——信封文本本身就是对图片的描述。超过单次张数上限的
-// 图片留在信封里不内联（最老的先被卸载）；超预算又缩不动的也不内联。
+// 纯文本模型把用户消息里的信封换成「路径 + 看不了图」说明（noteUserImages）：
+// 模型仍知道图在哪、可自己调 read_image/OCR，或提示用户换模型。超过单次张数
+// 上限的图片留在信封里不内联（最老的先被卸载）；超预算又缩不动的也不内联。
 func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Message {
-	if app == nil || !target.SupportsImages {
+	if app == nil {
 		return msgs
+	}
+	if !target.SupportsImages {
+		return noteUserImages(msgs)
 	}
 	out := make([]Message, 0, len(msgs)+2)
 	var pending []ContentPart
@@ -705,6 +711,11 @@ func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Messag
 			flush()
 			if m2, changed := gateMultipartImages(app, m, &inlined); changed {
 				m = m2
+			}
+			if m.Role == "user" {
+				if m2, changed := inlineUserImages(app, m, &inlined); changed {
+					m = m2
+				}
 			}
 			out = append(out, m)
 			continue
@@ -734,4 +745,112 @@ func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Messag
 	}
 	flush()
 	return out
+}
+
+// inlineUserImages 把 user 消息（含 aiuser/派发附件）文本里的图片信封就地升级
+// 为多模态内容块：文本块在前（信封行换成一交代行），图片块随后——图片随这条
+// 消息直接发给模型。进不了请求的图（超单次张数上限、缩不动/读不到）信封行换
+// 成失败标注，不能让模型以为它「看过」。张数与工具信封内联共用同一个计数
+// （attachmentMaxPerRequest）。落库形态不变（含信封的文本），每次请求组装时
+// 动态升级——压缩、历史回看、判重等落库链路全部走既有文本口径。
+func inlineUserImages(app *App, m Message, inlined *int) (Message, bool) {
+	s, ok := m.Content.(string)
+	if !ok || !strings.Contains(s, "<image attachment=") {
+		return m, false
+	}
+	locs := imageEnvelopeRe.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return m, false
+	}
+	var txt strings.Builder
+	var imgs []ContentPart
+	last := 0
+	for _, loc := range locs {
+		if loc[0] > last {
+			txt.WriteString(s[last:loc[0]])
+		}
+		last = loc[1]
+		tag := s[loc[0]:loc[1]]
+		switch {
+		case *inlined >= attachmentMaxPerRequest:
+			txt.WriteString(fmt.Sprintf("（第 %d 张图超出单次内联张数上限（%d），本次没有发给你；需要看内容请让用户分批发送）", *inlined+1, attachmentMaxPerRequest))
+		default:
+			data, mt, ok := app.inlineSized(s[loc[2]:loc[3]])
+			if !ok {
+				txt.WriteString(userImageFailNote(tag))
+				continue
+			}
+			txt.WriteString("（这张图片已随本条消息直接发给你）")
+			imgs = append(imgs, ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: dataURL(mt, data)}})
+			*inlined++
+		}
+	}
+	txt.WriteString(s[last:])
+	parts := make([]ContentPart, 0, len(imgs)+1)
+	parts = append(parts, ContentPart{Type: "text", Text: txt.String()})
+	parts = append(parts, imgs...)
+	m.Content = parts
+	return m, true
+}
+
+// userImageFailNote 用户消息里进不了请求的图的占位说明（对齐 inlineFailNote
+// 口径）：给回看通道（附件库路径或信封里的源路径），不让模型以为它「看过」。
+func userImageFailNote(tag string) string {
+	ref := "data/attachments/" + firstSegment(imgEnvAttRe, tag)
+	if p := firstSegment(imgEnvPathRe, tag); looksLikeFilePath(p) {
+		ref = p
+	}
+	return fmt.Sprintf("（这张图超出模型单图预算且无法本地压缩（格式或像素超限），本次没有发给你；需要看内容时用 read_image 读取 %s，或改用 OCR 识别文字）", ref)
+}
+
+// looksLikeFilePath 判断信封 path 属性是不是一个像路径的值（MCP 信封的
+// path 是「MCP 工具返回」这类说明文字，不是路径）。
+func looksLikeFilePath(p string) bool {
+	return p != "" && (strings.ContainsAny(p, `/\`) || strings.Contains(p, "."))
+}
+
+// noteUserImages 纯文本模型的用户消息信封处理：图片本体发不了（模型不认
+// image_url 块），信封换成「文件地址 + 看不了图」说明行——模型知道有图、
+// 在哪，需要看内容时自己调 read_image/OCR，或提示用户换用支持视觉的模型。
+// 其余消息原样不动（工具结果信封保持原样，read_image 的 inlineNote 已交代
+// 「当前模型不支持图片」）。
+func noteUserImages(msgs []Message) []Message {
+	out := msgs
+	touched := false
+	for i, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		m2, changed := noteUserEnvelopes(m)
+		if !changed {
+			continue
+		}
+		if !touched {
+			out = make([]Message, len(msgs))
+			copy(out, msgs)
+			touched = true
+		}
+		out[i] = m2
+	}
+	return out
+}
+
+// noteUserEnvelopes 单条消息的信封 → 说明行替换（noteUserImages 的单条版）。
+func noteUserEnvelopes(m Message) (Message, bool) {
+	s, ok := m.Content.(string)
+	if !ok || !strings.Contains(s, "<image attachment=") {
+		return m, false
+	}
+	replaced := imageEnvelopeRe.ReplaceAllStringFunc(s, func(tag string) string {
+		ref := "data/attachments/" + firstSegment(imgEnvAttRe, tag)
+		if p := firstSegment(imgEnvPathRe, tag); looksLikeFilePath(p) {
+			ref = p
+		}
+		return fmt.Sprintf("（收到用户发来的图片，文件位于 %s；当前模型不支持直接看图——需要看内容时用 read_image 读取该文件或改用 OCR，或让用户换用支持视觉的模型）", ref)
+	})
+	if replaced == s {
+		return m, false
+	}
+	m.Content = replaced
+	return m, true
 }

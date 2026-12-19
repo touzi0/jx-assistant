@@ -30,8 +30,9 @@
 # 不支持则自动退回单线程（curl 自带进度条）。
 
 # 默认下载地址：由发布流程随每个最小包更新（--url 可覆盖）
-# 当前指向：mac-20261214-1（20261214-1 最小包，17.9 MB，含轻量组件）
-DEFAULT_URL="https://jxaizz.com:3000/admin/jx-assistant/releases/download/mac-20261214-1/%E5%9D%9A%E7%A5%A5%E6%95%B0%E5%AD%97%E5%8A%A9%E7%90%86-mac-arm64-20261214-1-minimal.dmg"
+# 当前指向：mac-20261216-1（20261216-1 最小包，18.0 MB，含轻量组件；本版含
+# mac 操作录制器与浏览器三缺口修复：远程画面镜像 / 只读运行时兜底 / ClickAt 越界校验）
+DEFAULT_URL="https://jxaizz.com:3000/admin/jx-assistant/releases/download/mac-20261216-1/%E5%9D%9A%E7%A5%A5%E6%95%B0%E5%AD%97%E5%8A%A9%E7%90%86-mac-arm64-20261216-1-minimal.dmg"
 
 # ── 基础设施 ─────────────────────────────────────────────────────
 PKG_NAME="坚祥数字助理"

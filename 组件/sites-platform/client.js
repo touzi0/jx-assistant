@@ -26,7 +26,7 @@
   /* ---------- DOM 注入（HTML 原样来自原 index.html） ---------- */
 
   function injectDOM() {
-    // 侧栏入口：向底部插槽申请一个条目（order 3，排在回收站 1、企业技能包 2 之上）。
+    // 侧栏入口：向底部插槽申请一个条目（order 3，排在回收站 1、企业技能库 2 之上）。
     // 骨架、排序、电脑竖排 / 手机三列网格全归插槽——见 app-core.js 的 JX.slot 与
     // AGENT.md「界面插槽」。标签交给插槽包成 .foot-btn-label（裸文本节点拿不到
     // 手机端"最多两行、超出裁断"的规则，会被挤成竖排）
@@ -122,7 +122,7 @@
     let cfg = null;
     try { cfg = await api('/api/market'); } catch (e) {}
     if (!(cfg && cfg.configured)) {
-      alert('还没配置企业技能包 / 工作流 / 企业小程序地址：请到 设置 · 网络访问 填服务器地址（如 https://jxaizz.com:2227），技能市场与企业小程序同一台服务端。');
+      alert('还没配置企业技能库 / AI 标准流程 / 企业小程序地址：请到 设置 · 网络访问 填服务器地址（如 https://jxaizz.com:2227），技能市场与企业小程序同一台服务端。');
       if (typeof openSettings === 'function') openSettings('network');
       return;
     }
@@ -144,7 +144,7 @@
     if (!marketLive) {
       urlHtml =
         '<div class="set-field">' +
-        '<div class="sf-label">企业技能包 / 工作流 / 企业小程序地址</div>' +
+        '<div class="sf-label">企业技能库 / AI 标准流程 / 企业小程序地址</div>' +
         '<input id="set-market-url" class="pf-input" placeholder="https://jxaizz.com:2227" autocomplete="off" spellcheck="false">' +
         '<p class="sf-desc">企业小程序（与技能市场同一台服务端）：填服务器地址即可（https://域名或IP:端口），/sites 等路径后缀由程序自动拼；改动即时生效。</p>' +
         '</div>';
@@ -199,7 +199,7 @@
   function init() {
     injectDOM();
     if (legacyHost) return; // 让位形态：老前端的按钮/视图/window 接口全在场，本组件不注入不覆盖
-    if (btnEl) btnEl.onclick = () => { // 与企业技能包 / 工作流同款 toggle：开着再点关闭，关着点开
+    if (btnEl) btnEl.onclick = () => { // 与企业技能库 / AI 标准流程同款 toggle：开着再点关闭，关着点开
       if (sitesViewOpen()) { closeSites(); return; }
       openSitesPlatform();
     };

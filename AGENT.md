@@ -214,6 +214,23 @@ Python 依赖按「谁用谁带走」归位，禁止混装：
   「文字回看」一律把信封换成引用标注**（`replaceImageEnvelopes`），不带原图；
   网关 413 与带图的 400/415/422 不重试、报错条带图片线索。本机复现时四个视觉
   模型都吞下了 8MB 请求——拒收是那台机器的网关/模型特有的，所以闸门必须在本端。
+- **用户上传的图片随消息直接进上下文**（2026-12-19 用户需求：「发图得像发话
+  一样直接进上下文，别再让模型调一次看图工具」）：上传的文件是图片时，
+  `handleUpload`（multipart）与 `registerUploadPath`（路径型/派发附件）在
+  【文件上传】注记尾部追加一行图片信封（同一张图入附件库，**入库即过
+  fitForInline 体检**——闸门铁律在用户图上同样生效；入库失败静默降级为普通
+  文件注记，read_image 兜底）。请求组装时 `inlineImagesForRequest` 把 user
+  消息（含 aiuser/派发附件）文本里的信封**就地升级**为多模态 `[text,
+  image_url]`（张数与工具信封共用 `attachmentMaxPerRequest`；进不了请求的
+  换失败标注），模型不调 read_image 就能看图；纯文本模型不发图片块，信封换
+  成「文件位于 <路径>；当前模型不支持直接看图——用 read_image 读取或换用
+  支持视觉的模型」的说明行。落库形态不变（含信封的文本），压缩链路天然
+  衔接：规则压缩 `compactOne` 对 user 文本同样 `stripImageEnvelopes`（已压缩
+  的图退场、未压缩的继续内联），模型摘要与主循环同源同闸门；
+  `estimateTokens` 对 image_url 块按 base64×0.125 计入（自动压缩判定与面板
+  同源）。前端用户气泡把信封行渲染成缩略图（`appendBubbleImages`），不露
+  XML。工具结果信封（read_image/MCP 截图）维持原路径不动——量大，仍由
+  「紧跟工具消息的独立 user 消息」承载。
 
 ### 远程访问形态（手机/外部电脑访问家端）的四条铁律（2026-11-27 事故沉淀）
 
@@ -320,7 +337,7 @@ android/other/无后缀文件），构建脚本零改动。拆包（建 android/
 | 命令沙箱 | `sandbox_windows.go`(+`_stub`) / `sandbox_linux.go`(+`_stub`) + `sandbox.go` 分派 | android 分支：无 OS 沙箱、直接执行，隔离由应用沙箱承担 |
 | 沙箱审计 | `sandbox_audit_windows.go` / `_other.go` | 常驻 ACE/密级标签仅 Windows，其余恒空 |
 | 电脑操控 | `tool_computer_windows.go` / `_other.go` | 仅 Windows，其余注册时报错 |
-| 演示记录器（界面名「操作录制器」） | `recorder_windows.go` / `_other.go`（定义在 `recorder.go`，跨平台） | 归用户直控（创建技能模式的专用录制按钮 + 其余模式的加号菜单「操作录制器」挂出的录制胶囊 → `/api/demo-record/*` 端点，模型无录制工具、补转也不加工具，只在提示词里提醒可用语音组件的识别脚本）；仅 Windows 有真实现（全局钩子+截屏+waveIn 录音+VAD 分段随录随转，停录不等识别），其余报「不支持」 |
+| 演示记录器（界面名「操作录制器」） | `recorder_windows.go` / `recorder_darwin.go` / `_other.go`（定义在 `recorder.go`，跨平台；mac 三个采集层经 `macapp` 的 cgo 桥 `recorder_darwin.go`+`recorder_cb_darwin.go`，无 cgo 桩 `recorder_nocgo_darwin.go`） | 归用户直控（创建技能模式的专用录制按钮 + 其余模式的加号菜单「操作录制器」挂出的录制胶囊 → `/api/demo-record/*` 端点，模型无录制工具、补转也不加工具，只在提示词里提醒可用语音组件的识别脚本）；Windows 与 macOS 有真实现（Windows：全局钩子+BitBlt 截屏+waveIn 录音+VAD 分段随录随转；mac：CGEventTap 键鼠+ScreenCaptureKit/dlsym CGWindowListCreateImage 截屏+AVAudioEngine 录音，起录前三查 辅助功能/屏幕录制/麦克风，缺任一返回可读错误指路），其余平台报「不支持」 |
 | 进程退出信号 | `pdeathsig_android.go` / `_other.go` | android 用 PR_SET_PDEATHSIG |
 | sqlite 兼容 | `sqlite_android_amd64.go` / `sqlite_android_stub.go` | 仅 android/amd64 打 seccomp 补丁 |
 | 手机操控工具 | `tool_device_android.go` / `_other.go` | 仅安卓注册 device_*/adb_*（三件套，见 android/README.md）；桥端点 device_bridge.go 全平台编译（无壳轮询自然空闲） |
@@ -1664,17 +1681,26 @@ user/ 下误发副本，市场记账在的跳过；经迁移任务 20261030.purg
 
 **创建技能模式（`skill-create`）**——技能的生产端：用户演示操作（或直接派活
 让 AI 探路），AI 观察学习后写成 SKILL.md 并注册进 `技能/user/`。闭环三件套：
-①**演示记录器**（`recorder.go` 定义 + `recorder_windows.go` 实现，纯 syscall
-无 cgo）：用户点输入框旁的录制按钮起录（`POST /api/demo-record/start`，模型
+①**演示记录器**（`recorder.go` 定义 + `recorder_windows.go` / `recorder_darwin.go`
+实现，Windows 纯 syscall 无 cgo、mac 走 `macapp` 的 cgo 桥）：用户点输入框旁
+的录制按钮起录（`POST /api/demo-record/start`，模型
 不持有录制工具；**其他模式从加号菜单「操作录制器」挂出录制胶囊起录**，同一端点
 同一套材料，任何模式的本地会话与首页都能录——不在创建技能模式录的东西同样
-到达模型，模型按用户当时的要求分析即可，不一定是做技能）——WH_MOUSE_LL/WH_KEYBOARD_LL 全局钩子
+到达模型，模型按用户当时的要求分析即可，不一定是做技能）——Windows 用
+WH_MOUSE_LL/WH_KEYBOARD_LL 全局钩子
 （回调只投递 channel，慢活全在 worker；带 LLMHF_INJECTED 标记的自家
-computer_* 注入事件被过滤）在每次点击、回车/Tab、窗口切换时截屏（复用
-BitBlt 截屏、逐字节去重、上限 400 张），连续打字聚合成 text 事件（组合键
-还原成 Ctrl+S / Alt+F4 / Win+E / Shift+Tab 整键记录，修饰键认主码+左右码、
-同名 400ms 去重；中文输入法只记原始按键，上屏结果以截图为准），
-waveIn 缓冲采集全程录 16kHz 单声道 16bit PCM（无麦克风自动降级）；
+computer_* 注入事件被过滤）；mac 用 CGEventTap（ListenOnly 专用线程 runloop，
+修饰键从 flagsChanged 还原成「VK+Up」走与 Windows 同款的 worker 状态机，注入
+事件按来源进程/来源状态过滤）。两平台都在每次点击、回车/Tab、窗口切换时截屏
+（Windows BitBlt、mac ScreenCaptureKit 优先+dlsym CGWindowListCreateImage 兜底；
+逐字节去重、上限 400 张），连续打字聚合成 text 事件（组合键
+还原成 Ctrl+S / Cmd+F4 / Win+E / Shift+Tab 整键记录，修饰键认主码+左右码、
+同名 400ms 去重；中文输入法只记原始按键，上屏结果以截图为准；mac 的按键字符
+经 UCKeyTranslate 按当前键盘布局翻译、滚轮事件同向 400ms 合并——触控板成串
+小增量不刷屏），全程录音（Windows waveIn；mac AVAudioEngine→Go 降混重采样）
+16kHz 单声道 16bit PCM（无麦克风自动降级；**mac 起录前三查权限**：辅助功能/
+屏幕录制/麦克风，缺任一返回可读错误指路 系统设置→隐私与安全性，麦克风未确认
+时起录触发系统弹窗——权限项已接进 permguide 引导卡与设置页）；
 停录（按钮 / `POST /api/demo-record/stop`；桌面退出有 `recorderShutdown`
 兜底：保音频、生成 INDEX）收录成 `工作区/演示记录/record-<时间戳>/{NNN.png,
 events.jsonl, audio.wav, 讲解.srt, INDEX.md}`——INDEX.md 是时间线对照表（事件↔截图↔
@@ -1684,9 +1710,11 @@ events.jsonl, audio.wav, 讲解.srt, INDEX.md}`——INDEX.md 是时间线对照
 到达模型——首页没开会话时录的也跟着第一条消息走（旧版往会话落一行注记：
 折叠成一行没人看见，首页更是无处可落）；建技能会话时若工作区
 已有材料则注入清单通知（`recorderRecentDirs`，首页「先录后聊」的入口）。
-事件毫秒时间轴与录音/字幕同源（都取 time.Since(start)），天然对齐。仅
-Windows 真实现，其他平台空桩报「不支持」（status 端点与环境快照提前公告，
-模型引导用户口述替代）。②**随录随转（本地语音转写）**：录制期间同一路
+事件毫秒时间轴与录音/字幕同源（都取 time.Since(start)），天然对齐。Windows
+与 macOS 桌面（带壳构建）有真实现，mac 无壳构建（CGO_ENABLED=0）与其余
+平台空桩报「不支持」（status 端点与环境快照提前公告，
+模型引导用户口述替代）。mac 特有盲区：Secure Input（密码框聚焦）时键盘
+事件不进 tap，worker 探测到就记 note 事件如实说明。②**随录随转（本地语音转写）**：录制期间同一路
 PCM 喂 VAD 停顿分段——分段语义与语音组件听写线（组件/voice/client.js
 makeLocalRec）逐常量对齐：350ms 起效 / 3 秒尾静音定稿 / 18 秒强制切段 /
 静音垫 1.5 秒上限，能量判据 rms > max(0.008, 底噪×3.5)、底噪自适应。定稿段
@@ -1815,6 +1843,11 @@ embeddable，约 11MB + 清华镜像装 wheel），此后离线可用；装配�
   为此 `GET /delivery/download` 的放行范围从 deliveries 扩到 uploads 登记表
   （`sessionFileRegistered`：两侧经 resolve 归一后比对）。工作区副本路径从注记
   文本的固定短语后取（`uploadNotePath`）——**后端上传注记文案改了要同步它**。
+  **旧交付卡的文件被改名/删除后**（2026-12-15 老板报「电脑浏览器下载工艺笔记报 404」：
+  记录里的 `立板B-加工工艺.csv` 三天前已改名 `立板B-工艺笔记.csv`，PDF 路径没变所以正常）
+  下载端**找同会话登记里唯一的改名继任**（`findRenamedDelivery`：同目录、同扩展名、
+  文件名第一个 `-`/`_` 之前的系列名相同且候选恰好一个）顶上，文件名按继任者真实名；
+  找不到或多候选不瞎猜，回带原因文案的 404（前端下载错误一并显示后端 error 文案）。
   aiuser（派发任务书）里的附件块不挂：文件登记在子会话名下，按本会话工作区
   解析会开错文件。交付的【交付结果】注记同时收成折叠行（相邻几条并一行，
   抬头即成功/失败，`deliveryNotesRow`；规范 §3 `dnotes`）。
@@ -1847,7 +1880,7 @@ embeddable，约 11MB + 清华镜像装 wheel），此后离线可用；装配�
 
 **组件三形态与开发方针（硬规矩，详见《组件/README.md》）**：①纯浏览器半边
 （默认，新增组件一律优先）；②宿主半边·存量套皮（todo/git 面板/危险命令护栏/
-企业技能包市场/企业小程序——后端是深度耦合主程序状态的内置功能，认定不可
+企业技能包市场（界面叫法「企业技能库 / AI 标准流程」，组件 skill-market）/企业小程序——后端是深度耦合主程序状态的内置功能，认定不可
 拆，仅维护不再新增；skill-market 与 sites-platform 是开源前从本体抽出的，
 后端 /api/market 与 /sites 代理保留、入口随组件开关）；③宿主
 半边·自包含 worker（目标形态，voice 是样板：worker+模型自包含于组件目录、
@@ -2370,7 +2403,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `brand_sync.go` / `brand_sync_test.go` | 品牌下发客户端半边（服务端 jxaiserver brand.go → /announce.brand）：LOGO 与界面文字（侧栏/首页 hero/title）由服务端管理页统一配置，**客户端无配置入口**只消费；缓存于 `data/brand/`（brand.json + logo.png），渲染全程读本地（`/logo.png` 路由优先本地缓存图、`GET /api/brand` 出文字、前端 brand 事件刷新）；**LOGO 按 logoHash 比对只在该换时下载一次**（流量硬口径），nil（老服务端）不动本地，hash 空回退内置默认。**设置·关于页不参与品牌**（2026-11-19 用户口径：关于页是软件自身基础信息，名称写死软件正式名「坚祥数字助理」（exe/包名「AI数字助理」是打包名、互不跟随）、LOGO 走 `GET /logo-default.png` 只出内置默认图，applyBrandTexts 不覆盖） |
 | `migrations.go` / `migrations_test.go` | 迁移机制（Flyway 式）：版本化一次性任务 + 执行账本 `技能/.migrations.json`（id→执行时刻）。一次性动作（清理误发文件、目录搬家……）往 `appMigrations` 清单**尾部**追加条目，NewApp 启动时跑：执行过记账永不再跑，失败记日志不记账下次重试，不阻断启动。id 规范「日期.短名」；任务体尽力而为（小失败内部消化、返回 nil 即记账；SkillsDir 等基础设施错误才返回 error）。**账本必须与清理对象同域**：技能目录是程序目录域（开发版/隔离实例各有 dataDir 却共用一个技能目录），账本放数据目录会让每个新实例首跑重炒一遍（2026-11-09 事故：隔离实例重跑清理，删了市场正式安装的 4 个技能）；旧位置 `data/migrations.json` 只读合并、升级首跑自动搬进新账本。首个收编条目：泄漏技能清理与内置技能搬家（此前是「每次启动全量扫描、靠自身幂等」的散装自愈）。数据库 schema 迁移另有一套（store.go 的 migration，管 SQLite），两者各管各的域。**开发实例兜底闸 `JX_SKIP_MIGRATIONS`**：环境变量非空即整体跳过迁移（不读不写账本、不碰技能目录），开发启动脚本（并行/录屏演示/rebuild-engine/Electron）默认注入 =1，正式版不设、行为不变。**旧二进制归档警告（2026-11-14）**：曾存在于仓库根的 `jx-assistant.exe`（2026-11-05 12:45 版）与 `坚祥数字助理GO.exe.prev`（10-31 版）是**不含账本同域修复的旧逻辑二进制**，已归档至 `D:\智能体工作区\数字助理GO\obsolete\`（Windows 机器路径），**禁止再启动**——被配临时 dataDir 拉起会在技能目录重跑三条迁移并删技能（2026-11-12 promo 实证；启动脚本均已加二进制防旧自检） |
 | `market_publish.go` / `market_publish_test.go` / `market_publish_meta_test.go` / `market_publish_ref_test.go` | 市场·发布（**先装后传**，技能/组件/插件三类）：发布已装到本机的东西——技能（`技能/user/`）沿用 inspectSkillZip/rewriteSkillZip 校验链与元信息回退链（id 候选含中文→英文词表 `skillIDFromChinese`，词表只在 Go 一份），id/版本可表单改写；组件（仅用户组件，内置拒收）与 Claude 插件（claude-plugins 缓存根）的 id/版本锁定为包内清单值（manifest.json / plugin.json——市场条目 id 与安装键、已装判定全锚它们）且与市场在架同版本时拒收（内容有变化必须升号），打包剔除运行时产物/用户数据（`publishSkip*`：webview2-profile、node_modules、`__pycache__`、history、config.json 凭据、日志等，剔除清单回显前端）；流式转发服务端用户端点 `/api/market/publish`，服务端开审核时的 pending+message 原样透传（弹「等待管理员审核」）；`GET /api/market/publish-meta?type=…` 给弹层预填；下架走 `/api/market/unpublish`——**归属校验与「挪进服务端回收站」都在服务端**，客户端只发消息（本地姓名比对只是按钮显隐的 UX） |
-| `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）/ 模型工具 |
+| `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）；**定时一次的任务执行成功即自动归档进「已完成」（AutoDone 标记来源、可重新打开；失败与重复类/手动待办不自动）** / 模型工具 |
 | `gitpanel.go`（+`gitpanel_windows.go`/`_other.go`） | Git 面板（组件 `git-panel` 的宿主半边）：仓库扫描、porcelain/图谱/分支解析、暂存/提交（白名单 argv 直调 git，永不过 shell） |
 | `gittools.go` | git_sync 模型工具（组件 `git-panel`）：与面板共用 gitSync 执行缝的宿主通道远程同步，绕开沙箱内远程 git 必败的限制（背景与实测见《Git远程同步工具-改动说明.md》） |
 | `server.go` | 路由、聊天 SSE、全局事件流、压缩接口、插件注入、内嵌前端 |

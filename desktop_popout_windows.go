@@ -54,18 +54,24 @@ const (
 )
 
 var (
-	popoutMu                   sync.Mutex
-	popoutBySid                = map[string]*popoutWnd{} // 会话 id → 窗口：同一会话只开一扇，再开＝唤到前台
-	procPopoutGetSystemMetrics = windows.NewLazySystemDLL("user32.dll").NewProc("GetSystemMetrics")
+	popoutMu                    sync.Mutex
+	popoutBySid                 = map[string]*popoutWnd{} // 会话 id → 窗口：同一会话只开一扇，再开＝唤到前台
+	procPopoutGetSystemMetrics  = windows.NewLazySystemDLL("user32.dll").NewProc("GetSystemMetrics")
+	procPopoutEnumWindows       = windows.NewLazySystemDLL("user32.dll").NewProc("EnumWindows")
+	procPopoutIsWindow          = windows.NewLazySystemDLL("user32.dll").NewProc("IsWindow")
+	procPopoutThread32First     = windows.NewLazySystemDLL("kernel32.dll").NewProc("Thread32First")
+	procPopoutThread32Next      = windows.NewLazySystemDLL("kernel32.dll").NewProc("Thread32Next")
+	procPopoutSnapshot          = windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateToolhelp32Snapshot")
 )
 
 // popoutWnd 一扇独立窗口的登记项。hwnd=0 表示线程还在建窗（占位登记：并发点两次
-// 「在新窗口打开」不会开两扇）；thread 是它自己的 UI 线程（当前没有跨线程投递的
-// 需要，留给排查）。
+// 「在新窗口打开」不会开两扇）；thread 是它自己的 UI 线程；browserTid 是它的
+// Chromium 浏览器界面线程（关窗收尾摘输入队列挂靠要用——见 popoutAfterClose）。
 type popoutWnd struct {
-	sid    string
-	hwnd   uintptr
-	thread uint32
+	sid        string
+	hwnd       uintptr
+	thread     uint32
+	browserTid uint32
 }
 
 // popoutURL 独立窗口导航地址：同一套前端 + 指定会话 + 桌面形态 + popout 标记。
@@ -161,10 +167,20 @@ func runPopoutThread(a *App, sid, sessTitle string, x, y int, dpr float64) {
 		if !center {
 			popoutPlace(hwnd, x, y, dpr)
 		}
+		// 记下本窗口 Chromium 的浏览器界面线程（Embed 在 NewWithOptions 里同步完成，
+		// 此刻 Chrome_WidgetWin_1 已在窗口树下；个别慢机最多再等 2 秒）。关窗收尾要
+		// 从它身上摘输入队列挂靠——2026-12-17 复盘：挂靠对象就是这条线程，拿错对象
+		// 摘不掉（详见 popoutAfterClose）。
+		browserTid := webviewBrowserThread(hwnd)
+		for i := 0; browserTid == 0 && i < 20; i++ {
+			time.Sleep(100 * time.Millisecond)
+			browserTid = webviewBrowserThread(hwnd)
+		}
 		popoutMu.Lock()
 		if p, ok := popoutBySid[sid]; ok {
 			p.hwnd = hwnd
 			p.thread = windows.GetCurrentThreadId()
+			p.browserTid = uint32(browserTid)
 		}
 		popoutMu.Unlock()
 		log.Printf("[独立窗口] 已打开会话 %s（窗口 %#x）", sid, hwnd)
@@ -176,46 +192,106 @@ func runPopoutThread(a *App, sid, sessTitle string, x, y int, dpr float64) {
 		w.Run()
 		detachNavGuard(wv, guard)
 		releaseWebViewController(w)
-		revived, left := popoutAfterClose()
+		revived, left := popoutAfterClose(browserTid)
 		log.Printf("[独立窗口] 已关闭会话 %s（窗口 %#x）：输入队列复位=%v，线程离开共用输入状态=%v", sid, hwnd, revived, left)
 	})
 }
 
 // popoutAfterClose 独立窗口的窗口与控制器都没了、本线程即将回到空闲（不再取消息）
 // 时的收尾。2026-12-06/07「关掉独立窗口后主窗口与托盘全点不动」的根因与修法都在
-// 这里，隔离实例上稳定复现并逐条验证过：
+// 这里：
 //
 //  1. 输入队列复位（pqReviveIfIdle，见 desktop_windows.go）。独立窗口作为活动窗口被
 //     销毁后，主界面这条输入队列的活动窗口会指向别的程序的前台窗口或为空且不再
 //     自愈——此后用户点击主窗口、托盘置前、Alt+Tab 一概不生效，页面却照常刷新。
 //     本线程此刻还在队列里，由它（或随后主界面线程收到 wmAppPopoutClosed 时）把
 //     主窗口设回活动窗口即可恢复。
-//  2. 把本线程从与 WebView2 浏览器界面线程共用的输入状态里摘出来。嵌入 WebView2 时
+//  2. 把本线程从与 WebView2 浏览器界面线程共用的输入状态里摘出去。嵌入 WebView2 时
 //     它把宿主线程和浏览器界面线程绑在一起（键状态/活动窗口/焦点共用），窗口关掉后
 //     这层绑定并不随之解除；而本线程马上回到 Go 运行时的空闲线程池、再也不取消息。
-//     实测：一条这样挂着共用输入状态却不干活的线程留在队列里之后，再开独立窗口，
-//     主窗口就点不动（全新实例第一扇独立窗口一切正常，关过一扇再开就必现）。
+//     实测：一条这样挂着共用输入状态却不干活的线程留在队列里之后，主窗口的输入
+//     会整个失灵（用户实例 2026-12-17：连托盘菜单的模态循环都收不了摊）。
 //     摘出去之后它带着自己的一份空输入状态回池子，无害。
 //
+// 摘除的对象必须拿对（2026-12-17 复盘，f6161836de 修不透的原因）：独立窗口挂靠的
+// 是**主前端所在浏览器进程**的界面线程（两者共用同一 WebView2 profile）。而旧实现
+// 用 webviewBrowserThread(主窗口) 找摘除对象——它取「主窗口下第一个 Chrome_WidgetWin_1
+// 的线程」；右栏浏览器面板的 Chromium 也是主窗口的后代窗口，**面板在 Z 序顶上时取
+// 到的是面板的浏览器线程**（用户关独立窗口前正用着面板，必踩）。AttachThreadInput
+// 只对真正挂着的两个线程生效，摘错对象＝失败＝毒线程原样留在队列里（生产日志
+// left=false 与隔离实例复现互为印证）。修法：把候选伙伴凑成超集——主界面线程 +
+// 主窗口下**全部** Chromium 浏览器线程 + 本窗口自己的浏览器线程（建窗时已记下），
+// 每个都试一遍（两个方向都试，Chromium 内部挂靠方向不可知；没挂上的一律失败、
+// 无害），摘完复查，没摘净落一行「复发信号」日志。
+//
 // 返回：是否做了队列复位、是否成功摘出。
-func popoutAfterClose() (revived, left bool) {
+func popoutAfterClose(browserTid uintptr) (revived, left bool) {
 	mh := mainWndHwnd.Load()
 	if mh == 0 {
 		return false, false // 主窗口在热重启的重建间隙：新窗口建好后是全新的激活
 	}
 	revived = pqReviveIfIdle(mh)
 	self, _, _ := procGetCurrentThreadID.Call()
-	for _, t := range []uintptr{webviewBrowserThread(mh), procWindowThread(mh)} {
-		if t != 0 && t != self {
-			if r, _, _ := procAttachThreadInput.Call(self, t, 0); r != 0 {
-				left = true
-			}
+	candidates := popoutDetachPartners(mh)
+	if browserTid != 0 {
+		candidates = append(candidates, uint32(browserTid))
+	}
+	for _, t := range candidates {
+		if t == 0 || uintptr(t) == self {
+			continue
+		}
+		if r, _, _ := procAttachThreadInput.Call(self, uintptr(t), 0); r != 0 {
+			left = true
+		}
+		if r, _, _ := procAttachThreadInput.Call(uintptr(t), self, 0); r != 0 {
+			left = true
 		}
 	}
+	if !left {
+		// 摘无可摘不一定是失败：多扇独立窗口接连关闭时，先关那扇触发的 inputQueueHeal
+		// 可能已抢先几毫秒把本线程摘掉了（2026-12-17 压测实测：主线程侧「清出停车线程」
+		// 日志在前、本行在后，线程其实已经干净）。按本线程的实际状态判定，别按调用返回
+		// 值——已经干净的线程就不再喊「复发信号」。
+		if g, ok := popoutGUIThreadInfoOf(uint32(self)); ok && !popoutGtiBusy(g) {
+			left = true
+		}
+	}
+	if !left {
+		log.Printf("[独立窗口] 关窗收尾：未能从共用输入状态摘出（候选 %d 个全失败）——复发信号，配合 inputQueueHeal 观察主线程侧是否补摘",
+			len(candidates))
+	}
 	// 队列交给主界面线程后再确认一次（收尾次序由系统决定，两次都限定「没有自己的
-	// 活动窗口」才动手，重复无害）
+	// 活动窗口」才动手，重复无害；主线程侧另有 inputQueueHeal 兜底）
 	procPostMessageW.Call(mh, wmAppPopoutClosed, 0, 0)
 	return revived, left
+}
+
+// popoutDetachPartners 摘输入队列挂靠时的候选伙伴（超集，谁真挂过谁会摘成功，
+// 其余调用无害失败）：主界面线程 + 主窗口下全部 Chromium 浏览器线程（主前端与
+// 各右栏面板的——它们同属一条共用队列）+ 其他开着的独立窗口线程。须在独立窗口
+// 线程上调用（self 会被排除）。
+func popoutDetachPartners(mh uintptr) []uint32 {
+	self, _, _ := procGetCurrentThreadID.Call()
+	var out []uint32
+	seen := map[uint32]bool{}
+	add := func(t uintptr) {
+		if t != 0 && t != self && !seen[uint32(t)] {
+			seen[uint32(t)] = true
+			out = append(out, uint32(t))
+		}
+	}
+	add(procWindowThread(mh))
+	for _, t := range webviewBrowserThreads(mh) {
+		add(uintptr(t))
+	}
+	popoutMu.Lock()
+	for _, p := range popoutBySid {
+		if p.thread != 0 {
+			add(uintptr(p.thread))
+		}
+	}
+	popoutMu.Unlock()
+	return out
 }
 
 // procWindowThread 窗口所属线程 id（窗口已不在则为 0）。
@@ -228,26 +304,41 @@ var (
 	procPopoutEnumChildWindows = windows.NewLazySystemDLL("user32.dll").NewProc("EnumChildWindows")
 	procPopoutGetClassNameW    = windows.NewLazySystemDLL("user32.dll").NewProc("GetClassNameW")
 	popoutChildMu              sync.Mutex
-	popoutChildTid             uintptr
+	popoutChildTids            []uintptr
 	popoutChildCb              = windows.NewCallback(func(h, _ uintptr) uintptr {
 		var name [32]uint16
 		n, _, _ := procPopoutGetClassNameW.Call(h, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
 		if n > 0 && windows.UTF16ToString(name[:n]) == "Chrome_WidgetWin_1" {
-			popoutChildTid, _, _ = procGetWindowThreadProcessId.Call(h, 0)
-			return 0 // 找到即停
+			t, _, _ := procGetWindowThreadProcessId.Call(h, 0)
+			popoutChildTids = append(popoutChildTids, t)
 		}
-		return 1
+		return 1 // 全部收齐，不提前停：主窗口下有多个 Chromium（主前端 + 各右栏面板）
 	})
 )
 
-// webviewBrowserThread 宿主窗口里 WebView2 的浏览器界面线程（“Chrome_WidgetWin_1”
-// 子窗口所属线程）。独立窗口与主窗口共用同一个浏览器进程，拿到的是同一条。
-func webviewBrowserThread(host uintptr) uintptr {
+// webviewBrowserThreads 宿主窗口下**全部** WebView2 的浏览器界面线程（每个
+// “Chrome_WidgetWin_1” 后代窗口一条；主前端与各右栏面板各占一条——它们不共用
+// 浏览器进程，但都在同一条共用输入队列里）。摘挂靠的候选必须收全：旧实现只取
+// 第一个（Z 序相关、取到谁全看运气），面板在顶上时取错对象，摘除必失败——
+// 2026-12-17「关掉独立窗口后主程序卡死」修不透的根因（见 popoutAfterClose 注释）。
+// 独立窗口自己调用时（传独立窗口句柄）拿到它挂靠的那一条。
+func webviewBrowserThreads(host uintptr) []uintptr {
 	popoutChildMu.Lock()
 	defer popoutChildMu.Unlock()
-	popoutChildTid = 0
+	popoutChildTids = popoutChildTids[:0]
 	_, _, _ = procPopoutEnumChildWindows.Call(host, popoutChildCb, 0)
-	return popoutChildTid
+	out := make([]uintptr, len(popoutChildTids))
+	copy(out, popoutChildTids)
+	return out
+}
+
+// webviewBrowserThread 宿主窗口里第一个 WebView2 的浏览器界面线程（建窗登记
+// browserTid 用：独立窗口刚建好时窗口树下只有它自己的 Chromium，第一个就是它）。
+func webviewBrowserThread(host uintptr) uintptr {
+	if ts := webviewBrowserThreads(host); len(ts) > 0 {
+		return ts[0]
+	}
+	return 0
 }
 
 // popoutPlace 拖出松手处即新窗口左上角（夹进虚拟桌面，至少整扇窗落在屏内）。
@@ -302,6 +393,136 @@ func popoutUnregister(sid string) {
 	popoutMu.Lock()
 	delete(popoutBySid, sid)
 	popoutMu.Unlock()
+}
+
+// ---------- 输入队列卫生：停车线程清扫（inputQueueHeal） ----------
+
+// popoutThreadEntry 镜像 THREADENTRY32（Toolhelp 快照，x64 布局按声明序）。
+type popoutThreadEntry struct {
+	dwSize, cntUsage, th32ThreadID, th32OwnerProcessID, tpBasePri, tpDeltaPri, dwFlags uint32
+}
+
+// popoutThreadsOfProcess 进程的全部线程 id（Toolhelp 快照；一次几毫秒，只在
+// 关窗/托盘事件点用，不做轮询）。
+func popoutThreadsOfProcess(pid uint32) []uint32 {
+	const th32csSnapThread = 0x00000004
+	snap, _, _ := procPopoutSnapshot.Call(th32csSnapThread, 0)
+	if snap == 0 {
+		return nil
+	}
+	defer windows.CloseHandle(windows.Handle(snap))
+	var out []uint32
+	var te popoutThreadEntry
+	te.dwSize = uint32(unsafe.Sizeof(te))
+	r, _, _ := procPopoutThread32First.Call(snap, uintptr(unsafe.Pointer(&te)))
+	for r != 0 {
+		if te.th32OwnerProcessID == pid {
+			out = append(out, te.th32ThreadID)
+		}
+		r, _, _ = procPopoutThread32Next.Call(snap, uintptr(unsafe.Pointer(&te)))
+	}
+	return out
+}
+
+// popoutGUIThreadInfoOf 线程的输入队列状态（GUITHREADINFO 镜像与取法对齐
+// desktop_windows.go 的 pqReviveIfIdle，跨线程查询是官方用法）。
+func popoutGUIThreadInfoOf(tid uint32) (guithreadInfo, bool) {
+	var g guithreadInfo
+	g.cbSize = uint32(unsafe.Sizeof(g))
+	ok, _, _ := procGetGUIThreadInfo.Call(uintptr(tid), uintptr(unsafe.Pointer(&g)))
+	return g, ok != 0
+}
+
+func popoutGtiBusy(g guithreadInfo) bool {
+	return g.hwndActive != 0 || g.hwndFocus != 0 || g.hwndCapture != 0 || g.hwndMenuOwner != 0
+}
+
+// popoutOwnedTids 本进程所有顶级窗口的属主线程（拥有窗口 = 合法队列成员，
+// 一律不动）。回调必须是包级变量：NewCallback 的槽位是永久分配，函数内每次
+// 新建会泄漏。
+var popoutOwnedCb = windows.NewCallback(func(h, lp uintptr) uintptr {
+	var pid uint32
+	tid, _, _ := procGetWindowThreadProcessId.Call(h, uintptr(unsafe.Pointer(&pid)))
+	if pid == uint32(lp) {
+		popoutOwnedSet[uint32(tid)] = true
+	}
+	return 1
+})
+
+var popoutOwnedSet map[uint32]bool
+
+// inputQueueHeal 清扫「本进程里已停车（回 Go 空闲池、不再取消息）却仍挂着主界面
+// 共用输入队列的线程」。这是 2026-12-17「关掉独立窗口后主窗/托盘全卡死」的兜底
+// 半边（根因半边在 popoutAfterClose：关窗时把挂靠摘对对象）：毒线程未必只来自
+// 独立窗口——任何 AttachThreadInput（提醒抢前台、选文件夹对话框置前）意外泄漏
+// 都会留同款。识别签名收得很紧：**不拥有任何顶级窗口**（主 UI 线程、活着的独立
+// 窗口线程、全屏蒙层线程天然排除）**却报得出非空输入队列状态**（停在消息循环里
+// 的钩子线程状态为全空，天然排除）——正常使用下永远扫不到东西，零副作用。
+// 只在主 UI 线程的自然事件点调用（独立窗口关闭回报、托盘唤起、托盘菜单打开）：
+// 无定时器、无轮询、不是看门狗；队列已失灵时这些事件照常到达主线程（模态循环
+// 也泵投递消息，用户实例实测），所以卡死现场点一下托盘就能救回来。
+// 返回清出的线程数。
+func inputQueueHeal(actor string) int {
+	mainTid, _, _ := procGetCurrentThreadID.Call()
+	pid := uint32(windows.GetCurrentProcessId())
+	popoutOwnedSet = map[uint32]bool{uint32(mainTid): true}
+	_, _, _ = procPopoutEnumWindows.Call(popoutOwnedCb, uintptr(pid))
+	// 活着的独立窗口线程：正在泵消息的合法成员
+	popoutMu.Lock()
+	for _, p := range popoutBySid {
+		if p.thread != 0 && p.hwnd != 0 {
+			if alive, _, _ := procPopoutIsWindow.Call(p.hwnd); alive != 0 {
+				popoutOwnedSet[p.thread] = true
+			}
+		}
+	}
+	popoutMu.Unlock()
+
+	// 摘除候选伙伴：主界面线程 + 主窗下全部 Chromium 浏览器线程（谁真挂过谁成功）
+	var partners []uint32
+	if mh := mainWndHwnd.Load(); mh != 0 {
+		if t := procWindowThread(mh); t != 0 {
+			partners = append(partners, uint32(t))
+		}
+		for _, t := range webviewBrowserThreads(mh) {
+			if t != 0 {
+				partners = append(partners, uint32(t))
+			}
+		}
+	}
+
+	cleaned := 0
+	for _, tid := range popoutThreadsOfProcess(pid) {
+		if popoutOwnedSet[tid] {
+			continue
+		}
+		g, ok := popoutGUIThreadInfoOf(tid)
+		if !ok || !popoutGtiBusy(g) {
+			continue
+		}
+		// 毒线程（不拥有任何窗口却挂着共用输入状态）：逐个伙伴两个方向都试摘
+		detachedAny := false
+		for _, p := range partners {
+			if p == tid {
+				continue
+			}
+			if r, _, _ := procAttachThreadInput.Call(uintptr(tid), uintptr(p), 0); r != 0 {
+				detachedAny = true
+			}
+			if r, _, _ := procAttachThreadInput.Call(uintptr(p), uintptr(tid), 0); r != 0 {
+				detachedAny = true
+			}
+		}
+		if g2, ok2 := popoutGUIThreadInfoOf(tid); !ok2 || !popoutGtiBusy(g2) {
+			cleaned++
+			log.Printf("[输入队列] 清出停车线程 tid=%d（触发=%s，伙伴 %d 个，摘除=%v）——它曾挂着主界面的共用输入队列",
+				tid, actor, len(partners), detachedAny)
+		} else {
+			log.Printf("[输入队列] 停车线程 tid=%d 未能摘净（触发=%s，active=0x%x focus=0x%x）——复发信号，需排查",
+				tid, actor, g2.hwndActive, g2.hwndFocus)
+		}
+	}
+	return cleaned
 }
 
 // popoutActivate 已开的窗口唤到前台（还原 + 置前；被最小化过也能回来）。

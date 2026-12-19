@@ -1510,7 +1510,8 @@ func (a *App) handleBrowserState(w http.ResponseWriter, r *http.Request) {
 // 设计要点（人的意图）：
 //   - 懒截图：没人轮询就不截图——收起右栏/切走视图时零开销；
 //   - 内容指纹去重：页面静止时连续轮询只回 changed=false（几十字节），有
-//     变化才带整帧 WebP base64；
+//     变化才带整帧图像 base64（CDP 形态 WebP、mac 面板 PNG——mime 按数据
+//     字节识别，前端按 f.mime 自适应，两种形态零前端改动共享）；
 //   - 最小间隔节流：frameEvery 内的重复请求共享缓存帧，多客户端或异常高频
 //     请求都不会把 UI 线程的截图打满；
 //   - ver 用毫秒时间戳（JSON 的 float64 往返在 2^53 内精确）：浏览器真关闭
@@ -1566,7 +1567,7 @@ func (a *App) handleBrowserFrame(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"running": true, "ver": e.ver, "vw": st.VW, "vh": st.VH}
 	if e.ver != clientVer && len(e.data) > 0 {
 		resp["changed"] = true
-		resp["mime"] = "image/webp"
+		resp["mime"] = http.DetectContentType(e.data) // 按数据识别：CDP 形态 image/webp、mac 面板 image/png
 		resp["data"] = base64.StdEncoding.EncodeToString(e.data)
 	} else {
 		resp["changed"] = false
@@ -1574,9 +1575,10 @@ func (a *App) handleBrowserFrame(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// browserFrameCaptor 内嵌形态的可选帧截取（WebP q60，远程镜像专用——比
-// Screenshot 的 PNG 小一个量级，是 2fps 轮询下的带宽主力）。原生桌面面板
-// 与无头 chromedp 宿主实现（没有实现的形态由 handler 报「不支持」）。
+// browserFrameCaptor 内嵌形态的可选帧截取（远程镜像专用——比 Screenshot 的
+// PNG 优先压缩：CDP 形态走 WebP q60、mac 面板走 1x PNG，是 2fps 轮询下的带宽
+// 主力）。原生桌面面板与无头 chromedp 宿主实现（没有实现的形态由 handler 报
+// 「不支持」）。
 type browserFrameCaptor interface {
 	CaptureFrame() ([]byte, error)
 }

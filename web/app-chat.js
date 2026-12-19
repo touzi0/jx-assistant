@@ -937,7 +937,9 @@ function deliveryNotesRow(ms, seq) {
     head.appendChild(counts);
     const brief = document.createElement('span');
     brief.className = 'p-sub dn-brief';
-    brief.textContent = fails.length ? '：' + fails.map((x) => x.file || '（未知名）').join('、') : '';
+    // 失败文件名逐个掐（clipFileName 保后缀）：多文件串太长时 CSS 省略号截掉的
+    // 是尾部，前几个文件的后缀仍可辨；全文在 title 与展开正文里
+    brief.textContent = fails.length ? '：' + fails.map((x) => clipFileName(x.file || '（未知名）', 20)).join('、') : '';
     head.appendChild(brief);
   }
   head.title = '点开查看' + (single ? '完整说明' : '每条的完整说明') + '（从哪里移动到哪里 / 失败原因）';
@@ -2903,7 +2905,13 @@ window.jxShellSaveURL = async function (url, name) {
   let id = '';
   try {
     const r = await fetch(url, { credentials: 'same-origin' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) {
+      let t = '';
+      try { t = await r.text(); } catch (e) {}
+      let msg = t;
+      try { const j = JSON.parse(t); if (j && j.error) msg = j.error; } catch (e) {}
+      throw new Error('HTTP ' + r.status + (msg ? '：' + String(msg).slice(0, 200) : ''));
+    }
     id = br.beginDownload(name || '下载文件', r.headers.get('content-type') || '') || '';
     if (!id) throw new Error('手机壳无法创建下载');
     const CHUNK = 512 * 1024;
@@ -3003,7 +3011,16 @@ const dcStackRO = typeof ResizeObserver === 'function' ? new ResizeObserver((ent
     if (note) {
       const name = main.querySelector('.dc-name');
       const gap = parseFloat(getComputedStyle(main).columnGap) || 0;
-      const spare = main.clientWidth - name.scrollWidth - gap; // 文件名完整显示后剩下的宽
+      // .dc-name 是两段式 flex 容器（appendFileName），scrollWidth 只反映压缩后
+      // 的布局宽——完整名宽 = 主名内容宽（.nm-pre.scrollWidth，溢出部分照算）
+      // + 后缀布局宽（.nm-ext 不收缩，offsetWidth 即全宽）
+      let nameW = name.scrollWidth;
+      const np = name.querySelector('.nm-pre');
+      if (np) {
+        const nx = name.querySelector('.nm-ext');
+        nameW = np.scrollWidth + (nx ? nx.offsetWidth : 0);
+      }
+      const spare = main.clientWidth - nameW - gap; // 文件名完整显示后剩下的宽
       const minShow = (parseFloat(getComputedStyle(note).fontSize) || 13) * 2; // 至少摆得下两个字
       note.classList.toggle('hidden', spare < minShow); // 项目口径的隐身：.hidden = display:none !important
     }
@@ -3033,8 +3050,11 @@ function deliveryCard(dvs, sid, view) {
     main.className = 'dc-main';
     const nm = document.createElement('span');
     nm.className = 'dc-name';
-    nm.title = d.path;
-    nm.textContent = d.path.split('/').pop();
+    nm.title = d.path; // hover 看全名：title 挂完整路径（掐名只发生在显示文本上）
+    // 文件类型最优先（2026-12-17 用户口径）：clipFileName 掐到 40 码点保后缀，
+    // appendFileName 拆主名/后缀两段（.nm-pre 可省略/.nm-ext 不收缩）——窄屏
+    // 再压省略号也只落主名，.docx/.xlsx 任何宽度都露出
+    appendFileName(nm, clipFileName(speechFileName(d.path) || '交付文件', 40));
     main.appendChild(nm);
     if (d.note) {
       const note = document.createElement('span');
@@ -5853,7 +5873,16 @@ function renderDirList(entries) {
   const addRow = (e) => {
     const row = document.createElement('div');
     row.className = 'rm-entry' + (e.isDir ? '' : ' file');
-    row.innerHTML = (e.isDir ? folderSvg : fileSvg) + '<span>' + esc(e.name) + (e.isDir ? '/' : '') + '</span>';
+    if (e.isDir) {
+      row.innerHTML = folderSvg + '<span>' + esc(e.name) + '/</span>';
+    } else {
+      // 文件行走两段式（.rm-fname + appendFileName）：后缀（文件类型）不吞
+      row.innerHTML = fileSvg;
+      const sp = document.createElement('span');
+      sp.className = 'rm-fname';
+      appendFileName(sp, clipFileName(e.name, 26));
+      row.appendChild(sp);
+    }
     row.dataset.path = rmCurPath === '/' ? '/' + e.name : rmCurPath + '/' + e.name;
     list.appendChild(row);
   };
@@ -7789,12 +7818,20 @@ function splitQuoted(raw) {
 
 // 气泡正文渲染：附件块逐行渲染灰色附件行（与引用行同款：CSS 截断 + title 全文），
 // 引用块拆成灰色引用行（截断 + title 全文），正文里“引用N”与对得上号的文件标记
-// 渲染成灰色胶囊
+// 渲染成灰色胶囊；附件块里的图片信封行（上传图片的 <image attachment="…"/>）
+// 渲染成缩略图——用户在气泡里直接看到自己发的图，不是一行 XML
 function appendQuotedBody(b, raw, mdBody) {
   const qm = splitQuoted(raw);
   // 没有任何块：正文整段落位（普通消息走标记切段兜底，mdBody 时整段 MD 渲染）
   if (!qm) { appendBodyText(b, raw, [], [], mdBody); return; }
-  qm.attNotes.forEach((n) => {
+  // 信封行滤出来走图片渲染；文本注记留附件行（对号匹配只看文本注记）
+  const imgEnvs = [];
+  const textNotes = qm.attNotes.filter((n) => {
+    const m = /^<image\s+attachment="([^"]+)"[^>]*\/>\s*$/.exec(n);
+    if (m) { imgEnvs.push(m[1]); return false; }
+    return true;
+  });
+  textNotes.forEach((n) => {
     const line = document.createElement('span');
     line.className = 'msg-quote';
     // 【演示记录】注记一段录制一行、几百字：与引用行同款折叠——只露前 10 字，全文放
@@ -7808,6 +7845,7 @@ function appendQuotedBody(b, raw, mdBody) {
     if (!mdBody) bindUploadOpen(line, n);
     b.appendChild(line);
   });
+  if (imgEnvs.length) appendBubbleImages(b, imgEnvs);
   qm.quotes.forEach((q, i) => {
     const line = document.createElement('span');
     line.className = 'msg-quote';
@@ -7815,7 +7853,34 @@ function appendQuotedBody(b, raw, mdBody) {
     line.title = q;
     b.appendChild(line);
   });
-  appendBodyText(b, qm.rest, qm.quotes, qm.attNotes, mdBody);
+  appendBodyText(b, qm.rest, qm.quotes, textNotes, mdBody);
+}
+
+// 用户气泡里的图片缩略图（上传注记的信封行）：与工具卡片同款渲染（点击看
+// 原图、远程经隧道 blob 化），容器是气泡自己的横排小图（.msg-imgs）
+function appendBubbleImages(b, files) {
+  const box = document.createElement('div');
+  box.className = 'msg-imgs';
+  for (const f of files) {
+    const a = document.createElement('a');
+    const attURL = '/attachments/' + encodeURIComponent(f);
+    a.target = '_blank'; // 只给 Ctrl/中键「新标签打开」留的口子；普通点击由 app-imgview.js 拦下开页内预览层
+    a.title = '点击查看原图';
+    a.setAttribute('data-att', attURL); // 远程模式缩略图还没 blob 化时点了：预览层按它补取
+    const im = document.createElement('img');
+    im.className = 'msg-img';
+    im.loading = 'lazy';
+    im.alt = '图片附件';
+    if (window.JX_REMOTE) { // 远程模式：附件经隧道 blob 化后再上屏
+      JX_REMOTE.assetURL(attURL).then((u) => { a.href = u; im.src = u; });
+    } else {
+      a.href = attURL;
+      im.src = attURL;
+    }
+    a.appendChild(im);
+    box.appendChild(a);
+  }
+  b.appendChild(box);
 }
 
 // 正文渲染分流：mdBody=true（aiuser：任务书/派发回报/待办转交）时整段按
@@ -9456,7 +9521,8 @@ function attachCard(view, a) {
     : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
   const name = document.createElement('b');
   name.className = 'attach-name';
-  name.textContent = a.name;
+  // 与交付卡同一套（clipFileName + appendFileName）：后缀永不吞，超长掐中间
+  appendFileName(name, clipFileName(a.name, 22));
   const size = document.createElement('span');
   size.className = 'attach-size';
   size.textContent = a.kind === 'record' ? (a.sub || '') : (a.status === 'uploading' ? '上传中…' : (a.status === 'error' ? '未上传' : (a.size != null ? fmtBytes(a.size) : '')));

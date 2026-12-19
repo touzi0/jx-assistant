@@ -167,6 +167,25 @@ if _b and _b not in sys.path:
     sys.path.insert(0, _b)
 `
 
+// bridgeBootPy sitecustomize 写不进运行时（解释器落在只读位置：.app 包内
+// 基线、系统 python3）时的命令行兜底入口：run_python 的命令改为先跑它——
+// 把桥目录与会话脚本目录注进 sys.path 后以 __main__ 跑目标脚本。此时
+// sitecustomize 不可达、PYTHONPATH 对 ._pth 隔离形态又不生效，命令行兜底是
+// import jx 的唯一通路（此前是静默写失败→import jx 直接挂，报错对模型不可读）。
+// runpy.run_path 保持 __file__/sys.argv/相对语义与直跑一致。
+const bridgeBootPy = `# jx-boot —— 工具桥兜底入口（sitecustomize 写不进运行时时由 run_python 改用；
+# 与 sitecustomize 同语义：JXPY_SESSION_DIR 与 JXPY_BRIDGE_DIR 注进 sys.path，
+# 桥目录在最前，import jx 拿到本次 token）。
+import os, sys, runpy
+for _k in ("JXPY_SESSION_DIR", "JXPY_BRIDGE_DIR"):
+    _d = os.environ.get(_k)
+    if _d and _d not in sys.path:
+        sys.path.insert(0, _d)
+_s = sys.argv[1]
+sys.argv = [_s] + sys.argv[2:]
+runpy.run_path(_s, run_name="__main__")
+`
+
 // bridgeSiteDir 解释器对应的 site-packages 目录：
 // Windows embeddable 布局 <rt>/python/python.exe → 同目录 Lib/site-packages；
 // python-build-standalone 布局（mac _runtime/macos、linux _runtime/linux）
@@ -186,25 +205,43 @@ func bridgeSiteDir(pyExe string) string {
 }
 
 // bridgePrepare 为一次 run_python 调用装配桥：在本次运行专属桥目录生成 jx.py
-//（注入端口与新 token）、确保 sitecustomize 就位，返回归集 key、桥目录与收尾
-// 函数。收尾函数（bridgeRelease）注销 token、删桥目录、把未取走的子任务回报
-// 转交常规投递——前台在 runChild 返回后调，后台在作业收尾回调里调，都调且幂等。
-// pyExe 是便携 Python 解释器路径。桥目录按 token 隔离：并发/嵌套脚本各有各的
-// jx.py，记在 token 上（depth = t.pyDepth，供递归深度限制用）。
-func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, string, func(), error) {
+//（注入端口与新 token）、确保运行时 sitecustomize 就位，返回归集 key、桥目录、
+// 兜底入口路径与收尾函数。收尾函数（bridgeRelease）注销 token、删桥目录、把
+// 未取走的子任务回报转交常规投递——前台在 runChild 返回后调，后台在作业收尾
+// 回调里调，都调且幂等。pyExe 是便携 Python 解释器路径。桥目录按 token 隔离：
+// 并发/嵌套脚本各有各的 jx.py，记在 token 上（depth = t.pyDepth，供递归深度
+// 限制用）。
+//
+// sitecustomize 写不进运行时（解释器在只读位置）时返回非空的 boot 路径
+// （桥目录里的 jx-boot.py）：调用方把命令行改为先跑它，import jx 通路不丢
+//（详见 bridgeBootPy 注释）。
+func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, string, string, func(), error) {
 	dir := pySessionDir(t)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", "", nil, fmt.Errorf("创建脚本目录失败: %w", err)
+		return "", "", "", nil, fmt.Errorf("创建脚本目录失败: %w", err)
 	}
+	// sitecustomize 就位：写不进（只读运行时）绝不静默——打日志 + 走命令行兜底
+	needBoot := false
 	if pyExe != "" { // 运行时就绪才写（未就绪时 jx.py 也写——前台报错路径同样无害）
 		sp := bridgeSiteDir(pyExe)
-		if err := os.MkdirAll(sp, 0o755); err == nil {
-			_ = os.WriteFile(filepath.Join(sp, "sitecustomize.py"), []byte(bridgeSitecustomize), 0o644)
+		if err := os.MkdirAll(sp, 0o755); err != nil {
+			log.Printf("[桥] sitecustomize 目录不可写（%s，解释器在只读位置），本次走命令行兜底入口: %v", sp, err)
+			needBoot = true
+		} else if werr := os.WriteFile(filepath.Join(sp, "sitecustomize.py"), []byte(bridgeSitecustomize), 0o644); werr != nil {
+			log.Printf("[桥] sitecustomize 写入失败（%s，解释器在只读位置），本次走命令行兜底入口: %v", sp, werr)
+			needBoot = true
 		}
 	}
 	bridgeDir := filepath.Join(dir, ".jxbridge", "bx-"+newID())
 	if err := os.MkdirAll(bridgeDir, 0o755); err != nil {
-		return "", "", nil, fmt.Errorf("创建桥目录失败: %w", err)
+		return "", "", "", nil, fmt.Errorf("创建桥目录失败: %w", err)
+	}
+	boot := ""
+	if needBoot {
+		boot = filepath.Join(bridgeDir, "jx-boot.py")
+		if err := os.WriteFile(boot, []byte(bridgeBootPy), 0o644); err != nil {
+			return "", "", "", nil, fmt.Errorf("写入桥兜底入口失败: %w", err)
+		}
 	}
 	a.bridgeMu.Lock()
 	a.bridgeState()
@@ -216,10 +253,10 @@ func (a *App) bridgePrepare(t *toolContext, pyExe string) (string, string, func(
 	if err := os.WriteFile(filepath.Join(bridgeDir, "jx.py"), []byte(code), 0o644); err != nil {
 		a.bridgeDropToken(tok)
 		_ = os.RemoveAll(bridgeDir)
-		return "", "", nil, fmt.Errorf("写入 jx.py 失败: %w", err)
+		return "", "", "", nil, fmt.Errorf("写入 jx.py 失败: %w", err)
 	}
 	log.Printf("[桥] 会话 %s 装配脚本桥 key=%s depth=%d", t.sess.ID, tok.key, tok.depth)
-	return tok.key, bridgeDir, func() { a.bridgeRelease(tok.key) }, nil
+	return tok.key, bridgeDir, boot, func() { a.bridgeRelease(tok.key) }, nil
 }
 
 // bridgeDropToken 只注销 token（不动收集条目）。

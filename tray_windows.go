@@ -245,6 +245,9 @@ func hideMainWindowToTray(hwnd uintptr) {
 // 显示，最大化状态原样保留。前端正在重建的间隙里没有主窗口——本次唤起忽略，
 // 新窗口建好后自然可见。
 func trayShowMainWindow() {
+	// 用户从托盘点回主界面——最常见的「界面没反应后的求助动作」，先清一次
+	// 停车毒线程再唤起（inputQueueHeal：只在主线程事件点跑、健康时空转）
+	inputQueueHeal("托盘唤起")
 	hwnd := mainWndHwnd.Load()
 	if hwnd == 0 {
 		log.Printf("托盘：主窗口当前不在（重建间隙），本次唤起忽略")
@@ -327,6 +330,10 @@ func windowBelongsToUs(hwnd uintptr) bool {
 // 用户端无可感知价值，遂撤：日志对「打开右键菜单」却迟迟等不来「菜单返回」
 // 的配对缺失，本身就是同类失灵复发的排查信号，不靠看门狗兜。
 func trayShowMenu(hwnd uintptr) {
+	// 开菜单前先清一次停车毒线程：队列失灵时菜单的模态循环会永远收不了摊
+	// （2026-12-17 用户实例：打开右键菜单后 15 秒无返回、重入菜单全部秒失败），
+	// 这里是用户实例里实际发生过的事件点，顺手把队列救回来
+	inputQueueHeal("托盘菜单")
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
 		return

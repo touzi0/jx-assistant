@@ -911,7 +911,7 @@ func (a *App) handleMarketUninstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-/* ---------- 企业技能包 / 工作流 / 组件 / 插件 / MCP 自动更新 ---------- */
+/* ---------- 企业技能库 / AI 标准流程 / 组件 / 插件 / MCP 自动更新 ---------- */
 
 // marketAutoMu 自动更新防重入：手动「立即检查更新」与每小时轮询同拍触发时
 // 共享一轮（TryLock 跳过），避免同一内容被并发下载安装。

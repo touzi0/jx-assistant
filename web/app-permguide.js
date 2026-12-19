@@ -29,8 +29,10 @@ let permGuideLastRefresh = 0;
 
 // permGuideMissing 计算缺失项。文件夹：桌面/文稿/下载任一不是 true（未确认
 // 或被拒）都算缺失——未确认就是没给过，正是要引导的；辅助功能/屏幕录制只有
-// 明确 false 才算缺失（null=查询不了，按未知展示不误导）；麦克风不进缺失
-// （可选能力，首次用语音时系统自己弹窗，不占引导位）。
+// 明确 false 才算缺失（null=查询不了，按未知展示不误导）；麦克风 2026-12-15
+// 起进缺失集合（mac 操作录制器的三权限之一：录讲解音频刚需，未确认/被拒都
+// 引导——「立即申请」触发系统弹窗，比屏幕录制可靠），旧口径「可选能力不占
+// 引导位」随之作废。
 function permGuideMissing(sp) {
   const m = [];
   const f = (sp && sp.folders) || {};
@@ -38,6 +40,7 @@ function permGuideMissing(sp) {
   if (fv.some((v) => v !== true)) m.push('folders');
   if (sp && sp.accessibility === false) m.push('accessibility');
   if (sp && sp.screenCapture === false) m.push('screencapture');
+  if (sp && sp.microphone !== true) m.push('microphone');
   return m;
 }
 
@@ -92,6 +95,18 @@ const PERM_GUIDE_COPY = {
       '回到这里看状态——勾上后会自动变「已授权」（不用重启）。',
     ],
   },
+  microphone: {
+    name: '麦克风',
+    pill: { ok: '已授权', no: '未授权', unknown: '还没问过' },
+    why: '「操作录制器」录你的口头讲解、语音听写都要麦克风。未授权时操作录制器无法开始录制。',
+    btn: '立即申请',
+    busy: '正在等待你在系统弹窗上点「允许」…',
+    steps: [
+      '点上面的「立即申请」，屏幕会弹出「“坚祥数字助理”想要访问麦克风」的系统询问窗。',
+      '点「允许」。点完回到这里，状态会自动变成「已授权」（不用重启）。',
+      '没看到弹窗、或刚才点了「不允许」：打开 系统设置 → 隐私与安全性 → 麦克风，找到「坚祥数字助理」，打开右边的开关；列表里没有就用下方的「＋」添加。',
+    ],
+  },
 };
 
 /* ---------- 渲染 ---------- */
@@ -131,6 +146,7 @@ function permGuideRender(box, missing, sp) {
   const grantedNames = [];
   if (sp.accessibility === true) grantedNames.push('辅助功能');
   if (sp.screenCapture === true) grantedNames.push('屏幕录制');
+  if (sp.microphone === true) grantedNames.push('麦克风');
   if (permGuideFolderValue(sp) === 'ok') grantedNames.push('文件夹访问');
   let html = '';
   html += '<div class="pg-head">';
@@ -142,7 +158,9 @@ function permGuideRender(box, missing, sp) {
   for (const key of missing) {
     const c = PERM_GUIDE_COPY[key];
     const val = key === 'folders' ? permGuideFolderValue(sp)
-      : (key === 'screencapture' ? sp.screenCapture : sp.accessibility);
+      : key === 'screencapture' ? sp.screenCapture
+      : key === 'microphone' ? sp.microphone
+      : sp.accessibility;
     const st = val === true ? 'ok' : (val === false ? 'no' : 'unknown');
     html += '<div class="pg-item" data-key="' + key + '">';
     html += '<div class="pg-row"><span class="pg-name">' + esc(c.name) + '</span><span class="pill ' + (st === 'ok' ? 'ok' : st === 'no' ? 'warn' : 'gray') + '">' + esc(c.pill[st]) + '</span></div>';
@@ -156,7 +174,7 @@ function permGuideRender(box, missing, sp) {
   html += '</div>';
   html += '<div class="pg-foot">';
   if (missing.length > 1 && missing.some((k) => k !== 'accessibility')) {
-    html += '<button type="button" class="mc-btn pg-all">一键申请全部（先文件夹，后屏幕录制）</button>';
+    html += '<button type="button" class="mc-btn pg-all">一键申请全部（先文件夹，后屏幕录制与麦克风）</button>';
   }
   html += '<span class="pg-later">跳过也能用——对应功能会在用到时给出指路提示。以后想补：设置 → 常规 → 系统权限。</span>';
   html += '</div>';
@@ -200,7 +218,7 @@ async function permGuideRequestItem(key, btn) {
       await api('/api/sysperms/open', { method: 'POST', body: JSON.stringify({ target: 'accessibility' }) });
       toast('已打开系统设置——在「隐私与安全性 → 辅助功能」里勾选「坚祥数字助理」，回来这里状态会自动刷新');
     } else {
-      const target = key === 'folders' ? 'folders' : 'screencapture';
+      const target = key === 'folders' ? 'folders' : key === 'screencapture' ? 'screencapture' : 'microphone';
       const r = await api('/api/sysperms/request', { method: 'POST', body: JSON.stringify({ target }) });
       if (target === 'screencapture' && r && r.pending) {
         toast('申请已发起，系统弹窗还开着——处理完回来刷新即可');
@@ -210,6 +228,14 @@ async function permGuideRequestItem(key, btn) {
         toast('系统没弹窗（macOS 限制了程序唤起这类弹窗）——请手动去 系统设置 → 隐私与安全性 → 屏幕录制 打开「坚祥数字助理」的开关，改完重启一次软件生效');
       } else if (target === 'screencapture') {
         toast('屏幕录制已授权 ✓（截屏功能可能需重启软件一次才生效）');
+      } else if (target === 'microphone' && r && r.pending) {
+        toast('申请已发起，系统弹窗还开着——处理完回来刷新即可');
+      } else if (target === 'microphone' && r && r.requested && !r.granted) {
+        toast('麦克风申请被拒——请去 系统设置 → 隐私与安全性 → 麦克风 打开「坚祥数字助理」的开关，回来刷新');
+      } else if (target === 'microphone' && r && !r.requested) {
+        toast(r.reason || '当前构建发起不了麦克风申请——请手动去系统设置开启');
+      } else if (target === 'microphone') {
+        toast('麦克风已授权 ✓');
       } else if (target === 'folders' && r && r.results) {
         const vals = Object.values(r.results);
         if (vals.every((v) => v === 'granted')) toast('文件夹访问已就绪 ✓');
@@ -228,12 +254,12 @@ async function permGuideRequestItem(key, btn) {
   if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = c.btn; }
 }
 
-// permGuideRequestSequence 一键申请：文件夹 →（1 秒间隔）屏幕录制，顺序
-// 触发、绝不并发（弹窗堆叠会吓到人）。辅助功能不在序列里（弹不出窗，卡片
-// 步骤引导）。只在用户点「一键申请全部」时走。
+// permGuideRequestSequence 一键申请：文件夹 →（1 秒间隔）屏幕录制 → 麦克风，
+// 顺序触发、绝不并发（弹窗堆叠会吓到人）。辅助功能不在序列里（弹不出窗，
+// 卡片步骤引导）。只在用户点「一键申请全部」时走。
 async function permGuideRequestSequence() {
   if (permGuideState.busy) return;
-  const seq = permGuideState.missing.filter((k) => k === 'folders' || k === 'screencapture');
+  const seq = permGuideState.missing.filter((k) => k === 'folders' || k === 'screencapture' || k === 'microphone');
   for (let i = 0; i < seq.length; i++) {
     if (i > 0) await new Promise((r2) => setTimeout(r2, 1000)); // 步间间隔
     const btn = $('perm-guide') && $('perm-guide').querySelector('.pg-act[data-key="' + seq[i] + '"]');

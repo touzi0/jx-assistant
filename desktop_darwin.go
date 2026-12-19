@@ -152,6 +152,7 @@ func runDesktop(app *App, url string) error {
 		}
 		log.Printf("mac 桌面壳已启动: %s（%s）", url, runtime.Version())
 		macapp.Run()
+		recorderShutdown() // 还在录演示就停录收尾（保 audio.wav、生成 INDEX.md；与 desktop_windows.go 同位）
 		// 收尾：先记窗口位置（尺寸记忆），再销毁窗口（WKWebView 及其
 		// WebContent 进程随窗口释放）；后端照跑。
 		if fx, fy, fw, fh := macapp.WindowFrame(win); fw > 0 && fh > 0 {

@@ -323,8 +323,25 @@ func (a *App) handleSysPermRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"results": res})
 	case "screencapture":
 		writeJSON(w, http.StatusOK, requestScreenCaptureAccess())
+	case "microphone":
+		// 麦克风申请（AVCaptureDevice requestAccessForMediaType，系统弹窗
+		// 可靠弹出——与屏幕录制不同，不受「程序唤不起弹窗」的限制）。阻塞
+		// 到用户处理完弹窗，有界等待（超时按 pending 返回：弹窗还在屏上，
+		// 用户处理后状态由 authorizationStatus 现查反映）。无壳构建发不了
+		// 申请：requested=false 前端按「此路不通」引导去系统设置。
+		if !macapp.RecSupported {
+			writeJSON(w, http.StatusOK, map[string]any{"requested": false,
+				"reason": "当前构建发起不了麦克风申请（只能去系统设置勾选）"})
+			return
+		}
+		granted, answered := macapp.RecMicRequest(permRequestTimeout + 30*time.Second)
+		if answered {
+			writeJSON(w, http.StatusOK, map[string]any{"requested": true, "granted": granted})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{"requested": true, "pending": true})
+		}
 	default:
-		writeErr(w, http.StatusBadRequest, "target 只接受 folders / screencapture")
+		writeErr(w, http.StatusBadRequest, "target 只接受 folders / screencapture / microphone")
 	}
 }
 

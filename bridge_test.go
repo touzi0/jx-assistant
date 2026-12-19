@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,8 +55,8 @@ func TestBridgeTokenAndWhitelist(t *testing.T) {
 	}
 
 	tc := &toolContext{app: a, sess: m}
-	a.listenPort = 0                                        // 不影响本测试（jx.py 地址不由这里校验）
-	key, bridgeDir, cleanup, err := a.bridgePrepare(tc, "") // 测试不依赖运行时就绪
+	a.listenPort = 0                                            // 不影响本测试（jx.py 地址不由这里校验）
+	key, bridgeDir, _, cleanup, err := a.bridgePrepare(tc, "") // 测试不依赖运行时就绪
 	if err != nil {
 		t.Fatalf("桥装配失败: %v", err)
 	}
@@ -142,7 +143,7 @@ func TestBridgeTokenAndWhitelist(t *testing.T) {
 // 必须在装配运行时之前被拒（无需真跑 Python）。
 func TestBridgeRunPythonDepthLimit(t *testing.T) {
 	a, m, srv := newBridgeTestApp(t)
-	_, _, cleanup, err := a.bridgePrepare(&toolContext{app: a, sess: m}, "")
+	_, _, _, cleanup, err := a.bridgePrepare(&toolContext{app: a, sess: m}, "")
 	if err != nil {
 		t.Fatalf("桥装配失败: %v", err)
 	}
@@ -163,11 +164,102 @@ func TestBridgeRunPythonDepthLimit(t *testing.T) {
 	}
 }
 
+// 解释器在可写位置：sitecustomize 正常落盘、boot 为空（直跑脚本形态）。
+func TestBridgeWritableRuntimeSitecustomize(t *testing.T) {
+	a, m, _ := newBridgeTestApp(t)
+	tc := &toolContext{app: a, sess: m}
+	rt := t.TempDir()
+	bin := filepath.Join(rt, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("建运行时布局失败: %v", err)
+	}
+	fakePy := filepath.Join(bin, "python3")
+	if err := os.WriteFile(fakePy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("伪造解释器失败: %v", err)
+	}
+	_, _, boot, cleanup, err := a.bridgePrepare(tc, fakePy)
+	if err != nil {
+		t.Fatalf("桥装配失败: %v", err)
+	}
+	defer cleanup()
+	if boot != "" {
+		t.Fatal("可写运行时应直跑脚本（boot 为空），不应走兜底入口")
+	}
+	b, rerr := os.ReadFile(filepath.Join(bridgeSiteDir(fakePy), "sitecustomize.py"))
+	if rerr != nil || !strings.Contains(string(b), "JXPY_BRIDGE_DIR") {
+		t.Fatalf("sitecustomize 未正确落盘: err=%v len=%d", rerr, len(b))
+	}
+}
+
+// 解释器在只读位置（.app 包内基线 / 系统 python3 场景）：sitecustomize 写不进
+// 不再静默——bridgePrepare 返回命令行兜底入口（jx-boot.py），并用真解释器
+//（PATH 里的 python3）按 run_python 的注入方式实跑一次 boot+脚本：import jx
+// 成功（jx.py 在桥目录、sys.path 已注入）且 sys.argv[0] 与直跑语义一致。
+func TestBridgeReadOnlyRuntimeBoot(t *testing.T) {
+	pyExe, lerr := exec.LookPath("python3")
+	if lerr != nil {
+		t.Skip("本机没有 python3，跳过实跑（兜底文件落盘断言仍执行）")
+	}
+	a, m, _ := newBridgeTestApp(t)
+	tc := &toolContext{app: a, sess: m}
+	// 伪造只读运行时布局：bin 目录 0555，bridgeSiteDir 解析到其下不可创建的
+	// Lib/site-packages → MkdirAll 失败 → 兜底路径
+	ro := t.TempDir()
+	bin := filepath.Join(ro, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("建只读布局失败: %v", err)
+	}
+	fakePy := filepath.Join(bin, "python3")
+	if err := os.WriteFile(fakePy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("伪造解释器失败: %v", err)
+	}
+	if err := os.Chmod(bin, 0o555); err != nil {
+		t.Fatalf("锁只读失败: %v", err)
+	}
+	defer os.Chmod(bin, 0o755) // t.TempDir 清理需要写权限
+
+	key, bridgeDir, boot, cleanup, err := a.bridgePrepare(tc, fakePy)
+	if err != nil {
+		t.Fatalf("只读运行时下桥装配不应失败（应走兜底）: %v", err)
+	}
+	defer cleanup()
+	if key == "" || bridgeDir == "" {
+		t.Fatal("bridgePrepare 应返回 key 与桥目录")
+	}
+	if boot == "" {
+		t.Fatal("sitecustomize 写不进时应返回兜底入口（非空 boot）——静默丢掉 import jx 是本次要修的缺陷")
+	}
+	b, rerr := os.ReadFile(boot)
+	if rerr != nil || !strings.Contains(string(b), "runpy") {
+		t.Fatalf("兜底入口未正确落盘: err=%v len=%d", rerr, len(b))
+	}
+
+	// 实跑兜底通路：环境变量同 run_python 的命令行注入（boot 读它们注 sys.path）
+	dir := pySessionDir(tc)
+	script := filepath.Join(dir, "boot_check.py")
+	code := "import jx, sys\nprint('JXOK ' + jx._URL)\nprint('ARGV0 ' + sys.argv[0])\n"
+	if err := os.WriteFile(script, []byte(code), 0o644); err != nil {
+		t.Fatalf("写测试脚本失败: %v", err)
+	}
+	cmd := exec.Command(pyExe, boot, script)
+	cmd.Env = append(os.Environ(), "JXPY_SESSION_DIR="+dir, "JXPY_BRIDGE_DIR="+bridgeDir)
+	out, cerr := cmd.CombinedOutput()
+	if cerr != nil {
+		t.Fatalf("兜底入口实跑失败: %v\n%s", cerr, out)
+	}
+	if !strings.Contains(string(out), "JXOK http://127.0.0.1:") {
+		t.Fatalf("import jx 未生效（sys.path 注入失败）:\n%s", out)
+	}
+	if !strings.Contains(string(out), "ARGV0 "+script) {
+		t.Fatalf("sys.argv[0] 应与直跑一致（runpy 语义）:\n%s", out)
+	}
+}
+
 // 回报归集与释放转交：拦截吃掉回报 → wait 取走即清；未取走的由 release 转交。
 func TestBridgeInterceptAndRelease(t *testing.T) {
 	a, m, _ := newBridgeTestApp(t)
 	tc := &toolContext{app: a, sess: m}
-	key, _, cleanup, err := a.bridgePrepare(tc, "")
+	key, _, _, cleanup, err := a.bridgePrepare(tc, "")
 	if err != nil {
 		t.Fatalf("桥装配失败: %v", err)
 	}

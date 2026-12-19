@@ -119,3 +119,75 @@ func TestDeliveryDownloadRegisteredOnly(t *testing.T) {
 		t.Fatalf("别的会话登记的文件应 404：%d", code)
 	}
 }
+
+// TestDeliveryDownloadRenamedFallback 旧交付卡的文件被改名/删除后还能下载：
+// 同目录、同扩展名、同系列名（第一个 '-'/'_' 之前相同）的唯一继任文件顶上
+// （实例：立板B-加工工艺.csv 改名 立板B-工艺笔记.csv，旧卡点下载曾一直 404）；
+// 没继任或多候选不猜，回带原因文案的 404。
+func TestDeliveryDownloadRenamedFallback(t *testing.T) {
+	a, _ := newDispatchTestApp(t)
+	m := &SessionMeta{ID: "t-dl-ren", Title: "改名继任", Mode: "task",
+		Workspace: a.Cfg.Workspace, CreatedAt: now(), UpdatedAt: now()}
+	if err := a.Store.Create(m); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Cfg.Workspace, "零件")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := func(p string) {
+		t.Helper()
+		if err := a.Store.AddDelivery(&Delivery{SessionID: m.ID, Seq: 1, Path: p, CreatedAt: now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 改名继任：旧名（文件已不在）→ 新名（唯一候选）
+	write("立板B-工艺笔记.csv", "csv-new")
+	reg("零件/立板B-加工工艺.csv")
+	reg("零件/立板B-工艺笔记.csv")
+	// 无继任
+	reg("零件/孤本-旧版.csv")
+	// 多候选（同系列并存）不猜
+	write("压轴-第一版.csv", "v1")
+	write("压轴-第二版.csv", "v2")
+	reg("零件/压轴-旧版.csv")
+	reg("零件/压轴-第一版.csv")
+	reg("零件/压轴-第二版.csv")
+
+	srv := httptest.NewServer(a.apiMuxOf())
+	defer srv.Close()
+	get := func(p string) (*http.Response, string) {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/api/sessions/" + m.ID + "/delivery/download?path=" + url.QueryEscape(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, string(b)
+	}
+
+	resp, body := get("零件/立板B-加工工艺.csv")
+	if resp.StatusCode != 200 || body != "csv-new" {
+		t.Fatalf("旧卡应解析到改名后的继任文件：%d %q", resp.StatusCode, body)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, url.PathEscape("立板B-工艺笔记.csv")) {
+		t.Fatalf("下载文件名应取继任文件的真实名：%s", cd)
+	}
+
+	resp, body = get("零件/孤本-旧版.csv")
+	if resp.StatusCode != 404 || !strings.Contains(body, "文件已不存在") || !strings.Contains(body, "孤本-旧版.csv") {
+		t.Fatalf("无继任应 404 且带可读原因：%d %s", resp.StatusCode, body)
+	}
+
+	resp, _ = get("零件/压轴-旧版.csv")
+	if resp.StatusCode != 404 {
+		t.Fatalf("多个候选不应乱猜，应 404：%d", resp.StatusCode)
+	}
+}

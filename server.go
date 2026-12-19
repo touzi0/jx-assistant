@@ -1715,7 +1715,7 @@ func (a *App) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 	if v := body.MarketURL; v != nil {
 		u := strings.TrimSpace(*v)
 		if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-			writeErr(w, 400, "企业技能包 / 工作流 / 企业小程序地址需为 http(s) 的服务器地址（如 https://jxaizz.com:2227，清单路径后缀自动拼）")
+			writeErr(w, 400, "企业技能库 / AI 标准流程 / 企业小程序地址需为 http(s) 的服务器地址（如 https://jxaizz.com:2227，清单路径后缀自动拼）")
 			return
 		}
 		a.Cfg.MarketURL = u
@@ -1924,7 +1924,7 @@ func (a *App) handleDemoRecordStart(w http.ResponseWriter, r *http.Request) {
 	var body demoRecordBody
 	_ = json.NewDecoder(r.Body).Decode(&body) // 允许空请求体
 	if !recorderSupported() {
-		writeErr(w, 400, "演示记录器仅支持 Windows 桌面")
+		writeErr(w, 400, "演示记录器仅支持 Windows/macOS 桌面（当前平台或构建不支持）")
 		return
 	}
 	sess, err := a.demoRecordSession(body.Session)
@@ -3241,6 +3241,16 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	note := lead +
 		"这次上传没有登记原件路径（浏览器、手机、远程、粘贴只送文件内容，拿不到本机路径），交付工具（deliver_file）无法把成品送回原处；" +
 		"确实要交回原位置时，请让用户在桌面端把原文件直接拖进输入框、或用「＋→文件上传」选一次（那条路会登记原件位置）。"
+	// 图片附件：入附件库（入库即体检——闸门铁律），注记追加信封行。支持视觉的
+	// 模型在请求组装时随这条用户消息直接看到图片（不必再调 read_image）；纯
+	// 文本模型由 inlineImagesForRequest 把信封换成「路径 + 看不了图」说明。
+	// 入库失败（格式不受支持/超上限）静默降级为普通文件注记，read_image 仍是
+	// 兜底路径——上传本身不能因图片体检失败而失败。
+	if mt := sniffImageMediaType(data); mt != "" {
+		if att, err := a.storeAttachment(data, mt); err == nil {
+			note += "\n" + imageEnvelope(att, filepath.ToSlash(dst))
+		}
+	}
 	// 注记不独立落库：随响应交回，由前端拼进用户消息的「用户附件：」块
 	writeJSON(w, 200, map[string]any{"ok": 1, "path": filepath.ToSlash(dst), "size": len(data), "note": note})
 }
@@ -4141,10 +4151,20 @@ func (a *App) handleDeliveryDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := tctx.envReadFile(abs)
 	if err != nil {
-		http.NotFound(w, r)
+		// 旧交付卡指向的文件被改名/删除后（如 立板B-加工工艺.csv → 立板B-工艺笔记.csv，
+		// 2026-12-12 改名后旧卡点下载一直 404）：同会话登记里找唯一继任文件
+		// （同目录、同扩展名、同系列名），找到就按它下载；找不到/不唯一给可读 404。
+		if alt, ok := a.findRenamedDelivery(tctx, abs); ok {
+			if b, err2 := tctx.envReadFile(alt); err2 == nil {
+				abs, data, err = alt, b, nil
+			}
+		}
+	}
+	if err != nil {
+		writeErr(w, 404, "文件已不存在（可能已被改名或删除）："+want)
 		return
 	}
-	name := path.Base(filepath.ToSlash(want))
+	name := path.Base(filepath.ToSlash(abs))
 	// Content-Length 显式报准：本地/局域网浏览器的原生下载进度条、以及远程
 	// 隧道 head 帧透传的总大小（remoteaccess.go bridgeCore）都取自这里。
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -4187,6 +4207,95 @@ func (a *App) sessionFileRegistered(tctx *toolContext, abs string) (bool, error)
 		}
 	}
 	return false, nil
+}
+
+// findRenamedDelivery 在「登记过但文件已不在」时找同一文件系列里唯一存在的继任者。
+// 判定从严——同会话登记表（deliveries + uploads）内、同目录、同扩展名、文件名在第一个
+// '-'/'_' 之前的系列名相同（立板B-加工工艺.csv 与 立板B-工艺笔记.csv 同属「立板B」），
+// 且候选恰好一个。多候选（同系列并存）不猜，交调用方报 404。
+func (a *App) findRenamedDelivery(tctx *toolContext, abs string) (string, bool) {
+	wantDir, wantBase := splitDeliveryPath(tctx, abs)
+	wantExt := strings.ToLower(path.Ext(filepath.ToSlash(wantBase)))
+	wantToken := deliveryNameToken(wantBase)
+	if wantToken == "" || wantExt == "" {
+		return "", false
+	}
+	seen := map[string]bool{}
+	var cands []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		q, err := tctx.resolve(p)
+		if err != nil || samePathKey(tctx, q, abs) {
+			return
+		}
+		qDir, qBase := splitDeliveryPath(tctx, q)
+		if !samePathKey(tctx, qDir, wantDir) {
+			return
+		}
+		if strings.ToLower(path.Ext(filepath.ToSlash(qBase))) != wantExt {
+			return
+		}
+		if deliveryNameToken(qBase) != wantToken {
+			return
+		}
+		k := q
+		if !tctx.isRemote() {
+			k = strings.ToLower(q)
+		}
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		if isDir, _, err := tctx.envStat(q); err == nil && !isDir {
+			cands = append(cands, q)
+		}
+	}
+	if dvs, err := a.Store.DeliveriesFor(tctx.sess.ID); err == nil {
+		for _, d := range dvs {
+			add(d.Path)
+		}
+	}
+	if ups, err := a.Store.UploadsFor(tctx.sess.ID); err == nil {
+		for _, u := range ups {
+			if u.CopyPath != "" {
+				add(u.CopyPath)
+			}
+		}
+	}
+	if len(cands) == 1 {
+		return cands[0], true
+	}
+	return "", false
+}
+
+// deliveryNameToken 取文件名的「系列名」：去掉扩展名后、第一个 '-' 或 '_' 之前的部分
+// （小写、去空白）。整段没有分隔符时就是整个主名。用于识别改名继任，宁缺毋滥。
+func deliveryNameToken(base string) string {
+	stem := strings.TrimSuffix(base, path.Ext(filepath.ToSlash(base)))
+	if i := strings.IndexAny(stem, "-_"); i > 0 {
+		stem = stem[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(stem))
+}
+
+// splitDeliveryPath 按会话形态拆目录与文件名（远程工作区 POSIX，本机按 OS 规则）。
+func splitDeliveryPath(tctx *toolContext, p string) (dir, base string) {
+	if tctx.isRemote() {
+		return path.Dir(p), path.Base(p)
+	}
+	return filepath.Dir(p), filepath.Base(p)
+}
+
+// samePathKey 两条已 resolve 的绝对路径是否指向同一处（远程按 POSIX 区分大小写，
+// 本机 Windows 不区分）。
+func samePathKey(tctx *toolContext, a, b string) bool {
+	if tctx.isRemote() {
+		return path.Clean(a) == path.Clean(b)
+	}
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 // handleListApprovals 返回待决定的审批（前端轮询兜底）。

@@ -284,11 +284,17 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 	// site-packages），这里设置的 JXPY_SESSION_DIR（会话脚本目录）与
 	// JXPY_BRIDGE_DIR（本次运行专属桥目录，import jx 用）是它读的环境变量。在
 	// 命令内设置（$env: 前缀 / 前置 VAR=），不依赖沙箱环境白名单传递。
+	// sitecustomize 写不进运行时（只读位置）时 bridgePrepare 返回非空 boot：
+	// 命令改为先跑兜底入口（它注 sys.path 后以 __main__ 跑目标脚本）。
 	// 授权分叉：com=true 走隐藏的宿主直跑通道（full 凭证，见上方通道注释），
 	// 其余命令照旧 authorize 进沙箱。
 	quote := func(s string) string { return `"` + s + `"` }
-	pyCmd := func(bridgeDir string) string {
-		cmd := quote(py.Exe) + " " + quote(scriptPath)
+	pyCmd := func(bridgeDir, boot string) string {
+		cmd := quote(py.Exe)
+		if boot != "" {
+			cmd += " " + quote(boot)
+		}
+		cmd += " " + quote(scriptPath)
 		if isWindowsRuntime {
 			pre := "$env:JXPY_SESSION_DIR=" + quote(dir) + "; "
 			if bridgeDir != "" {
@@ -302,7 +308,7 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 		}
 		return pre + cmd
 	}
-	display := pyCmd("")
+	display := pyCmd("", "")
 	label := "run_python"
 	var grant *Grant
 	if p.Com {
@@ -323,13 +329,14 @@ func runPython(t *toolContext, args json.RawMessage) (string, error) {
 	}
 
 	// 工具桥装配（前台与后台共用）：在本次运行专属桥目录生成 jx.py（含一次性
-	// token）+ 确保运行时 sitecustomize 就位，脚本内 import jx 即可调本会话
-	// 工具目录里的任意工具。装配放在权限确认之后——被拒不白装配。
-	bridgeKey, bridgeDir, bridgeDone, berr := t.app.bridgePrepare(t, py.Exe)
+	// token）+ 确保运行时 sitecustomize 就位（写不进只读运行时则返回兜底入口），
+	// 脚本内 import jx 即可调本会话工具目录里的任意工具。装配放在权限确认之后
+	// ——被拒不白装配。
+	bridgeKey, bridgeDir, bridgeBoot, bridgeDone, berr := t.app.bridgePrepare(t, py.Exe)
 	if berr != nil {
 		return "", fmt.Errorf("工具桥装配失败（脚本仍可跑，只是没有 jx 模块）：%w", berr)
 	}
-	runCmd := pyCmd(bridgeDir)
+	runCmd := pyCmd(bridgeDir, bridgeBoot)
 
 	// 后台作业：立即返回，不限时；跑完由 onDone 投【后台脚本回报】并唤醒本会话。
 	if p.RunInBackground {

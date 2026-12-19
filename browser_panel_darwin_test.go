@@ -44,6 +44,35 @@ func TestDarwinPanelScreenshotHidden(t *testing.T) {
 	}
 }
 
+// TestDarwinPanelClickAtBounds 坐标越界校验（对齐 Windows 版口径）：坐标点飞时在
+// 派发前拦下并给可读错误，而不是交给 elementFromPoint 命中 null/错误元素后只报
+// 「没有页面元素」这种误导文案。断言口径：同一块面板上，合法坐标走到 Evaluate
+//（零值面板 id=0 报「尚未就绪」——派发路径活着的证据），越界/负坐标则在校验层
+// 就返回对应错误——事件零派发。
+func TestDarwinPanelClickAtBounds(t *testing.T) {
+	p := &browserPanel{}
+	p.stateMu.Lock()
+	p.cssW, p.cssH = 1084, 807
+	p.stateMu.Unlock()
+
+	// 越界（x 超宽）：校验先拦
+	if err := p.ClickAt(5000, 100, 1); err == nil || !strings.Contains(err.Error(), "超出视口 1084x807") {
+		t.Fatalf("x 越界坐标应被校验拦下（可读错误含视口尺寸）: %v", err)
+	}
+	// 越界（y 超高，x 合法）：单边也要拦
+	if err := p.ClickAt(100, 2000, 1); err == nil || !strings.Contains(err.Error(), "超出视口") {
+		t.Fatalf("y 越界坐标应被校验拦下: %v", err)
+	}
+	// 既有负数校验不回归
+	if err := p.ClickAt(-1, 100, 1); err == nil || !strings.Contains(err.Error(), "不能为负") {
+		t.Fatalf("负坐标应被拦: %v", err)
+	}
+	// 合法坐标：走到 Evaluate（零值面板 → 尚未就绪），证明派发路径活着
+	if err := p.ClickAt(100, 100, 1); err == nil || !strings.Contains(err.Error(), "尚未就绪") {
+		t.Fatalf("合法坐标应走到 Evaluate 路径: %v", err)
+	}
+}
+
 // TestDarwinAXHintByLocalBrowsers trusted 路径的授权指引文案必须按本机实况：
 // 有 Chrome/Edge 才指 mode=headed；没有时说清「授权是唯一路径」，
 // 不得再指一条 exec 必败的死路（验收缺陷④）。JS 路径（默认）不需要该

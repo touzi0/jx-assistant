@@ -1034,6 +1034,14 @@ func (p *browserPanel) ClickAt(x, y float64, count int) error {
 	if count < 1 {
 		count = 1
 	}
+	// 越界校验（对齐 Windows 版口径）：坐标点飞时 elementFromPoint 会命中
+	// null/错误元素，JS 侧只报「没有页面元素」这种误导性错误——在派发前拦下。
+	p.stateMu.Lock()
+	vw, vh := p.cssW, p.cssH
+	p.stateMu.Unlock()
+	if vw > 0 && vh > 0 && (x > float64(vw) || y > float64(vh)) {
+		return fmt.Errorf("坐标 (%.1f, %.1f) 超出视口 %dx%d（CSS 像素，左上角为原点）：按 browser_screenshot 的换算提示重新核对坐标", x, y, vw, vh)
+	}
 	p.showPointerAt(x, y)
 	xj, _ := json.Marshal(x)
 	yj, _ := json.Marshal(y)
@@ -1169,6 +1177,41 @@ func (p *browserPanel) Screenshot() ([]byte, error) {
 		return r.Data, nil
 	case <-time.After(browserTimeout):
 		return nil, fmt.Errorf("面板截图超时（60 秒）")
+	}
+}
+
+// CaptureFrame 远程帧镜像截取（handleBrowserFrame 的截取口，补齐 mac 桌面壳
+// 的 501 缺口）：与 Screenshot 同一 takeSnapshot 通道（约 100ms 出图、截自己
+// 进程窗口无需屏幕录制权限），差别是压回 1x 输出（snapshotWidth=面板 CSS 宽）
+// ——远程镜像走 2fps 轮询，Retina 2x 原尺寸 PNG 会大 4 倍，镜像看清版式足够，
+// 细看用 browser_screenshot。mac 出 PNG（标准库无 WebP 编码器、引依赖违反
+// 项目纪律），mime 由 handleBrowserFrame 按数据字节识别，前端按 f.mime 自适应。
+// 面板未显示时如实报错（隐藏视图只剩 64×64 占位 frame，截出来是误导小图，
+// 与 Screenshot 同款守卫）——远程端拿到可读错误，而不是空帧或装成功。
+func (p *browserPanel) CaptureFrame() ([]byte, error) {
+	p.stateMu.Lock()
+	id, visible, cssW := p.panelId, p.visible, p.cssW
+	p.stateMu.Unlock()
+	if id == 0 {
+		return nil, fmt.Errorf("浏览器面板尚未就绪：先 browser_open")
+	}
+	if !visible {
+		return nil, errPanelHidden
+	}
+	// cssW 未回流时为 0（Width 零值=原尺寸），只影响帧大小、不影响正确性
+	ch, forget := macapp.PanelSnapshotWith(id, macapp.SnapshotOptions{Width: float64(cssW)})
+	defer forget()
+	select {
+	case r := <-ch:
+		if r.Err {
+			return nil, fmt.Errorf("截帧失败: %s", r.Value)
+		}
+		if len(r.Data) == 0 {
+			return nil, fmt.Errorf("截帧数据无效")
+		}
+		return r.Data, nil
+	case <-time.After(browserTimeout):
+		return nil, fmt.Errorf("截帧超时（60 秒）")
 	}
 }
 

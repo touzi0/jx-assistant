@@ -30,6 +30,9 @@ import (
 // 纯 Go 同样可用）与 dismissed（用户跳过时的缺失集合）一并在此下发——
 // 前端每次现拉现判，不做前端缓存。引导一律发生在启动之后（安装脚本零
 // 权限动作，2026-12-13 开发者口径）。
+// microphone（2026-12-15 随 mac 操作录制器接入）：true 已授权 / false 受限
+// 或已拒绝（AVCaptureDevice authorizationStatus）/ null 还没问过（未确认
+// ——「立即申请」触发系统弹窗，首次起录时也会触发）。
 func sysPermStatus() map[string]any {
 	m := map[string]any{
 		"platform":      "darwin",
@@ -37,6 +40,14 @@ func sysPermStatus() map[string]any {
 		"accessibility": macapp.AxTrusted(),
 		"folders":       folderPermStatus(),
 		"dismissed":     permGuideDismissedMissing(),
+	}
+	switch macapp.RecMicStatus() {
+	case 3: // authorized
+		m["microphone"] = true
+	case 1, 2: // restricted / denied
+		m["microphone"] = false
+	default: // 0 = notDetermined（还没问过）→ null
+		m["microphone"] = nil
 	}
 	if !macapp.PermProbeSupported {
 		// 无壳构建：AX/屏幕录制查不了（保持 supported:false 的既有语义），
@@ -70,8 +81,10 @@ func (a *App) handleSysPermOpen(w http.ResponseWriter, r *http.Request) {
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 	case "screencapture":
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+	case "microphone":
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 	default:
-		writeErr(w, 400, "target 只接受 accessibility / screencapture")
+		writeErr(w, 400, "target 只接受 accessibility / screencapture / microphone")
 		return
 	}
 	if err := exec.Command("open", url).Start(); err != nil {

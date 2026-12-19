@@ -126,7 +126,11 @@ func taskLine(v TaskView) string {
 		enabled = "停用"
 	}
 	if v.Done {
-		enabled = "已完成（调度已停）"
+		if v.AutoDone {
+			enabled = "已完成（系统自动归档：定时一次执行成功，调度已停）"
+		} else {
+			enabled = "已完成（调度已停）"
+		}
 	}
 	return fmt.Sprintf("- %s｜id=%s｜%s｜%s｜%s%s%s", v.Title, v.ID, describeSchedule(v.Schedule), describeExecutor(&v.TaskItem), enabled, next, status)
 }
@@ -145,7 +149,11 @@ func taskDetail(v TaskView, records []*RunRecord) string {
 	}
 	status := map[bool]string{true: "启用", false: "停用"}[v.Enabled] + "｜上次执行 " + last
 	if v.Done {
-		status += "｜已完成（" + formatMillis(v.DoneAt) + " 标记，调度已停）"
+		mark := "标记，调度已停"
+		if v.AutoDone {
+			mark = "系统自动归档：定时一次执行成功，调度已停"
+		}
+		status += "｜已完成（" + formatMillis(v.DoneAt) + " " + mark + "）"
 	}
 	lines := []string{
 		"任务：" + v.Title,

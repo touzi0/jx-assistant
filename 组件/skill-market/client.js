@@ -1,4 +1,4 @@
-/* 组件：企业技能包 / 工作流（市场）—— 浏览器半边。
+/* 组件：企业技能库 / AI 标准流程（市场）—— 浏览器半边。
  *
  * 原本体 web/app-market.js 的市场部分与 index.html 里的三块硬编码
  * （侧栏按钮 / #market-view 视图 / 上传弹层）整体迁入本组件：后端
@@ -53,8 +53,8 @@
     // 手机三列网格全归插槽——见 app-core.js 的 JX.slot 与 AGENT.md「界面插槽」
     btnEntry = (window.JX && JX.slot) ? JX.slot('sidebar.foot').add({
       key: 'skill-market', id: 'btn-market', order: 2, owner: '组件 skill-market',
-      title: '企业技能包 / 工作流：安装/更新 技能、组件与插件',
-      label: '企业技能包 / 工作流',
+      title: '企业技能库 / AI 标准流程：安装/更新 技能、组件与插件',
+      label: '企业技能库 / AI 标准流程',
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14l-1.2 12a1.5 1.5 0 0 1-1.5 1.4H7.7A1.5 1.5 0 0 1 6.2 19z"/><path d="M8.5 10V6a3.5 3.5 0 0 1 7 0v4"/></svg>',
     }) : null;
     if (btnEntry) {
@@ -76,10 +76,10 @@
       btnEl.dataset.cxMount = ID;
       btnEl.className = 'foot-btn';
       btnEl.dataset.order = '10';
-      btnEl.title = '企业技能包 / 工作流：安装/更新 技能、组件与插件';
+      btnEl.title = '企业技能库 / AI 标准流程：安装/更新 技能、组件与插件';
       btnEl.innerHTML =
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14l-1.2 12a1.5 1.5 0 0 1-1.5 1.4H7.7A1.5 1.5 0 0 1 6.2 19z"/><path d="M8.5 10V6a3.5 3.5 0 0 1 7 0v4"/></svg>' +
-        '<span class="foot-btn-label">企业技能包 / 工作流</span>';
+        '<span class="foot-btn-label">企业技能库 / AI 标准流程</span>';
       grid.appendChild(btnEl);
       [...grid.children]
         .sort((a, b) => (parseFloat(a.dataset.order || 50) - parseFloat(b.dataset.order || 50)))
@@ -95,8 +95,8 @@
       viewEl.innerHTML =
         '<div class="mk-head">' +
         '<div class="mk-title">' +
-        '<h2>企业技能包 / 工作流</h2>' +
-        '<span id="mk-server" class="mk-server" title="企业技能包 / 工作流 / 企业小程序地址（设置 · 网络访问 可改）"></span>' +
+        '<h2>企业技能库 / AI 标准流程</h2>' +
+        '<span id="mk-server" class="mk-server" title="企业技能库 / AI 标准流程 / 企业小程序地址（设置 · 网络访问 可改）"></span>' +
         '</div>' +
         '<input id="mk-search" type="search" placeholder="搜索名称 / 描述 / 标签…" autocomplete="off" spellcheck="false">' +
         '<button id="mk-refresh" class="mk-icon-btn" title="刷新清单">' +
@@ -104,7 +104,7 @@
         '</button>' +
         '</div>' +
         '<div class="mk-tabs">' +
-        '<button data-mk-tab="skill" class="mk-tab active">工作流/技能</button>' +
+        '<button data-mk-tab="skill" class="mk-tab active">AI 标准流程/技能</button>' +
         '<button data-mk-tab="component" class="mk-tab">标准组件</button>' +
         '<button data-mk-tab="plugin" class="mk-tab">兼容插件</button>' +
         '<button data-mk-tab="mcp" class="mk-tab">MCP</button>' +
@@ -282,13 +282,13 @@
     if (!list) return;
     const sug = mkData.suggested || '';
     list.innerHTML =
-      '<div class="mk-hint">还没配置企业技能包 / 工作流 / 企业小程序地址。两者由同一台 jxai-server 提供（部署一次，技能/组件/插件装这一处）。' +
+      '<div class="mk-hint">还没配置企业技能库 / AI 标准流程 / 企业小程序地址。两者由同一台 jxai-server 提供（部署一次，技能/组件/插件装这一处）。' +
       (sug
         ? '<br>检测到远程接入网关，推荐直接用同一台服务器：' +
         '<div class="mk-suggest"><code>' + esc(sug) + '</code></div>' +
         '<div class="mk-suggest-acts"><button id="mk-use-suggested" class="mk-act">填入此地址</button>' +
         '<button id="mk-go-settings" class="mk-act ghost">手动设置</button></div>'
-        : '<br>到 设置 · 网络访问 · 企业技能包 / 工作流 的服务器地址里填（如 https://jxaizz.com:2227）。' +
+        : '<br>到 设置 · 网络访问 · 企业技能库 / AI 标准流程 的服务器地址里填（如 https://jxaizz.com:2227）。' +
         '<div class="mk-suggest-acts"><button id="mk-go-settings" class="mk-act">去设置</button></div>') +
       '</div>';
     const use = $('mk-use-suggested');
@@ -921,7 +921,7 @@
       if (!($('mku-desc').value || '').trim()) msg += '（没写描述：市场卡片上会没有说明文字，建议补一行）';
       if (!isReq && note) msg += '\n更新说明将随本版显示在卡片上。';
       if (mkuExcluded.length) msg += '\n打包已剔除运行时文件：' + mkuExcluded.slice(0, 8).join('、') + (mkuExcluded.length > 8 ? ' 等' : '');
-      if (!meName) msg += '（未设置发布者姓名：市场服务器记不了归属，发布会失败——去 设置 · 网络访问 · 企业技能包 / 工作流 填一个）';
+      if (!meName) msg += '（未设置发布者姓名：市场服务器记不了归属，发布会失败——去 设置 · 网络访问 · 企业技能库 / AI 标准流程 填一个）';
     }
     if (mkuBusy) { msg = isReq ? '正在提交…' : '正在发布…'; kind = ''; }
     else if (mkuErr) { msg = mkuErr; kind = 'err'; } // 提交/推导失败的提示盖过「就绪」
@@ -1035,9 +1035,9 @@
     if (!host) return;
     host.classList.remove('hidden');
     host.innerHTML =
-      '<h4>企业技能包 / 工作流</h4>' +
+      '<h4>企业技能库 / AI 标准流程</h4>' +
       '<div class="set-field">' +
-      '<div class="sf-label">企业技能包 / 工作流 / 企业小程序地址</div>' +
+      '<div class="sf-label">企业技能库 / AI 标准流程 / 企业小程序地址</div>' +
       '<input id="set-market-url" class="pf-input" placeholder="https://jxaizz.com:2227" autocomplete="off" spellcheck="false">' +
       '<p class="sf-desc">企业技能市场与企业小程序同一台服务端：填服务器地址即可（https://域名或IP:端口），清单与 /sites 等路径后缀由程序自动拼；改动即时生效，留空则市场页显示未配置。</p>' +
       '</div>' +

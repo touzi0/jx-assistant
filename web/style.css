@@ -994,6 +994,15 @@ body.xfer-on .update-banner { top: 52px; }
 .fvw-btn:disabled:hover { color: var(--text-2); border-color: var(--border); }
 .fvw-btn.primary:disabled:hover { color: #fff; border-color: var(--accent); }
 
+/* ---------- 文件名保后缀两段式（app-core.js 的 appendFileName 填充） ----------
+   用户口径 2026-12-17：文件名长时省略号不许吞掉文件类型——主名 .nm-pre 可省略、
+   后缀 .nm-ext 永不收缩，容器被压窄时省略号只落在主名中间，.docx/.xlsx 任何
+   宽度下都露出。使用处（交付卡 .dc-name / 附件卡 .attach-name / 远程目录
+   .rm-fname）：容器自身须 display:flex 且可被压缩（min-width:0 或
+   overflow:hidden）。JS 层另有 clipFileName 掐上限，见 app-core.js。 */
+.nm-pre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm-ext { flex: none; white-space: nowrap; }
+
 /* 交付成果卡片：deliver_result 登记的最终交付文件。
    每行动作按访问位置自适应（app-chat.js 的 isRemoteClientEnv）：本机「打开 /
    右侧查看 / 在文件夹中打开」，整行可点击并打开文件；远程端（手机壳/别的电脑/
@@ -1027,8 +1036,12 @@ body.xfer-on .update-banner { top: 52px; }
    优先级：文件名先完整显示（真放不下才省略）→ 剩下有富余才显示灰色说明（它只是
    一句「这文件是什么」的简介，不重要）；富余连两个字都摆不下时整块不显示
    （由 dcStackRO 判定，见 app-chat.js），不做「灰字占半行、文件名被挤」的分配。 */
+/* 文件名始终单行：以前用 word-break 逐字折行，窄屏会被挤成好几行。2026-12-17 起
+   再进一步——主名/后缀两段式（appendFileName + .nm-pre/.nm-ext）：放不下时省略
+   号落在主名中间，后缀（文件类型）永不吞；JS 层 clipFileName 先掐到 40 码点，
+   长名在宽屏也不独占整行（灰色说明才有机会露脸）。hover title 是完整路径。 */
 .dc-main { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
-.dc-name { font-family: Consolas, "Courier New", monospace; font-size: 1em; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-name { font-family: Consolas, "Courier New", monospace; font-size: 1em; flex: 0 1 auto; min-width: 0; display: flex; overflow: hidden; }
 .dc-note { flex: 1 1 0; min-width: 0; font-size: .93em; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dc-acts { flex: none; display: flex; gap: 6px; }
 /* 折叠态（行宽不足两块等宽 + 间距）：按钮组独占第二行 */
@@ -1673,7 +1686,9 @@ body.rp-open .w-handle { display: none; }
 .attach-item .attach-icon svg { width: 15px; height: 15px; }
 .attach-name {
   font-size: 12.5px; font-weight: 500; color: var(--text);
-  max-width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* 主名/后缀两段式（appendFileName + .nm-pre/.nm-ext）：超长时省略号落主名、
+     后缀（文件类型）永不吞（2026-12-17 用户口径，与交付卡 .dc-name 同一套） */
+  max-width: 168px; display: flex; min-width: 0; overflow: hidden;
 }
 .attach-size { font-size: 11.5px; color: var(--text-3); flex-shrink: 0; }
 .attach-item.uploading { opacity: .6; }
@@ -2890,6 +2905,8 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
 .rm-entry:hover { background: var(--hover); }
 .rm-entry svg { width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }
 .rm-entry span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 文件行名字走两段式（appendFileName）：与交付卡 .dc-name 同一套，后缀不吞 */
+.rm-entry span.rm-fname { display: flex; min-width: 0; }
 .rm-entry.file { color: var(--text-3); cursor: default; }
 .rm-entry.file svg { color: var(--text-3); opacity: .7; }
 .rm-empty { padding: 12px; font-size: 12px; color: var(--text-3); text-align: center; }
@@ -3118,6 +3135,14 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
   border: 1px solid var(--border-2); cursor: zoom-in; display: block;
 }
 .tc-img:hover { border-color: var(--accent); }
+
+/* 用户气泡里的图片附件（上传图片的注记信封行渲染来的） */
+.msg-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.msg-img {
+  max-width: 160px; max-height: 160px; border-radius: 8px;
+  border: 1px solid var(--border-2); cursor: zoom-in; display: block;
+}
+.msg-img:hover { border-color: var(--accent); }
 
 /* ---------- 提问/计划审批卡片 与 待办面板 ---------- */
 .q-card .ap-body p { margin: 0; font-size: 13px; color: var(--text); }
@@ -3621,7 +3646,7 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
      同吃一个三列网格——网格在 .sidebar-foot 上，格容器保持 display:contents，
      设置行 grid-column 整行独占最底。
      三列用 minmax(0, 1fr) 而不是 1fr：1fr 的实际下限是 auto，即每个格子的
-     min-content，「企业技能包 / 工作流」这种长名会把第一列撑开、后两列被挤成
+     min-content，「企业技能库 / AI 标准流程」这种长名会把第一列撑开、后两列被挤成
      竖排（2026-11-06 用户报的现象）。minmax(0,…) 去掉内容下限＝真正三格均分、
      宽度不可调；再靠条目 min-width:0 + 固定格高 + 标签最多两行截断收住内容。
      条目多了自动换行：3 个一行，4~6 个自动两行（序号小的排下一行，见插槽排序） */
@@ -3635,8 +3660,8 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
   }
   /* 标签最多两行，多出来的直接裁掉（不用省略号、也不换行撑破格子）。
      断行按「词/空格」走（keep-all）：中文长名在空格处断开——
-     「企业技能包 / 工作流」断成「企业技能包」＋「/ 工作流」两行，
-     而不是从中间任意一个字切成「企业技能包 / 工」＋「作流」；
+     「企业技能库 / AI 标准流程」断成「企业技能库」＋「/ AI 标准流程」两行，
+     而不是从中间任意一个字切成「企业技能库 / AI 标」＋「准流程」；
      单个词长到一行放不下时再由 overflow-wrap 兜底任意断 */
   .sidebar-foot .foot-btn-label {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
