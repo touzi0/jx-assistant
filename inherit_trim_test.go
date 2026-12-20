@@ -145,9 +145,12 @@ func TestCreateSubInheritsUpToLastClosedStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(rows[0].Text()), &im); err != nil {
 		t.Fatal(err)
 	}
-	body := rows[1:]
-	if im.Count != len(body) {
-		t.Fatalf("标记行 count=%d 与实际复制行数 %d 不一致（前端靠它切分继承段）", im.Count, len(body))
+	body := rows[1 : 1+im.Count] // 承接段恰 count 行；其后是建会话事务预落的身份快照行（子对话专属）
+	if im.Count+1 != len(rows)-1 {
+		t.Fatalf("承接段（%d 行）之后应恰有 1 条预落身份快照行，实得总行数 %d", im.Count, len(rows)-1)
+	}
+	if tail := rows[len(rows)-1]; tail.Kind != kindEnv || !strings.Contains(tail.Text(), "本会话是子对话") {
+		t.Fatalf("承接段之后应是预落的身份快照 env 行，实得 kind=%s", tail.Kind)
 	}
 	// 期望：user + 第一轮(assistant+结果) = 3 行；半开的第二轮整组不在
 	if len(body) != 3 {
@@ -198,10 +201,15 @@ func TestCreateSubIdleParentCopiesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows)-1 != 6 {
-		t.Fatalf("空闲态应整份复制（6 行：提问 + 两轮工具组 + 收尾答案），实得 %d 行", len(rows)-1)
+	// 行 6 条：提问 + 两轮工具组 + 收尾答案（承接段）；库尾另有一条建会话
+	// 事务预落的身份快照 env 行（子对话专属，不属于承接段）。
+	if len(rows)-2 != 6 {
+		t.Fatalf("空闲态应整份复制（6 行：提问 + 两轮工具组 + 收尾答案），实得 %d 行", len(rows)-2)
 	}
-	assertPrefixLegal(t, rows[1:])
+	if tail := rows[len(rows)-1]; tail.Kind != kindEnv || !strings.Contains(tail.Text(), "本会话是子对话") {
+		t.Fatalf("库尾应是预落的身份快照 env 行，实得 kind=%s", tail.Kind)
+	}
+	assertPrefixLegal(t, rows[1:len(rows)-1])
 }
 
 // ④ 会话级分支（左栏/右栏右键，无 upTo）：同样只剥半开组。

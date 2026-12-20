@@ -73,8 +73,8 @@ type Attachment struct {
 	Height    int
 	Bytes     int
 	SHA256    string
-	// ShrunkFrom 非空表示入库时做了缩放/转码：记原图的尺寸与字节数，read_image
-	// 据此向模型交代（它看到的是缩略版，看不清细节时知道原因）。
+	// ShrunkFrom 非空表示入库时做了缩放/转码：记原图的尺寸与字节数，inlineNote
+	// 据此向模型交代缩放事实（原图尺寸→内联尺寸，只报数字不引导）。
 	ShrunkFrom string
 }
 
@@ -466,9 +466,12 @@ func imageEnvelope(att *Attachment, srcPath string) string {
 		att.File, att.MediaType, att.Width, att.Height, att.Bytes, src)
 }
 
-// inlineNote read_image 结果里向模型交代图片的处理情况：缩过的说明原图规模
-// （模型知道看到的是缩略版，看不清细节时会换 OCR 等手段而不是硬猜）；
-// 解不了码又超预算的说明没内联（纯信封）——不能让模型以为它「看过」。
+// inlineNote read_image 结果里向模型交代图片的处理情况。缩过的只报缩放
+// 事实——原图多少×多少、已缩到多少×多少（用户 2026-12-20：模型知道图缩了
+// 自然会自己想办法放大再看，只值得说明压缩情况，不写「看不清」类引导，
+// 对齐 DSH/pi 的尺寸事实口径）；图没进上下文时才说明：纯文本模型交代不
+// 支持图片（可 OCR 读文字），解不了码又超预算的说明没内联（纯信封）——
+// 不能让模型以为它「看过」。
 func inlineNote(att *Attachment, target LLMTarget) string {
 	switch {
 	case !target.SupportsImages:
@@ -476,7 +479,7 @@ func inlineNote(att *Attachment, target LLMTarget) string {
 	case base64Len(att.Bytes) > attachmentMaxInlineB64:
 		return fmt.Sprintf("\n（这张图 %s 超出模型单图预算且无法本地压缩（webp 等格式），本次没有内联给你；需要看内容请让用户转成 jpg/png，或改用 OCR 识别文字）", humanSize(int64(att.Bytes)))
 	case att.ShrunkFrom != "":
-		return fmt.Sprintf("\n（原图 %s，已缩到 %d×%d 后内联给你，细节看不清时可用 OCR 工具识别原文）", att.ShrunkFrom, att.Width, att.Height)
+		return fmt.Sprintf("\n（原图 %s，已缩到 %d×%d 后内联给你）", att.ShrunkFrom, att.Width, att.Height)
 	}
 	return ""
 }

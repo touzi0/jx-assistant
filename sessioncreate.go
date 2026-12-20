@@ -206,8 +206,37 @@ func (a *App) createSession(p createSessionParams) (*SessionMeta, error) {
 				uploads = append(uploads, &nu)
 			}
 		}
+		// 子对话身份快照行随事务预落（承接段之后、任何用户消息之前）：渲染时
+		// 相对承接的最后一条快照差分，模型以「环境更新·新增条目」读到身份行
+		// ——位置恰好在 KV 前缀断点（承接段结束处）之后、用户消息之前；前端
+		// 按环境快照的既有折叠样式显示。绝不能等 Assemble 才落（追加式落库会
+		// 排到用户消息之后——2026-12-20 前的错误形态）。
+		if m.ParentID != "" {
+			maxSeq := int64(0)
+			for _, r := range rows {
+				if r.Seq > maxSeq {
+					maxSeq = r.Seq
+				}
+			}
+			rows = append(rows, &StoredMessage{
+				Message: TextMessage("system", a.envPrompt(m)), Kind: kindEnv,
+				CreatedAt: now(), Seq: maxSeq + 1,
+			})
+		}
 		if err := a.Store.CreateWithRows(m, rows, uploads); err != nil {
 			return nil, createSessionErr(500, "继承父对话上下文失败: %v", err)
+		}
+	} else if m.ParentID != "" {
+		// 无承接的子对话（dispatch_sub 标准子对话、非继承专家）：身份快照行
+		// 是首条 env 行，渲染为整份快照（含身份行），位置在任务书之前；同
+		// 事务落库（会话行+身份行一次写完）。Assemble 重算与本行一致即不落
+		// 新行（envPrompt 对子会话恒含身份行，见 agent.go）。
+		envRow := &StoredMessage{
+			Message: TextMessage("system", a.envPrompt(m)), Kind: kindEnv,
+			CreatedAt: now(), Seq: 1,
+		}
+		if err := a.Store.CreateWithRows(m, []*StoredMessage{envRow}, nil); err != nil {
+			return nil, createSessionErr(500, "子对话初始化失败: %v", err)
 		}
 	} else if err := a.Store.Create(m); err != nil {
 		return nil, err

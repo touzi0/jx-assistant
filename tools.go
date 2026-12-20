@@ -1563,7 +1563,7 @@ func minInt(a, b int) int {
 func readImageTool() Tool {
 	return Tool{
 		Spec: toolSpec("read_image",
-			"查看一张图片（png / jpg / gif / webp）。图片会展示给用户；若当前模型支持视觉，你将直接看到图片内容（超大图会自动缩到 2048 像素内再给你看，细节看不清时改用 OCR）。path 支持相对工作区的路径。",
+			"查看一张图片（png / jpg / gif / webp）。图片会展示给用户；若当前模型支持视觉，你将直接看到图片内容。path 支持相对工作区的路径。",
 			objSchema(map[string]any{
 				"path": strProp("图片文件路径（相对或绝对）"),
 			}, "path")),

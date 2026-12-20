@@ -104,7 +104,7 @@ func TestStoreAttachmentShrinksBigImageToFitBudget(t *testing.T) {
 		t.Fatalf("入库后边长仍超上限：%dx%d", att.Width, att.Height)
 	}
 	if att.ShrunkFrom == "" {
-		t.Fatalf("缩过的图应记原图规模（向模型交代）")
+		t.Fatalf("缩过的图应记原图规模（供 inlineNote 交代缩放事实）")
 	}
 	// 入库文件与描述一致
 	data, mt, err := a.loadAttachment(att.File)
@@ -134,10 +134,13 @@ func TestStoreAttachmentShrinksBigImageToFitBudget(t *testing.T) {
 	if out2 := inlineImagesForRequest(a, msgs, LLMTarget{}); len(out2) != len(msgs) {
 		t.Fatalf("纯文本模型不应插入图片消息")
 	}
-	// read_image 结果文案交代了缩放
+	// 缩过的图只报缩放事实（原图→内联尺寸），不得夹带「看不清」类引导或 OCR
 	note := inlineNote(att, LLMTarget{SupportsImages: true})
 	if !strings.Contains(note, "原图") || !strings.Contains(note, "已缩到") {
-		t.Fatalf("read_image 应向模型说明已缩放：%q", note)
+		t.Fatalf("read_image 应说明缩放事实：%q", note)
+	}
+	if strings.Contains(note, "看不清") || strings.Contains(note, "OCR") {
+		t.Fatalf("缩放说明只能是事实，不得夹带引导：%q", note)
 	}
 }
 
