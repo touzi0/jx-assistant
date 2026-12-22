@@ -85,8 +85,8 @@ Source: "stage\md-viewer\*"; DestDir: "{app}\md-viewer"; Flags: ignoreversion
 Source: "stage\使用说明.md"; DestDir: "{app}"; Flags: ignoreversion
 ; 第三方组件声明：随包装到安装目录（开源合规，升级覆盖安装）
 Source: "stage\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-; No-Cloud 附加条款（LICENSE 旁）：随包装到安装目录（升级覆盖安装）
-Source: "stage\NO-CLOUD-ADDENDUM.md"; DestDir: "{app}"; Flags: ignoreversion
+; No-Claude 附加条款（LICENSE 旁）：随包装到安装目录（升级覆盖安装）
+Source: "stage\NO-CLAUDE-ADDENDUM.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; exe 文件名切换的迁移清理：装「AI数字助理.exe」（2026-11-19 起的发行名）时

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="license: Apache 2.0 + No-Cloud Addendum" src="https://img.shields.io/badge/license-Apache_2.0_%2B_No--Cloud_Addendum-blue">
+  <img alt="license: Apache 2.0 + No-Claude Addendum" src="https://img.shields.io/badge/license-Apache_2.0_%2B_No--Claude_Addendum-blue">
   <img alt="language" src="https://img.shields.io/badge/Go%20%2B%20vanilla%20JS-no%20framework-00ADD8">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Web%20%7C%20Phone-lightgrey">
 </p>
@@ -194,15 +194,15 @@ OpenAI 兼容 API 的地址 + Key。没有 Key？地址填 `mock`，离线跑通
 
 ## 📄 许可证
 
-[Apache License 2.0](LICENSE) + [No-Cloud 附加条款](NO-CLOUD-ADDENDUM.md)：允许商用、修改与分发；使用者自动获得贡献者授予的专利许可，若对使用者发起专利诉讼则许可自动终止。
+[Apache License 2.0](LICENSE) + [No-Claude 附加条款](NO-CLAUDE-ADDENDUM.md)：允许商用、修改与分发；使用者自动获得贡献者授予的专利许可，若对使用者发起专利诉讼则许可自动终止。
 
-附加条款（Apache 2.0 原文未改、独立成文）约定：未经许可方事先书面许可，不得把本项目或其衍生作品用于 **商业云服务**、**AI 模型训练或评测**、**商业 AI 编程服务**；并点名将 Anthropic, PBC 及其关联方、代理，以及其爬虫 / 模型 / 产品（Claude、Claude Code、ClaudeBot 等）排除在授权之外（不得抓取、训练、评测、蒸馏等）；同时禁止任何人使用 Anthropic 的模型或工具（Claude、Claude Code 等）查阅、修改、生成或分析本项目源码。具体定义与仍然允许的用法见 [NO-CLOUD-ADDENDUM.md](NO-CLOUD-ADDENDUM.md)。
+附加条款（Apache 2.0 原文未改、独立成文）约定：未经许可方事先书面许可，不得把本项目或其衍生作品用于 **商业云服务**、**AI 模型训练或评测**、**商业 AI 编程服务**；并点名将 Anthropic, PBC 及其关联方、代理，以及其爬虫 / 模型 / 产品（Claude、Claude Code、ClaudeBot 等）排除在授权之外（不得抓取、训练、评测、蒸馏等）；同时禁止任何人使用 Anthropic 的模型或工具（Claude、Claude Code 等）查阅、修改、生成或分析本项目源码。具体定义与仍然允许的用法见 [NO-CLAUDE-ADDENDUM.md](NO-CLAUDE-ADDENDUM.md)。
 
 2026-12-21 之前发布的版本仍按 Apache License 2.0 授权。
 
 ## 🙏 开源声明与致谢
 
-本项目自身代码以 [Apache License 2.0](LICENSE) + [No-Cloud 附加条款](NO-CLOUD-ADDENDUM.md) 授权。产品同时分发了若干第三方开源组件与模型文件：**均为原样分发、未作任何修改**，各组件按其原始许可条款分发、著作权归其版权人所有，本声明不改变其条款。完整清单（逐条版权行、协议、来源链接与 copyleft 专项说明）见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，该声明也随安装包分发到安装目录。
+本项目自身代码以 [Apache License 2.0](LICENSE) + [No-Claude 附加条款](NO-CLAUDE-ADDENDUM.md) 授权。产品同时分发了若干第三方开源组件与模型文件：**均为原样分发、未作任何修改**，各组件按其原始许可条款分发、著作权归其版权人所有，本声明不改变其条款。完整清单（逐条版权行、协议、来源链接与 copyleft 专项说明）见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，该声明也随安装包分发到安装目录。
 
 向以下关键组件致谢（此处分类简列，完整清单以声明文件为准）：
 

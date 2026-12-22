@@ -1,7 +1,7 @@
-# No-Cloud Addendum to the Apache License, Version 2.0
+# No-Claude Addendum to the Apache License, Version 2.0
 
 Version 1.0 — 2026-12-21
-SPDX-License-Identifier: LicenseRef-Apache-2.0-with-No-Cloud-Addendum-1.0
+SPDX-License-Identifier: LicenseRef-Apache-2.0-with-No-Claude-Addendum-1.0
 
 Copyright (c) 2026 Shenzhen Jianxiang Technology Co., Ltd.
 (深圳坚祥科技有限公司)
@@ -237,5 +237,5 @@ You accept this Addendum.
 APPENDIX: NOTICE TO INCLUDE WITH REDISTRIBUTIONS
 
    Licensed under the Apache License, Version 2.0, subject to the
-   No-Cloud Addendum to the Apache License, Version 2.0, v1.0
-   (see NO-CLOUD-ADDENDUM.md).
+   No-Claude Addendum to the Apache License, Version 2.0, v1.0
+   (see NO-CLAUDE-ADDENDUM.md).

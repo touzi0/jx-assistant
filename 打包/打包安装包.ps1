@@ -331,9 +331,9 @@ $notices = Join-Path $root "THIRD-PARTY-NOTICES.md"
 if (-not (Test-Path $notices)) { throw "缺少第三方组件声明：$notices（仓库根目录必须有 THIRD-PARTY-NOTICES.md）" }
 Copy-Item $notices $stage -Force
 
-# No-Cloud 附加条款（LICENSE 旁）：随安装包分发，装到 {app}\NO-CLOUD-ADDENDUM.md
-$addendum = Join-Path $root "NO-CLOUD-ADDENDUM.md"
-if (-not (Test-Path $addendum)) { throw "缺少 No-Cloud 附加条款：$addendum（仓库根目录必须有 NO-CLOUD-ADDENDUM.md）" }
+# No-Claude 附加条款（LICENSE 旁）：随安装包分发，装到 {app}\NO-CLAUDE-ADDENDUM.md
+$addendum = Join-Path $root "NO-CLAUDE-ADDENDUM.md"
+if (-not (Test-Path $addendum)) { throw "缺少 No-Claude 附加条款：$addendum（仓库根目录必须有 NO-CLAUDE-ADDENDUM.md）" }
 Copy-Item $addendum $stage -Force
 
 # 最终用户许可协议（安装向导第二步显示，选中「我同意」才能继续）：LicenseFile
