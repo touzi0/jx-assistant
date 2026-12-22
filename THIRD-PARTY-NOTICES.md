@@ -1,6 +1,6 @@
 # 第三方组件声明（Third-Party Notices）
 
-本文件与 LICENSE 同级维护：LICENSE 约束本产品自身代码（Apache-2.0），
+本文件与 LICENSE 同级维护：LICENSE 约束本产品自身代码（Apache-2.0 + No-Cloud 附加条款，见 NO-CLOUD-ADDENDUM.md），
 本文件覆盖随产品分发的第三方组件。分发渠道对应：桌面安装包 = §1–§6；安卓 APK = 另加 §7。
 
 本产品包含以下第三方开源组件。除特别标注外均为原样分发、未作修改；

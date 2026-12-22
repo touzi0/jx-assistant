@@ -484,14 +484,12 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/cc-plugins/marketplace/add", a.handleCCMarketplaceAdd)
 	mux.HandleFunc("GET /api/cc-plugins/marketplace/{id}", a.handleCCMarketplaceBrowse)
 	mux.HandleFunc("GET /api/cc-plugins/commands", a.handleCCPluginCommands)
-	// 独立 MCP 服务器（mcpservers*.go）：注册表 + 设计软件桥目录一键安装
+	// 独立 MCP 服务器（mcpservers*.go）：注册表；带文件的连接器包随市场安装落位（mcpinstall.go）
 	mux.HandleFunc("GET /api/mcp", a.handleListMCPServers)
 	mux.HandleFunc("POST /api/mcp", a.handleUpsertMCPServer)
 	mux.HandleFunc("POST /api/mcp/delete", a.handleDeleteMCPServer)
 	mux.HandleFunc("POST /api/mcp/test", a.handleTestMCPServer)
 	mux.HandleFunc("POST /api/mcp/upload", a.handleUploadMCPServers)
-	mux.HandleFunc("GET /api/mcp/catalog", a.handleMCPCatalog)
-	mux.HandleFunc("POST /api/mcp/catalog/install", a.handleMCPCatalogInstall)
 	// 组件两档（内置 组件/ 与用户 组件/user/）同一套接口：清单、开关（含会话级
 	// 覆盖 ?s= / session）、用户组件卸载。开放给 call_api 让长期助理能查能开关。
 	a.apiRoute(mux, "GET /api/components", a.handleListComponents, apiMeta{

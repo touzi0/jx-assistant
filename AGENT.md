@@ -1420,8 +1420,9 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 落一张中断卡片——`kind=report origin=interrupt`，三种首句：【用户中断】（停止按钮 /
 长期助理代停 / 看门狗硬终结：触发者与原因）、【系统中断】（服务重启：重启时间）、
 【执行中断】（模型输出到一半流断了、自动重试都没接上：原因与时间，`cutCardText`）。
-后半段（`interruptCardTail`）只说事实：**本轮在执行中途被打断，不是任务完成**，被中止/
-未执行的调用已带标注。卡片进上下文（发给模型的是 user 消息），前端渲染成左侧虚线通知块、
+卡片只说首句，不再追一段统一尾注（2026-12-21 用户口径：「本轮在执行中途被打断……」
+那段纯属多余，前端与给模型的上下文都删）。卡片进上下文（发给模型的是 user 消息），
+前端渲染成左侧虚线通知块、
 尾部常显；尾部那张卡挂「继续」按钮（纯 UI，不进上下文）：`send('继续')`——与用户
 自己打字发「继续」完全同一条路，没有别的逻辑。卡片正文里没有任何对用户说话的文案。
 中断可能落在思考到一半（思考行空正文、组装时跳过，模型本看不到）、输出到一半、工具
@@ -2284,7 +2285,7 @@ Claude 分区管理；输入框 `/` 触发插件命令弹层。
   验证）+ ccplugin_mod_test.go（goja 语法矩阵/ESM 转换/handler 链/mods
   端到端：官方 first-mod 示例原文全链路）。
 
-## 独立 MCP 连接器（mcpservers*.go / mcpcatalog.go / mcpclient.go）
+## 独立 MCP 连接器（mcpservers*.go / mcpinstall.go / mcpclient.go）
 
 不装整个 CC 插件、直接添加一个 MCP 服务的注册表（stdio 命令或 http/sse
 地址）。协议客户端在 mcpclient.go（与 CC 插件桥共用同一实现；宿主经
@@ -2303,37 +2304,50 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
   显式动作（设置页测试/开关启用/安装）才建立连接，连接后常驻复用、死亡
   自愈重启。stdio 子进程 spawn 过 hideConsoleWindow（mcpclient.go），
   Windows 桌面形态不弹控制台黑窗。
-- **状态**：`<dataDir>/mcp-servers.json`（增删/开关/来源 manual 或
-  catalog:<id>）；桥代码与各桥独立 venv 落 `<dataDir>/mcp-servers/<id>/`。
-  信任边界与 CC 插件 mcp 组件一致：显式添加并启用 = 放行该连接器工具，
-  不逐工具审批。不进统一插件页（有独立的 设置→MCP 分区，app-mcp.js）。
-- **设计软件桥目录**（mcpcatalog.go，内置制造业常用软件的社区 MCP 桥，
-  设置页一键安装）：solidworks（yimu0824/solidworks-mcp，COM）、multicad
-  （AnCode666/multiCAD-mcp，中望 ZWCAD/AutoCAD/GstarCAD/BricsCAD）、blender
-  （PyPI mcp-for-blender + addon.py）、freecad（PyPI freecad-mcp，需
-  Python 3.12+，安装器检测拦截）、autocad（vigneshpbmenon，轻量 2D）。
-  安装器走 GitHub codeload tar.gz（国内网络下 github.com 主站 git 协议常
-  断，codeload/raw 一般可达）+ venv pip。上游依赖钉版与垫片：solidworks/
-  multicad/autocad 均 import mcp 1.x 低层 API，pip 装 `mcp<2`
-  （fastmcp<4）；autocad 的 requirements 写了不存在的 pyautocad>=2.0.0、
-  `FastMCP(title=)` 老 kwarg，安装器直装可用版本并做一行替换。
+- **状态**：`<dataDir>/mcp-servers.json`（增删/开关/来源 manual / market:<id> /
+  builtin:<id>；旧版内置目录装的存量为 catalog:<id>，照常能用、只是没有
+  再装的入口）；带文件包落位的桥代码与各桥独立 venv 在
+  `<dataDir>/mcp-servers/<id>/`。信任边界与 CC 插件 mcp 组件一致：显式添加
+  并启用 = 放行该连接器工具，不逐工具审批。不进统一插件页（有独立的
+  设置→MCP 分区，app-mcp.js）。
+- **带文件的 MCP 市场包落位**（mcpinstall.go，`InstallFromPackage`，市场
+  安装 case "mcp" 在解析 mcp.json 之后、注册之前调用）：包根有
+  `install-manifest.json`（`{id, payload[], verify_import[], next[]}`）即带文件
+  包——mcp.json 里的 command/args 是相对 `<dataDir>/mcp-servers/` 的路径（如
+  `solidworks\.venv\Scripts\python.exe`，mcpPlainHost 以其为工作目录），所指
+  文件由安装器落位：payload 列出的文件/目录复制到 `mcp-servers/<id>/`（目录
+  整棵替换，更新不残留旧文件；越界路径/包根/绝对路径一律拒绝）→ 有
+  requirements.txt 才建 venv（PATH 里 `python -m venv`，残缺 .venv 删掉重建）
+  并 `pip install -r`（清华镜像失败再走官方源）→ venv 解释器 import
+  verify_import 冒烟，装不上就报错、不注册半截连接器。返回 `next[]` 作为
+  响应里的 `notes`，市场页装完弹给用户（如 Blender 端装插件）。包根没有清单
+  = 纯配置包，零动作只注册。设计软件桥（solidworks / multicad / blender /
+  autocad）2026-12-14 起就是这种包，在 2227 市场；**2026-12-20 删掉了设置页
+  原有的内置「设计软件桥目录」**（硬编码 5 个桥、源码从 GitHub codeload 拉，
+  国内经常下载不过来——用户口径「那一块没啥价值，以后就放市场里」），安装
+  动作随之挪进市场链路：源码随包从公司服务器下载，只剩依赖走 PyPI。
 - **API**：`GET /api/mcp`（清单+连通状态）、`POST /api/mcp`（增改）、
   `/delete`、`/test`（连通并列工具）、`POST /api/mcp/upload`（拖拽导入
-  .json 配置，multipart）、`GET /api/mcp/catalog`（目录+已装标记）、
-  `POST /api/mcp/catalog/install`（一键装，分钟级）。
+  .json 配置，multipart）。
 - **拖拽导入**：MCP 页支持把 .json 配置直接拖入（行业三形态：
   `{"mcpServers":{...}}` / `{"名":{...}}` / 单服务器对象用文件名当名，
   parseMCPServersDoc；与服务端 readMCPPackage 同语义、两端各持一份最小
   实现）。
 - **公司市场**：市场第四类型 mcp（服务端 jxaiserver 同步支持，包体为含
   mcp.json 的 zip，也接受裸 .json 直传）。客户端安装 = 下载解析后把每个
-  服务器注册为连接器（来源标 `market:<条目id>`），卸载按来源整组注销
-  （RemoveBySource）；已装标记按 HasSource。市场页有 MCP 标签。
+  服务器注册为连接器（来源标 `market:<条目id>`；带文件包先落位，见上），
+  卸载按来源整组注销（RemoveBySource，落位的文件不删——同目录可能还被
+  手动加的连接器引用，要清就手动删 `mcp-servers/<id>/`）；已装标记按
+  HasSource。市场页有 MCP 标签。「先装后传」打的是纯配置包（只有
+  mcp.json），另一台只注册不落文件——设计软件桥这类带本地文件的要在市场
+  发带 install-manifest.json 的整包。
 - **测试**：mcpservers_test.go（名称域/状态回读/清单段与常驻工具恒定性/
-  读取守卫/目录完整性/tar.gz 解压防穿越/三形态解析/按来源整组增删）；
-  mcp_install_now_test.go 为手动实装入口
-  （`JX_MCP_INSTALL_NOW=<目录id逗号列表> go test -run TestMCPInstallNow`，
-  驱动真实下载安装+握手验证，缺省跳过）。
+  读取守卫/三形态解析/按来源整组增删）；mcpinstall_test.go（带文件包落位：
+  payload 复制/整棵替换/越界拒绝/纯配置包零动作 + 走假市场的端到端）；
+  `TestMCPInstallFromPackageNow` 为手动实装入口
+  （`JX_MCP_PKG_ZIP=<市场包zip> [JX_MCP_DATA_DIR=<空目录>] go test -run
+  TestMCPInstallFromPackageNow`，驱动真实 venv+pip+冒烟+握手，缺省跳过；
+  2026-12-20 用市场里的 solidworks.zip 在空数据目录实测 35s 装完、14 个工具）。
 
 ### 与 Claude Code 的已知差异（有意为之或暂不支持）
 

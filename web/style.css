@@ -3922,14 +3922,10 @@ html.desktop-shell:not(.popout) .bpw-hint { display: none; }
 @media (max-width: 639.98px) { .wz-guard { display: none; } } /* 窄屏空间不足：卡片占满屏宽，带子放不下 */
 
 /* ============================================================
-   MCP 服务器（app-ccplugins.js 的 MCP 分区：手动添加行 + 设计软件
-   桥目录）。行本体复用 plugin-row / ccp-market-item 体系。
+   MCP 服务器（app-mcp.js 的 MCP 分区：手动添加行）。行本体复用
+   plugin-row / ccp-market-item 体系。
    ============================================================ */
 #mcp-add-type { padding: 7px 6px; border: 1px solid var(--bd, #d8d8de); border-radius: 8px; font-size: 12px; background: var(--bg); color: var(--text); }
-.mcp-catalog { display: grid; gap: 6px; margin: 4px 0 2px; }
-.mcp-cat-title { font-size: 12px; color: var(--text-2); }
-.mcp-cat-item .mcp-vendor { font-size: 11px; opacity: .7; margin-left: 8px; }
-.mcp-cat-item .mcp-req { font-size: 11px; opacity: .65; }
 .mcp-cmd { font-size: 11px; opacity: .6; word-break: break-all; margin-top: 2px; }
 .mcp-actions { display: flex; gap: 6px; margin-top: 6px; }
 .mcp-act { font-size: 11px; padding: 3px 12px; border-radius: 7px; border: 1px solid var(--bd, #d8d8de); background: transparent; cursor: pointer; color: inherit; }

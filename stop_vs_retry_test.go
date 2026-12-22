@@ -181,10 +181,13 @@ func TestStopVsRetry_StreamCutGivesContinueCard(t *testing.T) {
 		t.Errorf("审计应记成传输中断（stream_cut）:\n%s", strings.Join(rowTexts(a, m.ID), "\n"))
 	}
 	card := interruptCard(a, m.ID)
-	for _, want := range []string{"【执行中断】", "自动重试 " + itoa(modelTries) + " 次", "中途被打断", "不是任务完成"} {
+	for _, want := range []string{"【执行中断】", "自动重试 " + itoa(modelTries) + " 次"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("传输中断卡片缺少 %q: %q", want, card)
 		}
+	}
+	if strings.Contains(card, "不是任务完成") || strings.Contains(card, "被中止的半截") {
+		t.Errorf("传输中断卡片不该再带「本轮在执行中途被打断……」那段尾注: %q", card)
 	}
 	if strings.Contains(card, "重试连接") || strings.Contains(card, "可点") {
 		t.Errorf("卡片只说事实，不该有对用户说话的文案: %q", card)

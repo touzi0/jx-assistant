@@ -13,9 +13,10 @@ package main
 // （设置页测试 / 开关启用 / 安装）才建立连接；连接建立后常驻复用，死亡
 // 自愈重启。清单只来自状态文件，与连接状态无关（启动自检契约不受影响）。
 // 信任边界：显式添加并启用 = 放行该服务器的工具调用，不再逐工具审批。
-// 状态落 <dataDir>/mcp-servers.json；安装器（mcpcatalog.go）拉取的桥代码
-// 放 <dataDir>/mcp-servers/<id>/，每桥独立 venv，互不污染。设置页有独立
-// 的「MCP 连接器」分区（mcpservers_api.go）。
+// 状态落 <dataDir>/mcp-servers.json；带文件的连接器包（市场里的设计软件桥）
+// 落 <dataDir>/mcp-servers/<id>/，每桥独立 venv，互不污染——落位由市场安装
+// 链路调 mcpinstall.go 完成。设置页有独立的「MCP 连接器」分区
+// （mcpservers_api.go）。
 
 import (
 	"context"
@@ -40,7 +41,7 @@ type mcpServerEntry struct {
 	Name        string            `json:"name"`
 	Description string            `json:"description,omitempty"`
 	Enabled     bool              `json:"enabled"`
-	Source      string            `json:"source,omitempty"` // manual | catalog:<id> | builtin:<id>
+	Source      string            `json:"source,omitempty"` // manual | market:<id> | builtin:<id>（旧版内置目录装的存量为 catalog:<id>）
 	// RequiresCap 需要的会话能力（内置连接器用，如 computer）：能力没开时
 	// 既不进环境快照的清单（软性），调用也会被 requireCapability 拦下（硬性）。
 	RequiresCap string            `json:"requiresCap,omitempty"`
@@ -96,7 +97,7 @@ type MCPServersRegistry struct {
 	clients   map[string]*mcpClient // 已建连接（键：服务器名）
 	lastErr   map[string]string     // 最近一次启动/调用失败原因
 
-	installMu sync.Mutex // 目录安装器串行化（同一时间只装一个桥）
+	installMu sync.Mutex // 市场带文件包落位串行化（同一时间只装一个：venv/pip 互踩没意义）
 }
 
 // InitMCPServers 读状态文件构建清单（不连接——连接按需：模型调用自愈或
@@ -148,7 +149,8 @@ func (r *MCPServersRegistry) save() error {
 	return os.WriteFile(r.statePath, data, 0644)
 }
 
-// Root 返回 mcp-servers 数据根（安装器放代码的位置）。
+// Root 返回 mcp-servers 数据根（带文件的连接器包落位的位置，也是相对路径
+// command 的解析基准，见 mcpPlainHost）。
 func (r *MCPServersRegistry) Root() string { return r.root }
 
 // validate 校验并规范化一条定义（name 域、传输形态、必填项）。

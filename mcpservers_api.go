@@ -146,34 +146,3 @@ func (a *App) handleUploadMCPServers(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "servers": names})
 }
-
-// handleMCPCatalog 目录清单（含安装状态）。
-func (a *App) handleMCPCatalog(w http.ResponseWriter, r *http.Request) {
-	if a.MCPServers == nil {
-		writeJSON(w, 200, map[string]any{"items": []any{}})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"items": a.MCPServers.CatalogView()})
-}
-
-// handleMCPCatalogInstall 一键安装目录条目（下载+venv+pip+注册，可能要
-// 数分钟；返回注册的服务器名与给用户的后续步骤提示）。
-func (a *App) handleMCPCatalogInstall(w http.ResponseWriter, r *http.Request) {
-	if a.MCPServers == nil {
-		writeErr(w, 500, "MCP 注册表未初始化")
-		return
-	}
-	var body struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.ID) == "" {
-		writeErr(w, 400, "需要 id")
-		return
-	}
-	name, notes, err := a.MCPServers.InstallCatalog(body.ID)
-	if err != nil {
-		writeErr(w, 400, "安装失败："+err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "name": name, "notes": notes})
-}

@@ -1,7 +1,8 @@
 /* MCP 连接器独立设置页（mcpservers*.go 的浏览器半边）：
    「设置 → MCP」分区——连接器卡片（开关/测试/展开工具清单/删除）+
-   手动添加表单 + 设计软件桥目录一键安装。数据走 /api/mcp*；
-   渲染入口 renderMCPPage 由 app-settings.js 的 openSettings 统一触发。
+   手动添加表单。数据走 /api/mcp*；渲染入口 renderMCPPage 由 app-settings.js
+   的 openSettings 统一触发。设计软件桥（SolidWorks/中望/Blender…）不在这里
+   装——走市场「MCP」分区一键安装（带文件包自动落位，mcpinstall.go）。
    复用 app-core.js 的 $ / api / esc；样式复用 plugin-row / ccp-* 与
    style.css 尾部的 mcp-* 前缀类。 */
 
@@ -22,7 +23,7 @@ function mcpConnectorCard(s) {
   else if (s.connected) badges.push(`已连接 · ${s.toolCount} 个工具`);
   else if (s.lastError) badges.push('连接失败');
   else badges.push('待命 · 按需启动');
-  const fromCatalog = (s.source || '').startsWith('catalog:');
+  const fromMarket = (s.source || '').startsWith('market:');
   // 内置连接器（cua / windows-mcp）：随包分发、受能力门控，与用户手加的分开标
   const fromBuiltin = (s.source || '').startsWith('builtin:');
   const cmdLine = (s.type === 'http' || s.type === 'sse')
@@ -30,7 +31,7 @@ function mcpConnectorCard(s) {
   info.innerHTML =
     `<div class="pr-line"><b>${esc(s.name)}</b>` +
     `<span class="pr-ver">${esc(s.type || 'stdio')}</span>` +
-    `<span class="pr-ver">${fromBuiltin ? '内置' : fromCatalog ? '设计软件桥' : '手动添加'}</span></div>` +
+    `<span class="pr-ver">${fromBuiltin ? '内置' : fromMarket ? '市场安装' : '手动添加'}</span></div>` +
     (badges.length ? `<div class="ccp-badges">${badges.map(b => `<span class="ccp-badge">${esc(b)}</span>`).join('')}</div>` : '') +
     (s.description ? `<p>${esc(s.description)}</p>` : '') +
     (cmdLine ? `<div class="mcp-cmd">${esc(cmdLine)}</div>` : '') +
@@ -114,65 +115,23 @@ function mcpConnectorCard(s) {
   return card;
 }
 
-/* ---------- 目录（设计软件桥一键安装） ---------- */
-
-function renderMCPCatalog(items) {
-  const box = $('mcp-catalog');
-  if (!box) return;
-  box.innerHTML = '';
-  for (const it of (items || [])) {
-    const d = document.createElement('div');
-    d.className = 'ccp-market-item mcp-cat-item' + (it.installed ? ' installed' : '');
-    d.innerHTML =
-      `<div class="pr-line"><b>${esc(it.name)}</b>${it.installed ? '<span class="ccp-badge">已装</span>' : ''}` +
-      `<span class="mcp-vendor">${esc(it.vendor || '')}</span></div>` +
-      `<p>${esc(it.description || '')}</p>` +
-      (it.requirement ? `<p class="mcp-req">前置：${esc(it.requirement)}</p>` : '');
-    if (!it.installed) {
-      const btn = document.createElement('button');
-      btn.className = 'ccp-install-btn';
-      btn.textContent = '安装';
-      btn.onclick = async () => {
-        btn.disabled = true;
-        btn.textContent = '安装中…（下载+装依赖，请勿关闭）';
-        try {
-          const res = await api('/api/mcp/catalog/install', { method: 'POST', body: JSON.stringify({ id: it.id }) });
-          const tips = (res.notes || []).join('\n');
-          if (tips) alert(`「${it.name}」安装完成。后续步骤：\n\n${tips}`);
-          await renderMCPPage();
-        } catch (e) {
-          alert('安装失败：' + e.message);
-          btn.disabled = false;
-          btn.textContent = '安装';
-        }
-      };
-      d.appendChild(btn);
-    }
-    box.appendChild(d);
-  }
-}
-
 /* ---------- 页面渲染与表单绑定 ---------- */
 
 async function renderMCPPage() {
   const list = $('mcp-connector-list');
   if (!list) return;
   list.textContent = '加载中…';
-  const [st, cat] = await Promise.all([
-    api('/api/mcp').catch(() => null),
-    api('/api/mcp/catalog').catch(() => null),
-  ]);
+  const st = await api('/api/mcp').catch(() => null);
   list.innerHTML = '';
   const servers = (st && st.servers) || [];
   if (!servers.length) {
     const empty = document.createElement('div');
     empty.className = 'pr-note';
-    empty.textContent = '还没有 MCP 连接器：可从下方目录一键安装，或用上方表单手动添加。';
+    empty.textContent = '还没有 MCP 连接器：设计软件桥（SolidWorks / 中望·AutoCAD / Blender）在「企业技能库 → MCP」一键安装；其他服务用上方表单手动添加或拖入 .json 配置。';
     list.appendChild(empty);
   } else {
     for (const s of servers) list.appendChild(mcpConnectorCard(s));
   }
-  renderMCPCatalog(cat && cat.items);
 }
 
 /* 手动添加表单（绑定一次） */

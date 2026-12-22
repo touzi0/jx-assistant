@@ -807,7 +807,9 @@ func (a *App) installMarketEntry(entry marketEntryIn, typ, zipPath string) (mark
 		return marketInstallRec{Version: entry.Version, Key: key, InstalledAt: now(), SHA256: entry.SHA256}, extra, nil
 	case "mcp":
 		// 解包读 mcp.json → 按行业三形态解析 → 注册为独立连接器（来源标
-		// market:<条目id>，卸载按来源整组注销）
+		// market:<条目id>，卸载按来源整组注销）。带文件的包（有 install-manifest.json）
+		// 先把桥代码落位、建 venv 装依赖，再注册——mcp.json 里的相对路径所指的
+		// 文件此刻已经存在（mcpinstall.go）；纯配置包这一步零动作。
 		tmp, err := os.MkdirTemp("", "jxmkm-")
 		if err != nil {
 			return marketInstallRec{}, nil, err
@@ -828,11 +830,19 @@ func (a *App) installMarketEntry(entry marketEntryIn, typ, zipPath string) (mark
 		if err != nil {
 			return marketInstallRec{}, nil, err
 		}
+		// 先验配置再落文件：配置坏掉的包不该先花几分钟装依赖
+		notes, err := a.MCPServers.InstallFromPackage(root)
+		if err != nil {
+			return marketInstallRec{}, nil, fmt.Errorf("连接器文件落位失败: %w", err)
+		}
 		names, err := a.MCPServers.UpsertFromDefs(defs, "market:"+entry.ID, entry.Name)
 		if err != nil {
 			return marketInstallRec{}, nil, err
 		}
 		extra["servers"] = names
+		if len(notes) > 0 {
+			extra["notes"] = notes // 带文件包装完的后续步骤（如 Blender 端装插件）
+		}
 		return marketInstallRec{Version: entry.Version, Key: strings.Join(names, ","), InstalledAt: now()}, extra, nil
 	}
 	return marketInstallRec{}, nil, fmt.Errorf("不支持的市场类型 %q", typ)

@@ -849,11 +849,8 @@ func stopReportHead(sub *SessionMeta, rec StopRecord, at string, rounds, steps i
 // 上下文（发给模型的是 user 消息），前端渲染成左侧虚线通知块；卡上的「继续」按钮
 // 只是快捷方式——替用户发一条「继续」消息，走正常发送路径，没有别的逻辑。
 
-// interruptCardTail 中断卡片正文的后半段（两种中断共用，只说事实，措辞稳定）。
-const interruptCardTail = "本轮在执行中途被打断，不是任务完成：上方最后的助手输出可能是被中止的半截，被中止或未执行的工具调用已带「会话被中断」标注。"
-
-// stopCardText 用户停止卡片全文：首句照停止记录写触发者与停止原因（人工点按钮与
-// 长期助理代停分得开，与派发回报首句同一份口径），后半段是共用的中断交代。
+// stopCardText 用户停止卡片全文：照停止记录写触发者与停止原因（人工点按钮与
+// 长期助理代停分得开，与派发回报首句同一份口径）。
 func stopCardText(rec StopRecord, at string) string {
 	actor := strings.TrimSpace(rec.Actor)
 	if actor == "" {
@@ -863,16 +860,16 @@ func stopCardText(rec StopRecord, at string) string {
 	if note == "" {
 		note = stopTriggerNote(actor)
 	}
-	return "【用户中断】" + stopActorLabel(actor) + "在 " + at + " 停止了执行（" + note + "）。\n\n" + interruptCardTail
+	return "【用户中断】" + stopActorLabel(actor) + "在 " + at + " 停止了执行（" + note + "）。"
 }
 
-// cutCardText 传输中断卡片全文：模型输出到一半流断了、自动重试都没接上。首句说清
-// 原因与时间，后半段是共用的中断交代。与用户停止卡同款（origin=interrupt、尾部
-// 挂「继续」）——两者的共同点就是"这一步没有完整执行完"。
+// cutCardText 传输中断卡片全文：模型输出到一半流断了、自动重试都没接上。说清
+// 原因与时间。与用户停止卡同款（origin=interrupt、尾部挂「继续」）——两者的共同点
+// 就是"这一步没有完整执行完"。
 func cutCardText(cause error, at string) string {
 	reason := truncateRunes(strings.Join(strings.Fields(cause.Error()), " "), 160)
 	return "【执行中断】模型输出在传输中途断开，自动重试 " + itoa(modelTries) + " 次仍未接上（原因：" +
-		reason + "；时间 " + at + "）。\n\n" + interruptCardTail
+		reason + "；时间 " + at + "）。"
 }
 
 // stopRecordOf 读会话最近一条人为停止记录；没有就按用户点停止按钮认。

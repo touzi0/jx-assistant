@@ -883,9 +883,14 @@ func (a *App) preparePluginPublish(pluginKey string) (data []byte, meta publishM
    包的粒度按**来源**分组（与安装记账对齐）：
      · source=market:<id> 的连接器整体算一包（引用 = 条目 id）：更新发布时
        把这一包全部连接器重打一遍，不会漏掉多服务器条目里的任何一个；
-     · 其余（manual / catalog:<id>）每个连接器单独一包（引用 = 连接器名）。
+     · 其余来源（manual / 旧版内置目录装的 catalog:<id>）每个连接器单独一包
+       （引用 = 连接器名）。
    内置连接器（source=builtin:<id>，随程序分发的 cua / windows-mcp 等）不走
    市场——与内置组件同一口径：它由程序携带、随静默更新升级，市场不该覆盖。
+   注意这里打的是**纯配置包**（只有 mcp.json）：另一台装下来只注册不落文件，
+   命令是绝对路径或 http 地址的连接器才能用；设计软件桥这类带本地文件的
+   连接器要在市场直接发带 install-manifest.json 的整包（安装时落位，见
+   mcpinstall.go）。
 
    id 与版本：MCP 包内没有清单文件可读，两个值都由弹层表单给（与技能同形态，
    不锁死）；id 走 reMarketRefID 字符集（服务端 marketID 同口径）。 */

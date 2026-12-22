@@ -457,12 +457,20 @@
         if (!ok) return;
       }
       btn.disabled = true;
-      btn.textContent = action === 'install' ? '安装中…' : '卸载中…';
+      // MCP 带文件包（设计软件桥）要落代码 + 建环境 + 装依赖，分钟级，按钮上说清楚
+      btn.textContent = action === 'install'
+        ? (mkTab === 'mcp' ? '安装中…（下载 + 建环境 + 装依赖，可能要几分钟）' : '安装中…')
+        : '卸载中…';
       try {
-        await api('/api/market/' + action, {
+        const res = await api('/api/market/' + action, {
           method: 'POST',
           body: JSON.stringify({ type: mkTab, id: e.id }),
         });
+        // 带文件的 MCP 包装完有后续步骤（如 Blender 端装插件后点 Connect），装完就告诉用户
+        const tips = res && Array.isArray(res.notes) ? res.notes : [];
+        if (action === 'install' && tips.length) {
+          alert('「' + (e.name || e.id) + '」安装完成。后续步骤：\n\n' + tips.join('\n'));
+        }
         if (mkTab === 'component' && window.CX && CX.refresh) {
           try { await CX.refresh(); } catch (err) { console.warn('[市场] 组件热刷新失败', err); }
         }
@@ -614,7 +622,7 @@
     // 文件，所以 id 与版本都跟技能一样可填（不锁死）。
     mcp: {
       label: 'MCP 连接器',
-      sub: '从<b>本机已安装的 MCP 连接器</b>里选一个发布——先在 设置 · MCP 里装好、测通，再上市场（后端把连接器定义现场打成 mcp.json 包，另一台装下来就能注册成同样的连接器）。内置连接器随程序分发，不走市场。',
+      sub: '从<b>本机已安装的 MCP 连接器</b>里选一个发布——先在 设置 · MCP 里装好、测通，再上市场（后端把连接器定义现场打成 mcp.json 配置包，另一台装下来就能注册成同样的连接器；命令是本机相对路径的设计软件桥除外——那类要发带 install-manifest.json 的整包，安装时才会落文件）。内置连接器随程序分发，不走市场。',
       empty: '本机还没有可上传的 MCP 连接器（内置连接器随程序分发，不走市场）。<br>先在 设置 · MCP 添加一个（stdio 命令或 http/sse 地址），测通再回来发布。',
       load: async () => {
         const d = await api('/api/mcp');

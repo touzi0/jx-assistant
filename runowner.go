@@ -210,10 +210,9 @@ func (a *App) reapInterruptedSession(s *SessionMeta) {
 	} else {
 		log.Printf("[恢复] 会话 %s 按「系统异常中断（服务重启）」收口", s.ID)
 	}
-	// 中断卡片：首句说清发生了什么，后半段（interruptCardTail）只说事实——本轮在
-	// 执行中途被打断、不是任务完成；「继续」按钮由前端按 origin=interrupt 挂上
+	// 中断卡片：首句说清发生了什么；「继续」按钮由前端按 origin=interrupt 挂上
 	_ = a.Store.AppendRow(s.ID, &StoredMessage{
-		Message: TextMessage("user", reasonText + "\n\n" + interruptCardTail),
+		Message: TextMessage("user", reasonText),
 		Kind:    kindReport, Origin: "interrupt", CreatedAt: now(),
 	})
 	_ = a.Store.UpdateStatus(s.ID, "idle")

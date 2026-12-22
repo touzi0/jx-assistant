@@ -13,8 +13,8 @@ package main
 //      半截 / 对插话的回复；最终回复来自请求 3；无报错、无停止记录。
 //   2. 插话在途撤回（「插话中」气泡上点撤回）：模型流被掐断时队列已空 → 半截作废、
 //      本步从头重调。验收：库里没有半截也没有插话；请求 2 不含两者。
-//   3. 用户停止落中断卡片：历史最后一条是【用户中断】（origin=interrupt），后半段
-//      只说事实（中途被打断、不是任务完成）；不留 lastStop。
+//   3. 用户停止落中断卡片：历史最后一条是【用户中断】（origin=interrupt），只说首句
+//      （不再带「本轮在执行中途被打断……」那段统一尾注）；不留 lastStop。
 //   4. 报错持久化：setRunError 后换一个 App（内存清空、同一库）仍读得到原因与类型码。
 //   5. 空闲撤回：删 seq 起全部行；撤回点后有文件快照先 409，force 后照删。
 
@@ -343,10 +343,13 @@ func TestStopLandsInterruptCardTail(t *testing.T) {
 	if last.Kind != kindReport || last.Origin != "interrupt" || !strings.HasPrefix(txt, "【用户中断】") {
 		t.Fatalf("历史最后一条应是【用户中断】卡片, got %s/%s/%q", last.Kind, last.Origin, txt)
 	}
-	for _, want := range []string{"用户点击停止按钮", "中途被打断", "不是任务完成"} {
+	for _, want := range []string{"用户点击停止按钮"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("中断卡片缺少 %q: %q", want, txt)
 		}
+	}
+	if strings.Contains(txt, "不是任务完成") || strings.Contains(txt, "被中止的半截") {
+		t.Errorf("卡片不该再带「本轮在执行中途被打断……」那段尾注: %q", txt)
 	}
 	if strings.Contains(txt, "发「继续」") || strings.Contains(txt, "可发") || strings.Contains(txt, "选择") {
 		t.Errorf("卡片只说事实，不该有对用户说话或条件指令的文案: %q", txt)
