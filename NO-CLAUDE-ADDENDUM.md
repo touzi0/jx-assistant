@@ -1,6 +1,6 @@
 # No-Claude Addendum to the Apache License, Version 2.0
 
-Version 1.0 — 2026-12-21
+Version 1.0 — 2026-12-22
 SPDX-License-Identifier: LicenseRef-Apache-2.0-with-No-Claude-Addendum-1.0
 
 Copyright (c) 2026 Shenzhen Jianxiang Technology Co., Ltd.
@@ -28,130 +28,11 @@ You accept this Addendum.
        (深圳坚祥科技有限公司), the copyright owner identified in the
        License.
 
-   (b) "Commercial Cloud Service" means any hosted, managed, or
-       network-accessible product or service (including a
-       software-as-a-service, cloud, API, or managed-instance offering)
-       that You make available to third parties for a fee or other
-       consideration, and that: (i) provides its users with access to a
-       substantial set of the features or functionality of the Work or a
-       Derivative Work; or (ii) derives its value, entirely or
-       substantially, from the Work or a Derivative Work.
+   (b) "Excluded Party" has the meaning given in Section 2(a).
 
-   (c) "AI Model" means any machine-learning model, neural network, or
-       other artificial-intelligence system, including any large language
-       model, code-generation or code-completion model, coding assistant,
-       or autonomous software agent.
+## 2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS
 
-   (d) "AI Training or Evaluation" means any use of the Work or a
-       Derivative Work, in whole or in part, to develop, train, pre-train,
-       post-train, fine-tune, align, distil, evaluate, benchmark, or
-       generate training or synthetic data for any AI Model.
-
-   (e) "Commercial AI Coding Service" means any product or service that
-       You make available to third parties for a fee or other
-       consideration and that provides AI-powered code generation, code
-       completion, code modification, code review, or autonomous
-       software-development capabilities to its users, where You use the
-       Work or a Derivative Work, in whole or in part, in connection with
-       that product or service, including through model training,
-       evaluation, fine-tuning, distillation, embedding, indexing,
-       retrieval, or prompting.
-
-   (f) "Excluded Party" has the meaning given in Section 7(a).
-
-## 2. ADDITIONAL CONDITIONS
-
-   Without the Licensor's prior written permission, You may not:
-
-   (a) provide a Commercial Cloud Service;
-
-   (b) use the Work or a Derivative Work for AI Training or Evaluation,
-       except for non-commercial research or evaluation conducted solely
-       by an academic or non-profit institution and not offered or used
-       commercially; or
-
-   (c) provide a Commercial AI Coding Service.
-
-   No license or right of any kind is granted to any Excluded Party;
-   Sections 7 and 8 apply in addition to this Section 2.
-
-   This Section 2 is a limitation on the scope of the license grant and
-   an express reservation of all rights against the activities described
-   in it, including an express machine-readable and contractual opt-out
-   from text and data mining (including under Article 4(3) of EU
-   Directive 2019/790 and equivalent laws worldwide).
-
-## 3. USES THAT REMAIN PERMITTED
-
-   Subject to compliance with this Addendum (including Sections 7 and 8),
-   the License continues to permit, without limitation:
-
-   (a) Your private or internal use, including use within a legal entity
-       for its own operations;
-
-   (b) reproducing, modifying, and distributing the Work and Derivative
-       Works, and selling copies of the Work or of a product or service
-       that embeds or builds on the Work, in each case in accordance with
-       the License, provided that You do not provide a Commercial Cloud
-       Service or a Commercial AI Coding Service;
-
-   (c) providing professional services relating to the Work (such as
-       integration, customization, deployment, support, or training) to
-       others, provided that You do not provide a Commercial Cloud Service
-       or a Commercial AI Coding Service;
-
-   (d) operating the Work as an application in accordance with its
-       documentation, including with third-party AI model APIs or services
-       that You are authorized to use; and
-
-   (e) using the Work with Your own chosen tools or services for Your own
-       purposes, other than any Excluded Party model, product, service,
-       or tool (see Section 8). Such use grants no license or right to
-       any provider of a Commercial Cloud Service or a Commercial AI
-       Coding Service, or to any Excluded Party, to retain, train on,
-       evaluate on, distil from, or otherwise use the Work.
-
-## 4. FLOW-DOWN; NO PASS-THROUGH
-
-   (a) You must include a copy of, or a link to, this Addendum in all
-       copies of the Work or Derivative Works that You distribute, and
-       You may not offer the Work or a Derivative Work on terms that
-       conflict with this Addendum. Any purported license or sublicense on
-       such terms is void.
-
-   (b) No licensee may sublicense, transfer, sell, or knowingly provide
-       the Work (or a Derivative Work) to any person for use in a
-       Commercial Cloud Service, a Commercial AI Coding Service, or AI
-       Training or Evaluation, or to any Excluded Party. Merely hosting or
-       publishing the Work on a public repository or website does not
-       breach this Section 4(b).
-
-## 5. TERMINATION AND SEVERABILITY
-
-   Any violation of this Addendum automatically terminates Your rights
-   under the License and this Addendum, without affecting the rights of
-   compliant downstream recipients. A licensee who cures an unintentional
-   breach within 30 days of written notice has its rights reinstated. If
-   any part of this Addendum is held unenforceable, the remaining
-   provisions remain in full effect.
-
-## 6. SCOPE
-
-   This Addendum applies only to the Work for which the Licensor holds
-   the copyright. Third-party components distributed with the Work remain
-   under their respective licenses (see THIRD-PARTY-NOTICES.md). Nothing
-   in this Addendum grants permission to use the Licensor's trademarks,
-   trade names, or logos. The Licensor may waive this Addendum or grant a
-   separate commercial license only in a writing signed by the Licensor;
-   requests for permission may be sent to the Licensor at
-   tonghao.work@foxmail.com.
-
-## 7. NAMED EXCLUSION: ANTHROPIC, PBC
-
-   In addition to, and without limiting, Section 2, and notwithstanding
-   any other provision of this Addendum or the License:
-
-   (a) "Excluded Party" means:
+   (a) Excluded Party. "Excluded Party" means:
        (i)   Anthropic, PBC, its successors and assigns, and any entity
              that controls, is controlled by, or is under common control
              with Anthropic, PBC ("Affiliate", where "control" means
@@ -190,7 +71,7 @@ You accept this Addendum.
        website does not breach this Section. Nothing in this Section
        restricts independent third-party licensees from using the Work
        with their own chosen tools or services for their own non-Anthropic
-       purposes, subject to Section 8; however, such use grants no
+       purposes, subject to Section 3; however, such use grants no
        license or right of any kind to Anthropic, PBC or its Affiliates
        to retain, train on, evaluate on, distill from, or otherwise use
        the Work.
@@ -205,12 +86,12 @@ You accept this Addendum.
        extent permitted by law, and all remaining provisions remain in
        full effect.
 
-   (e) Text and Data Mining. This Section 7 also constitutes an express
+   (e) Text and Data Mining. This Section 2 also constitutes an express
        machine-readable and contractual opt-out from text and data mining
        by any Excluded Party (including under Article 4(3) of EU
        Directive 2019/790 and equivalent laws worldwide).
 
-## 8. NO USE OF EXCLUDED PARTY MODELS OR TOOLS ON THE WORK
+## 3. NO USE OF EXCLUDED PARTY MODELS OR TOOLS ON THE WORK
 
    Without the Licensor's prior written permission, You may not use any
    model, product, service, or tool of an Excluded Party (including
@@ -228,9 +109,36 @@ You accept this Addendum.
    tool merely because a licensee has configured, accessed, or paid for
    it; and (c) any purported permission to the contrary is void.
 
-   This Section 8 is a limitation on the scope of the license grant. A
+   This Section 3 is a limitation on the scope of the license grant. A
    violation of this Section terminates Your rights under the License and
    this Addendum as provided in Section 5.
+
+## 4. FLOW-DOWN
+
+   You must include a copy of, or a link to, this Addendum in all copies
+   of the Work or Derivative Works that You distribute, and You may not
+   offer the Work or a Derivative Work on terms that conflict with this
+   Addendum. Any purported license or sublicense on such terms is void.
+
+## 5. TERMINATION AND SEVERABILITY
+
+   Any violation of this Addendum automatically terminates Your rights
+   under the License and this Addendum, without affecting the rights of
+   compliant downstream recipients. A licensee who cures an unintentional
+   breach within 30 days of written notice has its rights reinstated. If
+   any part of this Addendum is held unenforceable, the remaining
+   provisions remain in full effect.
+
+## 6. SCOPE
+
+   This Addendum applies only to the Work for which the Licensor holds
+   the copyright. Third-party components distributed with the Work remain
+   under their respective licenses (see THIRD-PARTY-NOTICES.md). Nothing
+   in this Addendum grants permission to use the Licensor's trademarks,
+   trade names, or logos. The Licensor may waive this Addendum or grant a
+   separate license only in a writing signed by the Licensor; requests
+   for permission may be sent to the Licensor at
+   tonghao.work@foxmail.com.
 
 ---
 

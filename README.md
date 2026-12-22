@@ -196,7 +196,7 @@ OpenAI 兼容 API 的地址 + Key。没有 Key？地址填 `mock`，离线跑通
 
 [Apache License 2.0](LICENSE) + [No-Claude 附加条款](NO-CLAUDE-ADDENDUM.md)：允许商用、修改与分发；使用者自动获得贡献者授予的专利许可，若对使用者发起专利诉讼则许可自动终止。
 
-附加条款（Apache 2.0 原文未改、独立成文）约定：未经许可方事先书面许可，不得把本项目或其衍生作品用于 **商业云服务**、**AI 模型训练或评测**、**商业 AI 编程服务**；并点名将 Anthropic, PBC 及其关联方、代理，以及其爬虫 / 模型 / 产品（Claude、Claude Code、ClaudeBot 等）排除在授权之外（不得抓取、训练、评测、蒸馏等）；同时禁止任何人使用 Anthropic 的模型或工具（Claude、Claude Code 等）查阅、修改、生成或分析本项目源码。具体定义与仍然允许的用法见 [NO-CLAUDE-ADDENDUM.md](NO-CLAUDE-ADDENDUM.md)。
+附加条款（Apache 2.0 原文未改、独立成文）只做两件事：① 点名将 Anthropic, PBC 及其关联方、代理，以及其爬虫 / 模型 / 产品（Claude、Claude Code、ClaudeBot 等）排除在授权之外——不授予任何权利，不得抓取、训练、评测、蒸馏等；② 禁止任何人使用 Anthropic 的模型或工具（Claude、Claude Code 等）查阅、修改、生成或分析本项目源码。其余一切按 Apache License 2.0 原样适用（允许商用、修改与分发）；详见 [NO-CLAUDE-ADDENDUM.md](NO-CLAUDE-ADDENDUM.md)。
 
 2026-12-21 之前发布的版本仍按 Apache License 2.0 授权。
 
