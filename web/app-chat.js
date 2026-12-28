@@ -3486,104 +3486,55 @@ function renderMessages(msgs, view, opts) {
   const k = kRel < 0 ? off : off + kRel; // 前缀长度：无真实用户消息时继承段之后全算尾部
   const turns = groupTurns(rest, resultOf);
   // office 模式完成态的「整体折叠」：最终正文出来后，把上面的中间过程折成一行。
-  // 判定见 officeFoldAllPlan——执行中、无收尾答案、无可折内容或非 office 模式
-  // 均为 null，走原有每回合折叠路径。
-  const foldAll = officeFoldAllPlan(view, turns);
-  // office 分段折叠：最后一回合里存在「轮起点操作块」（后台操作：提问回答/审批/
-  // 计划批准，轮已结束后用户才点的）时按段渲染——操作块之前的段冻结为完成态，
-  // 操作行独立成自己的小折叠（不参与任何大折叠），其后的内容从操作行之后算。
-  // 执行中（streaming）同样生效：点击后台操作后前面保持不动，不再被拖回未完成。
-  // 扫的是 rest（不含子对话继承段：克隆行没有本会话的操作块语义）
-  const segPl = officeSegPlan(view, rest, turns);
+  // office 模式的「回合级折叠」：每个回合（一次用户发言产生的过程）折成它
+  // 自己的一条折叠条 + 自己的收尾正文常显——单轮＝一行（原始口径），多轮＝
+  // 每轮一行（2026-12-28 老板口径：前面几轮的正文/折叠不能被合并吞进一个
+  // 超级大条）。回合内若有「轮起点操作块」（后台操作，轮已结束后才点的），
+  // 操作行平铺独立、其后的内容算新一轮的段（2026-12-27 口径）。执行中最后
+  // 回合走流式尾部窗口；被中断的回合（无收尾答案）保持原渲染。其余模式
+  // （编程/任务/助理等）不走这里，每回合渲染路径一字未动。
+  // 操作块识别扫的是 rest（不含子对话继承段：克隆行没有本会话的操作块语义）
+  const officeSeg = viewChatMode(view) === 'office';
+  const startSeqs = officeSeg ? toolReportStartSeqs(rest) : null;
   const lastKey = () => {
     const lt = turns[turns.length - 1];
     return sid + ':' + (lt && lt.userMsg ? lt.userMsg.seq : 'head' + (turns.length - 1));
   };
   // 前缀可复用：同会话、分界没动、分界前最后一条 seq 未变、前缀 DOM 还在。
-  // 整体折叠/分段折叠态禁用复用：结构（继承段+用户气泡+折叠条）每次全量重建——
-  // office 会话规模远小于主管主对话，内部各回合仍是折叠态、节点少，换简单可靠
-  const reusable = !(foldAll || segPl) && st._pfxSid === sid && st._pfxLen === k && k > 0
+  // office 回合级折叠禁用复用：结构（继承段+用户气泡+每回合折叠条）每次全量
+  // 重建——office 会话规模远小于主管主对话，节点少，换简单可靠
+  const reusable = !officeSeg && st._pfxSid === sid && st._pfxLen === k && k > 0
     && msgs[k - 1] && msgs[k - 1].seq === st._pfxSeq
     && st._pfxNodes > 0 && box.children.length >= st._pfxNodes;
   if (!reusable) {
     box.innerHTML = '';
     if (inhTurns) box.appendChild(inheritBlock(inhTurns, inherited, sid, inhMark));
-    if (segPl) {
-      // —— 分段折叠（后台操作 = 新一轮起点）——
+    if (officeSeg) {
+      // —— 回合级折叠 ——
       // 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息：按时间顺序常显，
-      // 绝不折进去（与整体折叠同口径）。段/块序列：段A → 操作块1 → 段B → 操作
-      // 块2 → … → 尾段（留给尾部渲染）。每段冻结为完成态：过程折一条大折叠条 +
-      // 该段收尾答案（+ 该段收尾件）常显；操作块独立成一条自己的小折叠。
-      turns.forEach((turn) => {
+      // 绝不折进去。每个回合渲染为「[过程折叠条][收尾正文][收尾件]」；回合内的
+      // 「轮起点操作块」（后台操作）平铺工具行、前后两段以它为界；最后一回合的
+      // 最后一个操作块之后留给尾部（流式中走窗口、完成态折叠后显示）。
+      // 严格按回合顺序交错渲染：用户气泡 → 该回合折叠条/正文 → 下一回合用户气泡……
+      // （不能把所有用户气泡先画完再画各回合过程——那样「对话全在上、中间轮次全在下」）
+      turns.forEach((turn, ti) => {
         if (turn.userMsg) box.appendChild(userBubble(turn.userMsg, view, turn.userImgs));
-      });
-      const last0 = turns[turns.length - 1];
-      const items0 = last0.items;
-      const parts = [];
-      let pos = 0;
-      segPl.cuts.forEach((c) => { parts.push({ a: pos, b: c.at }); parts.push({ op: c }); pos = c.end; });
-      parts.push({ a: pos, b: items0.length });
-      const earlierItems = [];
-      for (let ti = 0; ti < turns.length - 1; ti++) earlierItems.push(...turns[ti].items);
-      parts.forEach((pt, pi) => {
-        if (pt.op) {
-          // 操作行：直接把回执行的那条工具行平铺展示出来——就是它原本的样子
-          // （如「向用户提问 #10」），不包大折叠条、不做自定义文案。不管唤起
-          // 后续执行的是哪种工具（后台提问/计划/审批/未来的定时任务…），这
-          // 一行一眼就能看出是哪个工具把后续执行叫起来的；它不参与任何大折叠
-          // （前后两段的大折叠都以它为界），点开仍可看参数与回执全文。
-          const opIt = items0.slice(pt.op.at, pt.op.end);
-          opIt.forEach((it) => box.appendChild(renderItem(it, { sid: sid, view: view })));
+        if (ti < turns.length - 1) {
+          renderOfficeRound(box, turns[ti], ti, sid, startSeqs, view);
           return;
         }
-        if (pt.b >= items0.length) return; // 尾段（最终正文等）由尾部渲染
-        const sub = items0.slice(pt.a, pt.b);
-        const aIdx = answerIndexOf(sub);
-        const segItems = sub.filter((_, i) => i !== aIdx);
-        const inner = document.createElement('div');
-        if (pi === 0) {
-          // 第一大条：更早回合的完整渲染 + 本段条目（平铺）
-          turns.forEach((turn, ti) => {
-            if (ti === turns.length - 1) return;
-            appendTurn(inner, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false, { noUser: true });
-          });
-        }
-        segItems.forEach((it) => inner.appendChild(renderItem(it, { sid: sid, view: view })));
-        const stat = pi === 0 ? earlierItems.concat(segItems) : segItems;
-        if (inner.children.length) {
-          box.appendChild(officeAllFoldSection(inner, sid + ':seg' + pi, foldLabel(secCount(stat, new Set()))));
-        }
-        if (aIdx >= 0) box.appendChild(renderItem(sub[aIdx], { final: true, sid: sid, view: view }));
-        // 本段收尾件（文件改动 / 交付卡片）：按段内 seq 过滤（与 appendTurn 同口径）
-        const seqsSub = new Set();
-        sub.forEach((it) => { if (it.seq != null) seqsSub.add(it.seq); });
-        turnEndsInto(box, seqsSub, view);
+        // 最后一回合：最后一个操作块之后留给尾部（流式中走窗口、完成态折叠后显示）
+        const cuts0 = officeRoundCuts(turn.items, startSeqs);
+        const f0 = cuts0.length ? cuts0[cuts0.length - 1].end : 0;
+        renderOfficeRound(box, turn, ti, sid, startSeqs, view, f0);
       });
-    } else if (foldAll) {
-      // 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息：按时间顺序
-      // 常显在大折叠条之上，绝不折进去。大折叠条只收中间过程：更早回合全部
-      // （不含用户气泡）+ 最后一回合收尾答案之前的条目（锚点用完整回合的
-      // plan——点开与现在完成态形态严格一致）
-      turns.forEach((turn, ti) => {
-        if (ti === turns.length - 1) return;
-        if (turn.userMsg) box.appendChild(userBubble(turn.userMsg, view, turn.userImgs));
-      });
-      const last0 = turns[turns.length - 1];
-      if (last0.userMsg) box.appendChild(userBubble(last0.userMsg, view, last0.userImgs));
-      const inner = document.createElement('div');
-      turns.forEach((turn, ti) => {
-        if (ti === turns.length - 1) return;
-        appendTurn(inner, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false, { noUser: true });
-      });
-      appendTurn(inner, last0, lastKey() + ':pre', view, false, { toIdx: foldAll.ans, plan: foldAll.plan, noEnd: true, noUser: true });
-      box.appendChild(officeAllFoldSection(inner, sid + ':officeAll', foldLabel(officeAllFoldCount(turns, foldAll.ans))));
     } else {
       turns.forEach((turn, ti) => {
         if (ti === turns.length - 1) return; // 最后一回合属尾部
         appendTurn(box, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false);
       });
     }
-    st._pfxSid = (foldAll || segPl) ? null : sid;
+    st._pfxSid = officeSeg ? null : sid;
     st._pfxLen = k;
     st._pfxSeq = msgs[k - 1] ? msgs[k - 1].seq : 0;
     st._pfxNodes = box.children.length;
@@ -3607,22 +3558,19 @@ function renderMessages(msgs, view, opts) {
   }
   const last = turns[turns.length - 1];
   if (last) {
-    if (segPl) {
-      // 分段折叠的尾段：操作块之后的内容——流式中走尾部窗口，完成态折算成
-      // 「大条2 + 最终正文 + 收尾件」。计划对 [f, end) 切片单独算（下标平移回
-      // 整回合坐标系）：段内的步数/行数都只报本段——「从那之后开始算」。
-      const f = segPl.cuts[segPl.cuts.length - 1].end;
+    if (officeSeg) {
+      // office 尾段：最后一回合里「最后一个操作块之后」的内容（无操作块时＝
+      // 整个回合）。流式中走尾部窗口；完成态折算成「该回合过程折叠条 + 收尾
+      // 正文 + 收尾件」。计划对 [f, end) 切片单独算（下标平移回整回合坐标系）：
+      // 段内的步数/行数都只报这一段。
+      const cuts = officeRoundCuts(last.items, startSeqs);
+      const f = cuts.length ? cuts[cuts.length - 1].end : 0;
       const sub2 = last.items.slice(f);
       const fin = finishedKeep(sub2, true);
       const plan2 = view.state.streaming
         ? { set: shiftSet(streamKeep(sub2), f), answerIdx: -1 }
         : { set: shiftSet(fin.set, f), answerIdx: fin.answerIdx < 0 ? -1 : fin.answerIdx + f };
       appendTurn(tail, last, lastKey() + ':post', view, true, { fromIdx: f, plan: plan2, noHead: true, noUser: true, seqFrom: f });
-    } else if (foldAll) {
-      // 整体折叠的尾部段：只画收尾答案起的条目——回合头（工具定义/系统提示词/
-      // 用户气泡）已随前半段进大折叠条；两段共用完整回合的锚点计划。收尾件
-      // （文件改动面板/交付卡片）仍在这里、最终正文之下画出
-      appendTurn(tail, last, lastKey() + ':post', view, true, { fromIdx: foldAll.ans, plan: foldAll.plan, noHead: true, noUser: true });
     } else {
       appendTurn(tail, last, lastKey(), view, true);
     }
@@ -3870,20 +3818,12 @@ function toolReportStartSeqs(msgs) {
   return res;
 }
 
-// office 分段计划：最后一回合里找出全部「轮起点操作块」（用户点的后台操作那一行）。
-// 操作块 = 连续同 seq（回执行行 seq）的条目——它自己的思考/正文/工具条目都算块内。
-// 返回 { cuts: [{at, end}, ...] }（items 下标，升序）或 null。流式与完成态都生效：
-// 点击后台操作后前面保持不动（不再被「拖回未完成」）。
-function officeSegPlan(view, msgs, turns) {
-  const st = view.state;
-  if (!st.cur) return null;
-  if (viewChatMode(view) !== 'office') return null;
-  const last = turns[turns.length - 1];
-  if (!last) return null;
-  const starts = toolReportStartSeqs(msgs);
-  if (!starts.size) return null;
-  const items = last.items;
+// 回合内「轮起点操作块」的切段：操作块 = 连续同 seq（回执行行 seq）的条目——
+// 它自己的思考/正文/工具条目都算块内。返回 [{at, end}]（items 下标，升序）。
+// @param starts toolReportStartSeqs 的结果（会话级，一次算好复用）
+function officeRoundCuts(items, starts) {
   const cuts = [];
+  if (!starts || !starts.size) return cuts;
   for (let i = 0; i < items.length; i++) {
     if (items[i].seq == null || !starts.has(items[i].seq)) continue;
     const seq0 = items[i].seq;
@@ -3892,47 +3832,57 @@ function officeSegPlan(view, msgs, turns) {
     cuts.push({ at: i, end: end });
     i = end - 1;
   }
-  return cuts.length ? { cuts: cuts } : null;
+  return cuts;
 }
 
-/* ---------- office 模式完成态的「整体折叠」：最终正文出来后中间过程折成一行 ---------- */
-
-// 判定与准备：只有「标准办公」（office）模式的会话、且已完成（最终正文已输出）
-// 时才整体折叠。三个编程相关模式、工作任务、AI 助理主管主对话都不走这里。
-// 时机与口径完全沿用现有规则——「最终正文」就是 finishedKeep 的收尾答案
-// （最后一条正文、其助手行无伴随工具调用），被打断/停在半路的会话（无收尾
-// 答案）保持现状；执行中一律不折（streamKeep 尾部窗口照旧）。返回 null 表示
-// 不整体折叠；否则返回 { plan, ans }：plan 是完整回合的锚点计划（切开的两段
-// 共用）、ans 是收尾答案下标（切点）。
-// 大折叠条只收「中间过程」（思考/工具/中途正文/材料/通知等 AI 侧条目）——
-// 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息，永远常显在折叠条
-// 之上，不进折叠条（2026-12-25 老板实测指正）。
-function officeFoldAllPlan(view, turns) {
-  const st = view.state;
-  if (!st.cur || st.streaming) return null;
-  if (viewChatMode(view) !== 'office') return null;
-  const last = turns[turns.length - 1];
-  if (!last) return null;
-  const plan = finishedKeep(last.items, true);
-  const ans = plan.answerIdx;
-  if (ans < 0) return null; // 无收尾答案：不折
-  // 可折内容非空才出大折叠条：更早回合，或最后一回合收尾答案之前有条目
-  if (!(turns.length > 1 || ans > 0)) return null;
-  return { plan: plan, ans: ans };
-}
-
-// 大折叠条的计数：把被折进去的所有条目串起来过一遍 secCount——步数按 seq 全局
-// 去重、工具/材料/通知求和，与现有折叠标签同一口径；用户消息不折不计数。
-// 标签由 foldLabel 产出，风格一致。
-function officeAllFoldCount(turns, ans) {
-  const items = [];
-  turns.forEach((t, ti) => {
-    items.push(...(ti === turns.length - 1 ? t.items.slice(0, ans) : t.items));
+// 渲染一个回合的「段化」内容（office 回合级折叠）：按操作块把 [0, upto) 切成
+// 段序列——每段渲染成「[过程折叠条][该段收尾正文（若有）][该段收尾件]」，
+// 操作块把回执行的那条工具行平铺展示（不包折叠、不做文案；它不参与任何折叠，
+// 前后两段以它为界）。用户消息不在这里画（调用方在渲染每个回合前先画该回合
+// 的用户气泡）；upto 省略＝整回合，
+// 传数值＝只渲染到该下标（最后一回合的尾段留给尾部）。
+function renderOfficeRound(box, turn, ti, sid, starts, view, upto) {
+  const items = turn.items;
+  const lim = upto == null ? items.length : Math.min(upto, items.length);
+  if (!lim) return;
+  const cuts = officeRoundCuts(items, starts).filter((c) => c.at < lim);
+  const parts = [];
+  let pos = 0;
+  cuts.forEach((c) => { parts.push({ a: pos, b: c.at }); parts.push({ op: c }); pos = Math.min(c.end, lim); });
+  parts.push({ a: pos, b: lim });
+  parts.forEach((pt, pi) => {
+    if (pt.op) {
+      items.slice(pt.op.at, Math.min(pt.op.end, lim)).forEach((it) => box.appendChild(renderItem(it, { sid: sid, view: view })));
+      return;
+    }
+    if (pt.b <= pt.a) return;
+    const sub = items.slice(pt.a, pt.b);
+    const aIdx = answerIndexOf(sub);
+    const segItems = aIdx >= 0 ? sub.filter((_, i) => i !== aIdx) : sub;
+    if (segItems.length) {
+      const inner = document.createElement('div');
+      segItems.forEach((it) => inner.appendChild(renderItem(it, { sid: sid, view: view })));
+      box.appendChild(officeAllFoldSection(inner, sid + ':r' + ti + 's' + pi, foldLabel(secCount(segItems, new Set()))));
+    }
+    if (aIdx >= 0) box.appendChild(renderItem(sub[aIdx], { final: true, sid: sid, view: view }));
+    // 本段收尾件（文件改动 / 交付卡片）：按段内 seq 过滤（与 appendTurn 同口径）
+    const seqsSub = new Set();
+    sub.forEach((it) => { if (it.seq != null) seqsSub.add(it.seq); });
+    turnEndsInto(box, seqsSub, view);
   });
-  return secCount(items, new Set());
 }
 
-// 大折叠条本体：结构与交互和回合折叠段 foldSection 同一套——.tf-sec > .turn-fold
+/* ---------- office 回合级折叠：每个回合自己的折叠条 ---------- */
+
+// 回合级折叠口径（2026-12-28 定稿）：每个回合（一次用户发言产生的过程）折成它
+// 自己的一条折叠条 + 自己的收尾正文常显——单轮＝一行（2026-12-24 原始口径），
+// 多轮＝每轮一行（前面的回合不再被合并进一个超级大条吞掉）。回合内的「轮起点
+// 操作块」（后台操作）平铺工具行、前后两段以它为界（2026-12-27 口径）。用户
+// 消息（含 AI 主管/长期助理派发的 aiuser）是用户信息，永远常显，不进折叠条
+// （2026-12-25 老板实测指正）。渲染入口 renderOfficeRound（段化）与尾部渲染
+// （最后一回合的尾段），判定见 renderMessages 的 officeSeg。
+
+// 折叠条本体：结构与交互和回合折叠段 foldSection 同一套——.tf-sec > .turn-fold
 // （foldLabel 标签 + 箭头）+ .tf-body；展开记忆走 turnOpen（key=sid:officeAll）、
 // 手动展开钉住阅读 pinViewForRead；搜索定位（jumpToMessage）靠 .tf-sec 结构与
 // data-key 自动展开。inner 是已经渲染好的内部 DOM（各回合折叠态）。
