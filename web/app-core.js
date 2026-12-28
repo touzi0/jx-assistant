@@ -183,6 +183,14 @@ const SLOT_HOSTS = {
     itemClass: 'foot-btn',
     labelClass: 'foot-btn-label',
   },
+  // 加号菜单插槽：组件往对话区加号菜单挂入口项（如会议录音）。条目是 .pop-item
+  // 按钮排在 #pm-slots 容器里（内置项之后）；onClick 里要自己 closePopovers()
+  // （内置项的惯例——菜单是否收起由挂项自己决定，插槽不越权代关）。
+  'plus.menu': {
+    host: () => $('pm-slots'),
+    itemClass: 'pop-item',
+    labelClass: 'pm-slot-label',
+  },
 };
 const slotReg = {};   // 插槽名 -> Map(条目 key -> {def, el, seq})
 let slotSeq = 0;      // 全局注册序号：同 order 时先注册的排更下（DOM 更靠后）
@@ -396,11 +404,13 @@ function jxDownload(u) {
     .catch((e) => { toast('启动下载失败：' + e.message); });
 }
 
-/* ---------- 传输进度条（transfer 事件；本地与远程页面共用） ----------
+/* ---------- 传输进度（transfer 事件；本地与远程页面共用） ----------
  * 引擎收发大块数据的唯一进度展示（一条，不分场景）：分块热更（运行时/技能/
  * 语音组件，按容量分段，段装好即渐进可用）、完整安装包下载、远程页面取交付
  * 文件（remote-boot.js 经 window.jxTransferReport 上报它自己量到的进度）。
- * 非交互：无按钮无确认，done/error 后自动收起（error 多留几秒给用户看清）。
+ * 嵌在顶栏里：下边线当进度条，右侧小标写百分比；点小标展开分段详情，点 ✕ 收掉
+ * （传输照常进行，顶栏留一枚小标，点它再展开）。终态展示结果后自动收起（失败
+ * 多留几秒给用户看清）。
  * 载荷契约（后端 transfer.go）：{id, dir, name, stage: active|done|error,
  * received, total(0=未知), speed, text, segs:[{id,name,size,received,state,err}]}。
  * total 未知（上传不知道远端收了多少）显示「已传输 X」而不是百分比。 */
@@ -411,85 +421,88 @@ function fmtBytes2(n) {
   if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
   return n + ' B';
 }
-let transferHideTimer = null;
-function transferBarHide() {
-  const bar = $('transfer-bar');
-  if (!bar) return;
-  bar.classList.add('hidden');
-  bar.classList.remove('tb-done');
-  document.body.classList.remove('xfer-on');
+const xferUI = { top: $('topbar'), line: $('xfer-line'), chip: $('xfer-chip'), mini: $('xfer-mini'), pop: $('xfer-pop') };
+const xfer = { id: '', stage: '', open: false, closed: false, timer: null };
+const XFER_ICON = '<i class="xfer-spin"></i>' +
+  '<svg class="xfer-ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>' +
+  '<svg class="xfer-err" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v6.5M8 12v.01"/></svg>';
+
+/* 可见性只由 xfer 的状态决定：默认收起（细线 + 小标），点开才出详情卡；
+   关掉后细线与小标都撤掉，只剩一枚小标 */
+function xferSync() {
+  const u = xferUI, on = !!xfer.stage;
+  u.top.classList.toggle('xfer-on', on);
+  u.line.classList.toggle('hidden', !on || xfer.closed);
+  u.chip.classList.toggle('hidden', !on || xfer.closed);
+  u.pop.classList.toggle('hidden', !on || xfer.closed || !xfer.open);
+  u.mini.classList.toggle('hidden', !on || !xfer.closed);
+  u.chip.classList.toggle('open', xfer.open);
+}
+function xferHide() {
+  xfer.id = ''; xfer.stage = ''; xfer.open = false; xfer.closed = false;
+  if (xfer.timer) { clearTimeout(xfer.timer); xfer.timer = null; }
+  xferSync();
+}
+/* 分段轨道：段宽按体积占比（小段给下限，可读优先于严格比例）。只在段数变化时
+   重建节点，平时改 class/宽度——每次重建都会让填充条丢掉过渡、看着一跳一跳 */
+function xferTrack(track, d, total, pct) {
+  const segs = Array.isArray(d.segs) && d.segs.length
+    ? d.segs
+    : [{ state: 'active', size: total, received: total * pct / 100 }];
+  if (track.children.length !== segs.length) track.innerHTML = '<div class="xfer-seg"><i></i></div>'.repeat(segs.length);
+  segs.forEach((s, i) => {
+    const el = track.children[i], sz = Number(s.size) || 0, rc = Number(s.received) || 0;
+    const st = String(s.state || 'pending');
+    // 内联宽度只给 active 段；done/error/skip/applying 的填充交给 class 规则（内联 0% 会压过 class 的 100%）。
+    // 体积未知的进行中段用流动条（s-indet）
+    const state = st === 'active' ? (sz > 0 ? 'active' : 'indet') : st;
+    el.className = 'xfer-seg s-' + esc(state);
+    el.style.flexGrow = Math.max(sz, 20971520);
+    el.firstChild.style.width = state === 'active' ? Math.min(100, Math.floor(rc * 100 / sz)) + '%' : '';
+  });
 }
 function showTransfer(d) {
-  const bar = $('transfer-bar');
-  if (!bar) return;
+  const u = xferUI;
+  if (!u.top || !u.line) return;
   d = d || {};
   const stage = String(d.stage || 'active');
-  if (stage === 'done' || stage === 'error') {
-    // 终态：就地展示结果后自动收起（完成 2.5s / 失败 12s），不留常驻条
-    const nameEl = bar.querySelector('.tb-name');
-    const metaEl = bar.querySelector('.tb-meta');
-    if (nameEl) nameEl.textContent = d.name || '传输';
-    if (metaEl) metaEl.textContent = stage === 'done' ? (d.text || '已完成') : '';
-    const err = bar.querySelector('.tb-err');
-    if (err) {
-      err.textContent = stage === 'error' ? ('传输失败：' + (d.text || '未知原因') + '（将自动重试）') : '';
-      err.classList.toggle('hidden', stage !== 'error');
-    }
-    bar.classList.toggle('tb-done', stage === 'done');
-    bar.classList.remove('hidden');
-    document.body.classList.add('xfer-on');
-    if (transferHideTimer) clearTimeout(transferHideTimer);
-    transferHideTimer = setTimeout(transferBarHide, stage === 'done' ? 2500 : 12000);
-    return;
+  const id = String(d.id || '');
+  // 新的一次传输（换了 id，或上一条已到终态又来一条进行中的）：回到默认的收起态
+  if (id !== xfer.id || (xfer.stage && xfer.stage !== 'active' && stage === 'active')) {
+    xfer.open = false; xfer.closed = false;
   }
-  // active：标题行 + 分段轨道
-  const nameEl = bar.querySelector('.tb-name');
-  const metaEl = bar.querySelector('.tb-meta');
-  const total = Number(d.total) || 0;
-  const received = Number(d.received) || 0;
-  const speed = Number(d.speed) || 0;
-  if (nameEl) nameEl.textContent = d.name || '传输';
-  if (metaEl) {
-    const pct = total > 0 ? Math.min(100, Math.floor(received * 100 / total)) : 0;
-    let meta = total > 0
-      ? '<span class="tb-pct">' + pct + '%</span> · ' + fmtBytes2(received) + ' / ' + fmtBytes2(total)
-      : '已传输 ' + fmtBytes2(received);
-    if (speed > 0) meta += ' · ' + fmtBytes2(speed) + '/s';
-    metaEl.innerHTML = meta;
+  xfer.id = id; xfer.stage = stage;
+  const total = Number(d.total) || 0, received = Number(d.received) || 0, speed = Number(d.speed) || 0;
+  const pct = total > 0 ? (stage === 'done' ? 100 : Math.min(100, Math.floor(received * 100 / total))) : 0;
+  const short = total > 0 ? pct + '%' : (stage === 'done' ? '完成' : stage === 'error' ? '失败' : '传输中');
+  for (const el of [u.line, u.chip, u.mini, u.pop]) {
+    el.dataset.stage = stage;
+    el.dataset.total = total > 0 ? '1' : '0';
   }
-  const segs = Array.isArray(d.segs) ? d.segs : null;
-  const track = bar.querySelector('.tb-track');
-  if (track && segs) {
-    // 按容量分段：flex-grow=体积占比（小段给最小宽度，可读优先于严格比例）
-    let html = '';
-    for (const s of segs) {
-      const sz = Number(s.size) || 0;
-      const rc = Number(s.received) || 0;
-      const st = String(s.state || 'pending');
-      // 内联宽度只在 active 态给（分段进行中）；done/error/skip/applying 的
-      // 填充交给 class 规则（100%/条纹）——内联 0% 会压过 class 的 100%。
-      const fill = st === 'active' && sz > 0 ? Math.min(100, Math.floor(rc * 100 / sz)) : null;
-      const label = esc(s.name || s.id || '') + (sz > 0 ? ' ' + fmtBytes2(sz) : '');
-      html += '<div class="tb-seg s-' + esc(st) + '" style="flex-grow:' + Math.max(sz, 20971520) + '">' +
-        '<div class="tb-fill"' + (fill === null ? '' : ' style="width:' + fill + '%"') + '></div>' +
-        '<span class="tb-label">' + label + '</span></div>';
-    }
-    track.innerHTML = html;
-  } else if (track) {
-    // 单段：一条平滑填充（total 未知时给 applying 的流动条纹——同样不写内联
-    // 宽度，交给 class 规则）
-    const pct = total > 0 ? Math.min(100, Math.floor(received * 100 / total)) : null;
-    track.innerHTML = '<div class="tb-seg s-' + (total > 0 ? 'active' : 'applying') + '" style="flex-grow:1">' +
-      '<div class="tb-fill"' + (pct === null ? '' : ' style="width:' + pct + '%"') + '></div>' +
-      '<span class="tb-label">' + (d.text || '') + '</span></div>';
-  }
-  const err = bar.querySelector('.tb-err');
-  if (err) { err.textContent = ''; err.classList.add('hidden'); }
-  bar.classList.remove('hidden', 'tb-done');
-  document.body.classList.add('xfer-on');
-  if (transferHideTimer) { clearTimeout(transferHideTimer); transferHideTimer = null; }
+  u.line.firstChild.style.width = pct + '%';
+  u.chip.querySelector('.xfer-pct').textContent = short;
+  u.mini.querySelector('.xfer-pct').textContent = short;
+  const q = (s) => u.pop.querySelector(s);
+  q('.xfer-name').textContent = d.name || '传输';
+  q('.xfer-info').textContent = stage === 'error' ? '传输失败：' + (d.text || '未知原因') + '（将自动重试）'
+    : stage === 'done' ? (d.text || '已完成')
+    : total > 0 ? fmtBytes2(received) + ' / ' + fmtBytes2(total) + (speed > 0 ? ' · ' + fmtBytes2(speed) + '/s' : '')
+    : '已传输 ' + fmtBytes2(received);
+  xferTrack(q('.xfer-track'), d, total, pct);
+  xferSync();
+  if (xfer.timer) { clearTimeout(xfer.timer); xfer.timer = null; }
+  // 终态：就地展示结果后自动收起（完成 2.5s / 失败 12s），不留常驻
+  if (stage !== 'active') xfer.timer = setTimeout(xferHide, stage === 'done' ? 2500 : 12000);
 }
-// 远程页面（remote-boot.js）与任何本地通路共用同一条进度条
+(() => {
+  const u = xferUI;
+  if (!u.top || !u.line) return;
+  for (const el of u.top.querySelectorAll('.xfer-st')) el.innerHTML = XFER_ICON;
+  u.chip.addEventListener('click', () => { xfer.open = !xfer.open; xferSync(); });
+  u.pop.querySelector('.xfer-x').addEventListener('click', () => { xfer.open = false; xfer.closed = true; xferSync(); });
+  u.mini.addEventListener('click', () => { xfer.closed = false; xferSync(); });
+})();
+// 远程页面（remote-boot.js）与任何本地通路共用同一处进度
 window.jxTransferReport = showTransfer;
 
 /* ---------- 右键菜单的「朗读」取值（发音归语音组件，这里只管念什么） ----------
@@ -1062,7 +1075,7 @@ function slidePane(el, from, to, onEnd) {
   setTimeout(fin, 460); // 兜底：transitionend 不来（嵌入浏览器节流）也定版
 }
 
-/* ---------- 长期助理按钮的小人动画（方案三：双循环随机轮播） ----------
+/* ---------- AI 助理主管按钮的小人动画（方案三：双循环随机轮播） ----------
    data-state 仍由 setFace 驱动（idle/thinking/done），触发点与旧版完全一致；
    这里在状态切换上挂一套动作调度（节奏照搬《干活小人方案三预览.html》）：
    - thinking（干活中）：循环一「低头读纸」/ 循环二「拿纸核对」随机轮播，
@@ -1177,7 +1190,7 @@ const mainView = {  key: 'main',
   get stopBtn() { return $('btn-stop'); },
   liveId: 'live-bubble',
   emptyHTML:
-    '<div class="empty"><h2>开始新的对话</h2><p>在下方输入框发起任务；长期助理会自动派发子任务执行。<br>' +
+    '<div class="empty"><h2>开始新的对话</h2><p>在下方输入框发起任务；AI 助理主管会自动派发子任务执行。<br>' +
     'API 地址填 <code>mock</code> 可离线体验完整链路。</p></div>',
   state, // 主对话的全局 state
 };
@@ -1239,7 +1252,7 @@ function loadSessions() {
 }
 
 // upsertSessionBrief 把刚创建的会话 meta（POST /fork、POST /api/sessions 的响应，
-// 与列表项同型）就地合入 state.sessions。创建→切换的链路（分支/新建长期助理会话）
+// 与列表项同型）就地合入 state.sessions。创建→切换的链路（分支/新建 AI 助理主管会话）
 // 不能靠 await loadSessions 保证列表里有新会话：防抖窗口（120ms）内再次调用会立即
 // 假 resolve，await 拿到的还是旧列表——openSession/openSubSession 找不到 brief、
 // 乐观切换被跳过，界面停在旧会话上直到整包 GET 返回（分支瞬间闪现源会话内容、
@@ -1254,10 +1267,10 @@ function upsertSessionBrief(s) {
   renderSessionList();
 }
 
-/* ---------- 长期助理的版本（下拉选择，只在设置页一处） ----------
-   主对话现在有多个「版本」（见 assistant_versions.go）：每一版都是独立的长期助理，
+/* ---------- AI 助理主管的版本（下拉选择，只在设置页一处） ----------
+   主对话现在有多个「版本」（见 assistant_versions.go）：每一版都是独立的 AI 助理主管，
    老版本的历史 / 快照 / 交付原样留着，切回去接着聊。**入口只有一个**——版本不铺开成
-   一串同样的条目，也不往侧栏塞控件：只在设置页「跟长期助理对话」那一节用一个下拉选
+   一串同样的条目，也不往侧栏塞控件：只在设置页「AI 助理主管」那一节用一个下拉选
    当前用哪一版。当前是哪一版由服务端记在库里（/api/assistant/versions 的 current），
    前端只照它显示与切换。 */
 const assistantVer = { current: '', versions: [] };
@@ -1278,7 +1291,7 @@ function assistantVersionName(v) { return v ? '第 ' + v.version + ' 版' : '第
 function renderAssistantVersionPicker() {
   const cur = assistantVer.versions.find((v) => v.current) || null;
   const labelEl = $('set-da-ver-label');
-  if (labelEl) labelEl.textContent = cur ? assistantVersionName(cur) : '长期助理';
+  if (labelEl) labelEl.textContent = cur ? assistantVersionName(cur) : 'AI 助理主管';
   const menuEl = $('da-set-ver-menu');
   if (!menuEl) return;
   const list = assistantVer.versions;
@@ -1465,9 +1478,12 @@ function restoreHomeDraftLS() {
     homeDraft.tools = Array.isArray(d.tools) ? d.tools : [];
     homeDraft.planMode = !!d.planMode;
     homeDraft.goalMode = !!d.goalMode;
+    homeDraft.quickChat = !!d.quickChat;
     homeDraft.goalText = d.goalText || '';
-    // 计划/目标二选一：旧数据可能两个都存着，收敛为只留计划
+    // 计划/目标二选一：旧数据可能两个都存着，收敛为只留计划；快速问答与它们
+    // 互斥（正常路径由 toggleModeFlag 同步写互斥值，这里只是兜底收敛）
     if (homeDraft.planMode && homeDraft.goalMode) homeDraft.goalMode = false;
+    if ((homeDraft.planMode || homeDraft.goalMode) && homeDraft.quickChat) homeDraft.quickChat = false;
     homeDraft.remote = (d.remote && d.remote.host) ? d.remote : null;
     homeDraft.text = typeof d.text === 'string' ? d.text : '';
     homeDraft.quote = d.quote || ''; // 引用暂存：新版字符串数组（多条）/ 旧版单条字符串，用前经 parseQuotesLS 归一
@@ -1478,7 +1494,7 @@ function restoreHomeDraftLS() {
 // 回合展开记忆：key = 会话id:回合首条seq。手动展开过的回合不再被自动折回——
 // 流式期间新来的思考/工具行、回合收尾重渲都保持展开（数字助理2 修过的同类 bug）
 const turnOpen = {};
-/* 长期助理派发/转达的子任务卡片：后台执行期间显示实时工具活动，完成后标已完成 */
+/* AI 助理主管派发/转达的子任务卡片：后台执行期间显示实时工具活动，完成后标已完成 */
 const subActs = {}; // 子会话id -> 最近几条工具活动
 const subDone = {}; // 子会话id -> 是否已完成（内存态；跨刷新由回报消息补判，见 reportedSubs）
 const dotDone = {};     // 会话id -> 完成未查看（绿点）
@@ -1487,7 +1503,7 @@ const dotDone = {};     // 会话id -> 完成未查看（绿点）
 // tools 默认带 'browser'：权限档位＝只改工作区时默认开启「操作浏览器」（后端
 // perm.go 的 capDefaultsForMode 是同一策略的唯一权威）。芯片上默认就是勾选态，
 // 用户取消后前端显式传空数组，后端尊重用户、不再覆盖。
-const homeDraft = { mode: 'office', permission: 'workspace-write', provider: '', model: '', thinking: '', tools: ['browser'], planMode: false, goalMode: false, goalText: '', remote: null, quote: '' };
+const homeDraft = { mode: 'office', permission: 'workspace-write', provider: '', model: '', thinking: '', tools: ['browser'], planMode: false, goalMode: false, quickChat: false, goalText: '', remote: null, quote: '' };
 
 // 模型菜单里展开思考档位浮窗的模型 key（app-chat.js 的模型菜单在用）。
 // 放这半边是因为它属于弹层开合状态：任何关闭路径（Esc / 点外面 / 切别的

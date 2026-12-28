@@ -1,0 +1,56 @@
+/* im-bridge 设置页样式 */
+
+.im-bridge .im-desc {
+  font-size: 12px; color: var(--muted, #888); line-height: 1.6;
+  margin: 4px 0 14px; padding: 8px 10px; border-radius: 8px;
+  background: var(--bg2, rgba(128,128,128,.08));
+}
+.im-bridge .im-ov { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 12.5px; margin-bottom: 14px; }
+.im-bridge .im-ok { color: #2e9e5b; }
+.im-bridge .im-err { color: #d05050; }
+.im-bridge .im-block { border: 1px solid var(--line, rgba(128,128,128,.25)); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.im-bridge .im-block h4 { margin: 0 0 8px; font-size: 13px; }
+.im-bridge .im-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 14px; }
+.im-bridge label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted, #999); }
+.im-bridge label input[type=text], .im-bridge label input[type=number], .im-bridge label select {
+  padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line, rgba(128,128,128,.35));
+  background: var(--bg, transparent); color: inherit; font-size: 12.5px;
+}
+.im-bridge .im-check { flex-direction: row; align-items: center; gap: 6px; }
+.im-bridge .im-plat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.im-bridge .im-plat-head .im-check { font-size: 13.5px; color: inherit; flex: 0 0 auto; white-space: nowrap; }
+.im-bridge .im-plat-head .im-check b { white-space: nowrap; }
+.im-bridge .im-state { font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: 1 1 8em; min-width: 0; }
+.im-bridge .im-detail { color: var(--muted, #999); font-size: 11.5px; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im-st { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; }
+.im-st.off { background: rgba(128,128,128,.18); color: var(--muted, #888); }
+.im-st.wait { background: rgba(230,170,40,.18); color: #b8860b; }
+.im-st.ok { background: rgba(46,158,91,.16); color: #2e9e5b; }
+.im-st.err { background: rgba(208,80,80,.16); color: #d05050; }
+.im-bridge .im-hint { font-size: 11.5px; color: var(--muted, #999); margin: 6px 0 8px; line-height: 1.5; }
+.im-bridge .im-btn {
+  padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line, rgba(128,128,128,.35));
+  background: var(--bg2, rgba(128,128,128,.1)); color: inherit; font-size: 12px; cursor: pointer;
+}
+.im-bridge .im-btn.primary { border-color: #3b82f6; color: #3b82f6; }
+.im-bridge .im-btn:hover { filter: brightness(1.15); }
+.im-bridge .im-bind { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.im-bridge .im-qr img { width: 200px; height: 200px; border-radius: 8px; background: #fff; padding: 6px; }
+.im-bridge .im-qr-link { display: inline-block; padding: 8px 14px; border-radius: 8px; border: 1px solid #2e9e5b; color: #2e9e5b; font-size: 13px; text-decoration: none; }
+.im-bridge .im-qr-sub { font-size: 11.5px; color: var(--muted, #999); }
+.im-bridge .im-pair-list .im-pair { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px; border-bottom: 1px dashed var(--line, rgba(128,128,128,.2)); }
+.im-bridge .im-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+.im-bridge .im-table th, .im-bridge .im-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line, rgba(128,128,128,.18)); word-break: break-all; max-width: 40vw; }
+.im-bridge .im-wl-add { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.im-bridge .im-wl-add input {
+  flex: 1; min-width: 160px; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--line, rgba(128,128,128,.35)); background: transparent; color: inherit; font-size: 12px;
+}
+.im-bridge .im-sub { font-size: 12px; color: var(--muted, #999); margin: 6px 0; }
+.im-bridge .im-log { max-height: 220px; overflow: auto; font-size: 11.5px; font-family: inherit; }
+.im-bridge .im-log-line { padding: 2px 0; border-bottom: 1px dashed rgba(128,128,128,.12); white-space: pre-wrap; word-break: break-all; }
+.im-bridge .im-log-line.k-err { color: #d05050; }
+.im-bridge .im-log-line.k-out { color: #2e7bd0; }
+.im-bridge .im-log-line.k-in { color: #2e9e5b; }
+.im-bridge .im-log-line.k-pair { color: #b8860b; }
+.im-bridge .im-warn { padding: 10px; border-radius: 8px; background: rgba(208,80,80,.12); color: #d05050; font-size: 12.5px; }

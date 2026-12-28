@@ -649,9 +649,62 @@ func (h *hubCtx) authFailTrip() bool {
 }
 
 // handleRelay 处理一条中继请求：解密 → 验 pk/ts → 桥接本机服务 → 流式回传。
+// 两把钥匙走同一条通道（2026-12-23 对话分享）：
+//
+//	① 业主密钥 pairKey → 业主通道（原逻辑，一字不动）；
+//	② 分享密钥 shareKey（对话号 + 短密钥）→ 分享通道：只放行 shareRelayPathAllowed
+//	   的路径（这一个对话的访客页与 /api/share/<对话号>/<短密钥>/…），桥接时给
+//	   本机请求打 X-JX-Share 头（handleP2PShell 据此回访客页而不是 app 外壳）；
+//	③ 两把都不中 → 原验密失败路径（下掉短密钥 / 错一位 / 过期 / 撤销 都解不开）。
+//
+// 网关（jxaiserver）不解密、不验密钥——「这把钥匙能开哪扇门」的判断一直在家端。
 func (h *hubCtx) handleRelay(rid, ivB64, ctB64 string) {
 	key := relayKey(h.cfg.PairKey)
 	pack, err := openPack(key, ivB64, ctB64)
+	if err == nil && relayPackFresh(pack) &&
+		subtle.ConstantTimeCompare([]byte(pack.Pk), []byte(h.cfg.PairKey)) == 1 {
+		// ① 业主通道（原逻辑）
+		h.noteAuthOK()
+		fr := pack.Frame
+		if fr.T != "req" {
+			return // 中继只接受 req 帧
+		}
+		// 中继白名单：/api/ 是常规接口；/sites 前缀（含 /sites-assets/）与 /s/ 是
+		// 企业小程序内嵌代理的路径（sitesproxy.go）——远程端 iframe 的 src 与页面内
+		// 绝对路径 fetch 都要经中继落回本端代理，不放行则远程手机端平台页打不开。
+		// 与 P2P 直连通道（p2pdirect.go）共用 relayPathAllowed，两条通道必须同口径
+		if !relayPathAllowed(fr.Path) {
+			h.replyErr(rid, fr.ID, key, "[403] path not allowed")
+			return
+		}
+		if len(fr.Body) > relayMaxBody*2 {
+			h.replyErr(rid, fr.ID, key, "[413] request too large")
+			return
+		}
+		h.bridge(rid, fr, key, "")
+		return
+	}
+	// ② 分享通道：拿每条未过期分享的 shareKey 逐条试解（通常个位数条，单次几十微秒）
+	if sh, sp, ok := h.openSharePack(ivB64, ctB64); ok {
+		sk := sh.ShareKey()
+		key = relayKey(sk)
+		h.noteAuthOK()
+		fr := sp.Frame
+		if fr.T != "req" {
+			return
+		}
+		if !shareRelayPathAllowed(sh.SessionID, sh.Secret, fr.Path) {
+			h.replyErr(rid, fr.ID, key, "[403] path not allowed")
+			return
+		}
+		if len(fr.Body) > relayMaxBody*2 {
+			h.replyErr(rid, fr.ID, key, "[413] request too large")
+			return
+		}
+		h.bridge(rid, fr, key, sk)
+		return
+	}
+	// ③ 两把钥匙都不中：原失败路径（日志/回帧语义与改前一致）
 	if err != nil {
 		// 解不开（密钥不对/篡改）：回空 done，让浏览器侧报「密钥错误」而非挂到超时
 		log.Printf("[远程] %s 解密失败（密钥不匹配或包损坏）", rid)
@@ -673,44 +726,79 @@ func (h *hubCtx) handleRelay(rid, ivB64, ctB64 string) {
 		return
 	}
 	// 每请求独立验 pairKey（中继无会话，不依赖长连接状态）
-	if subtle.ConstantTimeCompare([]byte(pack.Pk), []byte(h.cfg.PairKey)) != 1 {
-		log.Printf("[远程] %s 配对密钥错误", rid)
-		if h.authFailTrip() {
-			return
+	log.Printf("[远程] %s 配对密钥错误", rid)
+	if h.authFailTrip() {
+		return
+	}
+	iv, ct, _ := sealJSON(key, map[string]any{"t": "authfail"})
+	_ = h.sendJSON(map[string]any{"t": "res", "rid": rid, "iv": iv, "ct": ct})
+	_ = h.sendJSON(map[string]any{"t": "done", "rid": rid})
+}
+
+// relayPackFresh pack 的时间戳是否在 ±10 分钟防重放窗内。
+func relayPackFresh(p *relayPack) bool {
+	if p == nil || p.Ts == 0 {
+		return false
+	}
+	now := time.Now().Unix()
+	ts := int64(p.Ts)
+	return ts >= now-600 && ts <= now+600
+}
+
+// openSharePack 分享通道的试解：候选 = 全部未过期分享的 shareKey（对话号+短密钥）。
+// 命中条件：用 relayKey(shareKey) 解得开 + 时间窗内 + pack.Pk 与该候选逐字节一致。
+// 返回命中的分享行（已复核仍有效：未过期、对话还在、不是主对话）。
+func (h *hubCtx) openSharePack(ivB64, ctB64 string) (*Share, *relayPack, bool) {
+	if h.app == nil {
+		return nil, nil, false
+	}
+	rows, err := h.app.Store.ActiveShares(now())
+	if err != nil || len(rows) == 0 {
+		return nil, nil, false
+	}
+	for _, sh := range rows {
+		sk := sh.ShareKey()
+		p, err := openPack(relayKey(sk), ivB64, ctB64)
+		if err != nil || !relayPackFresh(p) {
+			continue
 		}
-		iv, ct, _ := sealJSON(key, map[string]any{"t": "authfail"})
-		_ = h.sendJSON(map[string]any{"t": "res", "rid": rid, "iv": iv, "ct": ct})
-		_ = h.sendJSON(map[string]any{"t": "done", "rid": rid})
-		return
+		if subtle.ConstantTimeCompare([]byte(p.Pk), []byte(sk)) != 1 {
+			continue
+		}
+		// 复核：过期/删对话/主对话 → 不算命中（落到原验密失败路径）
+		if rs, m := h.app.resolveShare(sh.SessionID, sh.Secret); rs == nil || m == nil {
+			continue
+		}
+		return sh, p, true
 	}
-	h.noteAuthOK()
-	fr := pack.Frame
-	if fr.T != "req" {
-		return // 中继只接受 req 帧
+	return nil, nil, false
+}
+
+// shareRelayPathAllowed 分享通道的路径白名单（与前端 remote-boot.js 的分享
+// 模式 tunnelPath 同口径，守「两端同步」）：
+//   - /api/p2p-shell 或 /api/p2p-shell?… —— 访客页外壳（带 X-JX-Share 时回访客页）
+//   - /api/share/<对话号>/<短密钥> 本身或其下（含 ?query）
+//
+// 其余路径一律 403 —— 分享密钥拿不到这个对话之外的任何接口。
+func shareRelayPathAllowed(sid, secret, p string) bool {
+	// 防路径穿越（.../../x、//、反斜杠、百分号编码的 ..）：一律不认
+	low := strings.ToLower(p)
+	if strings.Contains(p, "..") || strings.Contains(p, "//") || strings.ContainsAny(p, "\\") ||
+		strings.Contains(low, "%2e") || strings.Contains(low, "%2f") || strings.Contains(low, "%5c") {
+		return false
 	}
-	// 中继白名单：/api/ 是常规接口；/sites 前缀（含 /sites-assets/）与 /s/ 是
-	// 企业小程序内嵌代理的路径（sitesproxy.go）——远程端 iframe 的 src 与页面内
-	// 绝对路径 fetch 都要经中继落回本端代理，不放行则远程手机端平台页打不开。
-	// 与 P2P 直连通道（p2pdirect.go）共用 relayPathAllowed，两条通道必须同口径
-	if !relayPathAllowed(fr.Path) {
-		iv, ct, _ := sealJSON(key, map[string]any{"t": "err", "id": fr.ID, "msg": "[403] path not allowed"})
-		_ = h.sendJSON(map[string]any{"t": "res", "rid": rid, "iv": iv, "ct": ct})
-		_ = h.sendJSON(map[string]any{"t": "done", "rid": rid})
-		return
+	if p == "/api/p2p-shell" || strings.HasPrefix(p, "/api/p2p-shell?") {
+		return true
 	}
-	if len(fr.Body) > relayMaxBody*2 {
-		iv, ct, _ := sealJSON(key, map[string]any{"t": "err", "id": fr.ID, "msg": "[413] request too large"})
-		_ = h.sendJSON(map[string]any{"t": "res", "rid": rid, "iv": iv, "ct": ct})
-		_ = h.sendJSON(map[string]any{"t": "done", "rid": rid})
-		return
-	}
-	h.bridge(rid, fr, key)
+	base := "/api/share/" + sid + "/" + secret
+	return p == base || strings.HasPrefix(p, base+"/") || strings.HasPrefix(p, base+"?")
 }
 
 // bridge 把一条 req 帧转成本机 HTTP 请求并流式回传。sender 失败（连接已死）
 // 立即取消请求，避免对空气播。响应拆帧的核心在 bridgeCore（中继/直连共用），
 // 本包装负责中继特有部分：每帧 AES 封包裹 res/rid、结束时发 done。
-func (h *hubCtx) bridge(rid string, fr relayReqFrame, key []byte) {
+// shareKey 非空 = 分享通道（bridgeCore 会给本机请求打 X-JX-Share 头）。
+func (h *hubCtx) bridge(rid string, fr relayReqFrame, key []byte, shareKey string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.mu.Lock()
 	h.cancels[rid] = cancel
@@ -729,7 +817,7 @@ func (h *hubCtx) bridge(rid string, fr relayReqFrame, key []byte) {
 		}
 		return h.sendJSON(map[string]any{"t": "res", "rid": rid, "iv": iv, "ct": ct}) == nil
 	}
-	bridgeCore(ctx, h.client, h.port, fr, send)
+	bridgeCore(ctx, h.client, h.port, fr, send, shareKey)
 	_ = h.sendJSON(map[string]any{"t": "done", "rid": rid})
 }
 
@@ -738,7 +826,10 @@ func (h *hubCtx) bridge(rid string, fr relayReqFrame, key []byte) {
 // 层发送函数——中继版封 AES 后裹 {t:'res',rid}（hubCtx.bridge），直连版明文
 // JSON 直接写 DataChannel（DTLS 链路本身加密，p2pdirect.go）。发送失败立即
 // 返回，由调用方的 defer cancel() 收掉进行中的 HTTP 请求。
-func bridgeCore(ctx context.Context, client *http.Client, port int, fr relayReqFrame, send func(map[string]any) bool) {
+// shareKey 非空 = 分享通道（2026-12-23）：给本机请求打上 X-JX-Share 头（引擎的
+// handleP2PShell 据此回访客页而不是 app 外壳）。头由家端自己设——访客帧里只
+// 透传 content-type，伪造不了。
+func bridgeCore(ctx context.Context, client *http.Client, port int, fr relayReqFrame, send func(map[string]any) bool, shareKey string) {
 	fail := func(msg string) {
 		send(map[string]any{"t": "err", "id": fr.ID, "msg": msg})
 	}
@@ -764,6 +855,10 @@ func bridgeCore(ctx context.Context, client *http.Client, port int, fr relayReqF
 	// 透传必要头（host/content-length 由本端重算，其余浏览器头无意义不透传）
 	if ct := fr.Headers["content-type"]; ct != "" {
 		req.Header.Set("Content-Type", ct)
+	}
+	// 分享通道标记（见函数头）：家端自己设，访客伪造不了
+	if shareKey != "" {
+		req.Header.Set("X-JX-Share", shareKey)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1050,7 +1145,33 @@ func (a *App) p2pShell() (string, error) {
 
 // handleP2PShell 供 210 配对页拉取应用外壳；?enc=gzip 返回整体压缩体
 // （中继按流量走，700KB 外壳压到 ~150KB）。
+// 分享通道（家端 bridgeCore 带的 X-JX-Share 头）回的是「这一个对话」的访客页
+// 壳（shares.go 的 shareShellHTML），不是 app 外壳——访客拿不到整台设备的前端。
 func (a *App) handleP2PShell(w http.ResponseWriter, r *http.Request) {
+	if sk := strings.TrimSpace(r.Header.Get("X-JX-Share")); sk != "" {
+		sh, m := a.resolveShareKey(sk)
+		if sh == nil || m == nil {
+			writeErr(w, 404, "分享链接无效或已失效")
+			return
+		}
+		a.touchShare(sh)
+		html, err := a.shareShellHTML(sh.SessionID, sh.Secret)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Query().Get("enc") == "gzip" {
+			w.Header().Set("Content-Type", "application/gzip")
+			gz := gzip.NewWriter(w)
+			defer gz.Close()
+			_, _ = gz.Write([]byte(html))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(html))
+		return
+	}
 	base, err := a.p2pShell()
 	if err != nil {
 		writeErr(w, 500, err.Error())

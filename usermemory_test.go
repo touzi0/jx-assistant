@@ -191,7 +191,7 @@ func TestUserMemoryEnvPromptToggle(t *testing.T) {
 			t.Fatalf("%s 模式不应再有 user_memory 专用工具（能力改走 component_call）", mode)
 		}
 	}
-	// aux（只读答疑）与 assistant（长期助理）看不到记忆能力（声明里 modes 不含它们）
+	// aux（只读答疑）与 assistant（AI 助理主管）看不到记忆能力（声明里 modes 不含它们）
 	for _, mode := range []string{"aux", "assistant"} {
 		if e := a.envPrompt(&SessionMeta{Mode: mode, Permission: permWorkspace, Workspace: a.Cfg.Workspace}); strings.Contains(e, "memory_update") || strings.Contains(e, "memory_query") {
 			t.Fatalf("%s 模式的环境快照不应出现记忆能力声明:\n%s", mode, e)
@@ -199,7 +199,7 @@ func TestUserMemoryEnvPromptToggle(t *testing.T) {
 	}
 	// 经理模式的环境快照说明整文件通道与文件路径
 	mgrEnv := a.envPrompt(&SessionMeta{Mode: "assistant", Permission: permWorkspace, Workspace: a.Cfg.Workspace})
-	for _, want := range []string{"长期助理专属", "GET /api/user-memory", "POST /api/user-memory", "user-memory.md"} {
+	for _, want := range []string{"AI 助理主管专属", "GET /api/user-memory", "POST /api/user-memory", "user-memory.md"} {
 		if !strings.Contains(mgrEnv, want) {
 			t.Fatalf("经理环境快照应含 %q:\n%s", want, mgrEnv)
 		}

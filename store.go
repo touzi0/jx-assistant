@@ -30,7 +30,7 @@ type StoredMessage struct {
 	SessionID  string `json:"sessionId"`
 	Seq        int64  `json:"seq"`
 	Kind       string `json:"kind"`
-	Origin     string `json:"origin,omitempty"`  // summary 来源：auto | manual
+	Origin     string `json:"origin,omitempty"`  // 行来源子类：summary=auto|manual；userimage=用户发图的自动 read_image 调用对（userimage.go）；interject/toolreport/delivery/interrupt 等见各写入点
 	Compact    string `json:"compact,omitempty"` // 规则压缩标记：非空=已折叠（"omit"=整行丢弃）；前端据此显示「已折叠」行，原文照常完整展示
 	CoversUpTo int64  `json:"coversUpTo,omitempty"`
 	CoversFrom int64  `json:"coversFrom,omitempty"` // 摘要覆盖起点 seq（与 coversUpTo 成对；auto 合并存累计起点，manual 存本次区间起点）
@@ -293,7 +293,7 @@ var storeMigrations = []migration{
 		},
 	},
 	{
-		// 派发关系语义修正：长期助理派发的是顶层工作任务，不是挂在主对话下的
+		// 派发关系语义修正：AI 助理主管派发的是顶层工作任务，不是挂在主对话下的
 		// 子对话。派发来源记到 dispatched_by（回报链：中断回报 / list_sessions
 		// 的「我派生的」标记），parent_id 只留给人工建的子对话。
 		// 历史数据里被错挂的派生任务（parent_id 指向助理主对话、origin 非 human）
@@ -409,6 +409,39 @@ var storeMigrations = []migration{
 		id: "0017_drop_request_rows",
 		sql: []string{
 			`DELETE FROM messages WHERE kind='request'`,
+		},
+	},
+	{
+		// 对话分享（shares.go / 2026-12-23）：一个对话可开多条分享链接，每条
+		// 一枚 10 位短密钥（存原文——中继试解要拿 shareKey = session_id+secret
+		// 去算 relayKey，和 pairKey 一样在本机库的信任边界内）。mode: chat=可对话
+		// / view=仅查看；expires_at 空 = 永久；use_count/last_used_at 用量（弹窗
+		// 展示，30 秒节流写）。
+		id: "0018_shares",
+		sql: []string{
+			`CREATE TABLE IF NOT EXISTS shares (
+				session_id TEXT NOT NULL,
+				secret TEXT NOT NULL,
+				mode TEXT NOT NULL DEFAULT 'chat',
+				label TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL DEFAULT '',
+				expires_at TEXT NOT NULL DEFAULT '',
+				last_used_at TEXT NOT NULL DEFAULT '',
+				use_count INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (session_id, secret)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_shares_session ON shares(session_id)`,
+		},
+	},
+	{
+		// 快速问答（2026-12-23 起名「快速聊天」，2026-12-28 更名）：会话级
+		// 「变样的计划模式」开关（见 session.go / agent.go suspendedInPlan）。
+		// 0=关（默认），1=开。配置列：PATCH 改值、
+		// SaveMeta 全列写；可开可关（不像 voice_used 那样单调置位）。
+		id:       "0019_session_quick_chat",
+		tolerant: true,
+		sql: []string{
+			`ALTER TABLE sessions ADD COLUMN quick_chat INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
 }
@@ -707,7 +740,7 @@ const (
 // sessdata:stoprec:<会话id>，见 SetStopRecord）。为什么要落库：用户点停止
 // 这件事原先只记在内存的 sessionRun.stopped 里，服务一重启就没了，启动恢复
 // 只能看到 sessions.status='running'，于是把「用户主动叫停」误报成「服务重启
-// 中断」，长期助理据此还会自作主张重新派发。落库后重启仍能查出是谁停的、
+// 中断」，AI 助理主管据此还会自作主张重新派发。落库后重启仍能查出是谁停的、
 // 什么时候停的，回报口径也就分得开。
 //
 // 兼容性：旧会话没有这条记录时 GetStopRecord 返回零值（Kind 为空串），
@@ -777,7 +810,7 @@ func (s *Store) ClearStopPending(id string) error {
 
 // ---------- 会话 ----------
 
-const sessionCols = `id, title, mode, workspace, parent_id, provider, model, permission, plan_mode, goal_mode, tools, remote, archived, unread, status, created_at, updated_at, thinking, goal_text, goal_status, goal_rounds, usage_prompt, usage_cache_hit, usage_output, usage_calls, origin, dispatched_by, expert, voice_used`
+const sessionCols = `id, title, mode, workspace, parent_id, provider, model, permission, plan_mode, goal_mode, tools, remote, archived, unread, status, created_at, updated_at, thinking, goal_text, goal_status, goal_rounds, usage_prompt, usage_cache_hit, usage_output, usage_calls, origin, dispatched_by, expert, voice_used, quick_chat`
 
 func (s *Store) Create(m *SessionMeta) error { return s.SaveMeta(m) }
 
@@ -885,7 +918,7 @@ func upsertSession(ex dbExecer, m *SessionMeta) error {
 			remote = string(b)
 		}
 	}
-	_, err := ex.Exec(`INSERT INTO sessions(`+sessionCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := ex.Exec(`INSERT INTO sessions(`+sessionCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET title=excluded.title, mode=excluded.mode,
 		workspace=excluded.workspace, parent_id=excluded.parent_id, provider=excluded.provider,
 		model=excluded.model, permission=excluded.permission, plan_mode=excluded.plan_mode,
@@ -895,12 +928,12 @@ func upsertSession(ex dbExecer, m *SessionMeta) error {
 		goal_text=excluded.goal_text, goal_status=excluded.goal_status, goal_rounds=excluded.goal_rounds,
 		usage_prompt=excluded.usage_prompt, usage_cache_hit=excluded.usage_cache_hit,
 		usage_output=excluded.usage_output, usage_calls=excluded.usage_calls, origin=excluded.origin,
-		dispatched_by=excluded.dispatched_by, expert=excluded.expert`,
+		dispatched_by=excluded.dispatched_by, expert=excluded.expert, quick_chat=excluded.quick_chat`,
 		m.ID, m.Title, m.Mode, m.Workspace, m.ParentID, m.Provider, m.Model,
 		permOf(m), boolInt(m.PlanMode), boolInt(m.GoalMode), tools, remote,
 		boolInt(m.Archived), boolInt(m.Unread), m.Status, m.CreatedAt, m.UpdatedAt, m.Thinking,
 		m.GoalText, m.GoalStatus, m.GoalRounds, m.UsagePrompt, m.UsageCacheHit, m.UsageOutput, m.UsageCalls,
-		m.Origin, m.DispatchedBy, m.Expert, boolInt(m.VoiceUsed))
+		m.Origin, m.DispatchedBy, m.Expert, boolInt(m.VoiceUsed), boolInt(m.QuickChat))
 	return err
 }
 
@@ -937,12 +970,12 @@ func (s *Store) MarkVoiceUsed(id string) error {
 func scanSession(sc interface{ Scan(dest ...any) error }) (*SessionMeta, error) {
 	m := &SessionMeta{}
 	var perm, tools, remote string
-	var plan, goal, arch, unread, vu int
+	var plan, goal, arch, unread, vu, qc int
 	err := sc.Scan(&m.ID, &m.Title, &m.Mode, &m.Workspace, &m.ParentID,
 		&m.Provider, &m.Model, &perm, &plan, &goal, &tools, &remote,
 		&arch, &unread, &m.Status, &m.CreatedAt, &m.UpdatedAt, &m.Thinking,
 		&m.GoalText, &m.GoalStatus, &m.GoalRounds, &m.UsagePrompt, &m.UsageCacheHit, &m.UsageOutput, &m.UsageCalls,
-		&m.Origin, &m.DispatchedBy, &m.Expert, &vu)
+		&m.Origin, &m.DispatchedBy, &m.Expert, &vu, &qc)
 	if err != nil {
 		return nil, err
 	}
@@ -952,6 +985,7 @@ func scanSession(sc interface{ Scan(dest ...any) error }) (*SessionMeta, error) 
 	m.Archived = arch == 1
 	m.Unread = unread == 1
 	m.VoiceUsed = vu == 1
+	m.QuickChat = qc == 1
 	if tools != "" {
 		_ = json.Unmarshal([]byte(tools), &m.Tools)
 	}
@@ -1032,7 +1066,7 @@ func (s *Store) Delete(id string) error {
 // 因此清完就是一个「全新的同一个对话」——子会话（parent_id 指向它）与
 // 待办/定时任务记录不在此列，清空只作用于这个会话自己的历史。
 // 返回删掉的消息条数（供前端显示「已清空 N 条」）。供设置页
-// 「对话历史与压缩 · 清空长期助理主对话」使用；会话正在执行时由调用方拒绝。
+// 「对话历史与压缩 · 清空 AI 助理主管主对话」使用；会话正在执行时由调用方拒绝。
 func (s *Store) ClearSession(id string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1458,7 +1492,7 @@ func (s *Store) RawMessages(id string, offset, limit int) ([]*StoredMessage, int
 	return out, total, rows.Err()
 }
 
-// MessageCount 返回会话的消息条数。长期助理主对话的版本清单只要条数、
+// MessageCount 返回会话的消息条数。AI 助理主管主对话的版本清单只要条数、
 // 不读正文（那边一版几万条，读完只为数字数不值得）。
 func (s *Store) MessageCount(id string) (int, error) {
 	var n int

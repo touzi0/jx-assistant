@@ -172,7 +172,7 @@ func modeLabel(mode string) string {
 	if l := map[string]string{
 		"task": "工作任务", "office": "办公", "coding": "编程模式",
 		"beginner-coding": "新手编程", "skill-create": "创建技能",
-		"assistant": "长期助理", "aux": "只读答疑",
+		"assistant": "AI 助理主管", "aux": "只读答疑",
 	}[mode]; l != "" {
 		return l
 	}

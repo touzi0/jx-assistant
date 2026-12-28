@@ -129,7 +129,7 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
 }
 .side-btn:hover { background: var(--hover); }
-/* 左上角三个入口按钮（新工作任务 / 长期助理主对话 / 待办与定时任务）的图标互动：
+/* 左上角三个入口按钮（新工作任务 / AI 助理主管主对话 / 待办与定时任务）的图标互动：
    鼠标进入按钮时，图标朝随机一侧轻扭一下再回正（幅度与方向由 JS 每次独立随机写在
    按钮的 --wig-deg 上，逻辑见 app-left.js 的 bindSideBtnWiggle），动画结束即回到直立。
    小人按钮例外：圆脸扭动观感差，改「点头两下」（side-btn-nod，同一套触发）。
@@ -140,7 +140,7 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   transform-box: fill-box; transform-origin: center;   /* 以图标自身盒中心为轴心，扭动不跑偏 */
   /* 图标颜色不单独设：currentColor 跟随按钮文字色（浅色主题黑、深色主题浅，自适应） */
 }
-/* 三个入口图标比全局默认（16px）稍放大；长期助理的小人是视觉主角，再大一号 */
+/* 三个入口图标比全局默认（16px）稍放大；AI 助理主管的小人是视觉主角，再大一号 */
 #sidebar .actions .side-btn > svg { width: 18px; height: 18px; }
 #sidebar .actions #btn-new-assistant .doll-wrap svg { width: 20px; height: 20px; }
 #sidebar .actions .side-btn.wig > svg,
@@ -171,8 +171,8 @@ body.sb-collapsed #sidebar { width: 0; min-width: 0; border-right-width: 0; }
   #sidebar .actions .side-btn.wig > .doll-wrap { animation: none; }
 }
 
-/* ---------- 长期助理按钮的小人动画（方案三：双循环随机轮播） ----------
-   左上角「长期助理主对话」按钮里的圆脸小人（#da-face），视觉规则照搬
+/* ---------- AI 助理主管按钮的小人动画（方案三：双循环随机轮播） ----------
+   左上角「AI 助理主管主对话」按钮里的圆脸小人（#da-face），视觉规则照搬
    《工作目录/干活小人方案三预览.html》：圆头 + 圆眼 + 一张纸，全部 currentColor
    （纸的底色/字线用 --da-paper / --da-paper-line 随主题）。
    动作 class（is-*）由 app-core.js 的 dollStart 按方案三节奏施加：
@@ -440,90 +440,118 @@ html.sess-dragging, html.sess-dragging * { cursor: grabbing !important; user-sel
 }
 .update-banner.hidden { display: none; }
 
-/* ---------- 传输进度条（transfer 事件，app-core.js showTransfer） ----------
- * 顶部一条长进度条：引擎收发大块数据（分块热更/安装包/远程取文件）的唯一
- * 进度展示。多段传输按各块体积占比分段（min-width 保证小段可读），段内
- * 名字 + 状态随填充推进；非交互，终态后自动收起。进行中 <body>.xfer-on
- * 把更新横幅下移一位，两条同屏不叠。 */
-.transfer-bar {
-  position: fixed; top: 0; left: 0; right: 0; z-index: calc(var(--z-banner) - 1);
-  padding: 6px 16px 8px;
-  background: var(--card, #fff);
-  border-bottom: 1px solid var(--border, #e2e4e9);
-  box-shadow: 0 2px 10px rgba(0,0,0,.05);
-  font-size: 12px; line-height: 1.4;
+/* ---------- 传输进度（transfer 事件，app-core.js showTransfer） ----------
+ * 嵌在顶栏里，不另起浮层：顶栏下边线当进度条，顶栏右侧一枚小标写百分比（默认收起，
+ * 不占对话区）；点小标展开分段详情，点 ✕ 收掉——传输照常进行，顶栏留一枚小标，
+ * 点它再展开。终态（完成 2.5s / 失败 12s）展示结果后自动收起。
+ * 窄屏（<500px）顶栏第一行已被控件占满，小标改挂在第二行标题行右端（见文件末尾）。 */
+.xfer-line {
+  position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; z-index: 1;
+  overflow: hidden; background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
-.transfer-bar.hidden { display: none; }
-body.xfer-on .update-banner { top: 52px; }
-.transfer-bar .tb-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 5px; }
-.transfer-bar .tb-name { font-weight: 600; color: var(--text); }
-.transfer-bar .tb-meta { color: var(--text-2); font-variant-numeric: tabular-nums; }
-.transfer-bar .tb-meta .tb-pct { color: var(--accent); font-weight: 600; }
-.transfer-bar .tb-track { display: flex; gap: 4px; height: 24px; }
-.transfer-bar .tb-seg {
-  position: relative; overflow: hidden; border-radius: 6px;
-  background: var(--gray-bg, #f2f3f8);
-  border: 1px solid var(--border, #e2e4e9);
-  display: flex; align-items: center; justify-content: center;
-  min-width: 88px; flex-grow: 1;
+.xfer-line i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s linear; }
+/* total 未知（上传）：一小段来回流动，量不出百分比时也看得出在动 */
+.xfer-line[data-total="0"] i { width: 35%; animation: xfer-flow 1.3s ease-in-out infinite; }
+@keyframes xfer-flow { from { transform: translateX(-110%); } to { transform: translateX(300%); } }
+/* 终态：流动条定住——完成＝满格转绿，失败＝停在出错处转红 */
+.xfer-line[data-stage="done"] i { width: 100% !important; animation: none; background: var(--green); }
+.xfer-line[data-stage="error"] i { animation: none; background: var(--danger); }
+
+.xfer-chip, .xfer-mini {
+  flex: none; height: 26px; display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--hover);
+  color: var(--text-2); font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer;
+  font-variant-numeric: tabular-nums;
 }
-.transfer-bar .tb-seg .tb-fill {
-  position: absolute; inset: 0; width: 0;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  transition: width .35s ease;
+.xfer-chip { padding: 0 7px 0 9px; }
+.xfer-mini { padding: 0 9px 0 8px; }
+.xfer-chip:hover, .xfer-mini:hover { color: var(--text); }
+.xfer-mini:hover { border-color: var(--text-3); }
+.xfer-chev { width: 11px; height: 11px; transition: transform .15s; }
+.xfer-chip.open .xfer-chev { transform: rotate(180deg); }
+/* 状态图标：进行中转圈，完成 ✓，失败 ! */
+.xfer-st { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; }
+.xfer-st svg { display: none; width: 14px; height: 14px; }
+.xfer-spin {
+  display: block; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent); border-top-color: var(--accent);
+  animation: st-spin .8s linear infinite;
 }
-.transfer-bar .tb-seg.s-active .tb-fill { background: color-mix(in srgb, var(--accent) 30%, transparent); }
-.transfer-bar .tb-seg.s-applying .tb-fill {
+[data-stage="done"] .xfer-spin, [data-stage="error"] .xfer-spin { display: none; }
+[data-stage="done"] .xfer-ok, [data-stage="error"] .xfer-err { display: block; }
+.xfer-ok { color: var(--green); }
+.xfer-err { color: var(--danger); }
+.xfer-pct { font-weight: 600; color: var(--accent); }
+[data-stage="done"] .xfer-pct { color: var(--green); }
+[data-stage="error"] .xfer-pct { color: var(--danger); }
+
+.xfer-pop {
+  position: absolute; top: calc(100% + 6px); right: 20px; z-index: 2; width: 272px;
+  padding: 10px 12px 9px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(20, 24, 32, .14); font-size: 12px; line-height: 1.4; color: var(--text);
+}
+.xfer-hd { display: flex; align-items: center; gap: 8px; }
+.xfer-name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.xfer-x { flex: none; width: 22px; height: 22px; border: none; border-radius: 6px; background: none; color: var(--text-3); font-size: 12px; cursor: pointer; }
+.xfer-x:hover { background: var(--hover); color: var(--text); }
+/* 分段轨道：段宽按体积占比（JS 给 flex-grow，小段有下限，可读优先于严格比例） */
+.xfer-track { display: flex; gap: 2px; height: 4px; margin: 9px 0 7px; }
+.xfer-seg { position: relative; flex-grow: 1; flex-basis: 0; min-width: 6px; border-radius: 2px; background: var(--gray-bg); overflow: hidden; }
+.xfer-seg i { position: absolute; inset: 0; width: 0; background: var(--accent); transition: width .3s linear; }
+.xfer-seg.s-done i { width: 100%; background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.xfer-seg.s-applying i {
   width: 100%;
-  background: repeating-linear-gradient(45deg,
-    color-mix(in srgb, var(--accent) 26%, transparent) 0 8px,
-    color-mix(in srgb, var(--accent) 12%, transparent) 8px 16px);
-  animation: tb-slide 0.9s linear infinite;
+  background-image: repeating-linear-gradient(45deg,
+    color-mix(in srgb, var(--accent) 85%, transparent) 0 5px,
+    color-mix(in srgb, var(--accent) 30%, transparent) 5px 10px);
+  background-size: 14.1px 14.1px; animation: xfer-stripe .7s linear infinite;
 }
-.transfer-bar .tb-seg.s-done .tb-fill {
-  width: 100%; background: color-mix(in srgb, var(--ok, #22a06b) 22%, transparent);
-}
-.transfer-bar .tb-seg.s-error .tb-fill {
-  width: 100%; background: color-mix(in srgb, var(--danger, #d93025) 15%, transparent);
-}
-.transfer-bar .tb-seg.s-skip .tb-fill { width: 100%; background: var(--gray-bg, #f2f3f8); }
-.transfer-bar .tb-seg .tb-label {
-  position: relative; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: var(--text-2); max-width: 100%; padding: 0 8px;
-}
-.transfer-bar .tb-seg.s-done .tb-label { color: var(--text); }
-.transfer-bar .tb-seg.s-error .tb-label { color: var(--danger, #d93025); }
-.transfer-bar .tb-err { margin-top: 5px; color: var(--danger, #d93025); }
-.transfer-bar .tb-err.hidden { display: none; }
-.transfer-bar.tb-done .tb-seg.s-skip { opacity: .45; }
+@keyframes xfer-stripe { to { background-position: 14.1px 0; } }
+.xfer-seg.s-error i { width: 100%; background: var(--danger); }
+.xfer-seg.s-skip i { width: 100%; background: var(--gray-bg); }
+.xfer-seg.s-indet i { width: 35%; animation: xfer-flow 1.3s ease-in-out infinite; }
+.xfer-pop[data-stage="done"] .xfer-seg.s-done i { background: var(--green); }
+.xfer-pop[data-stage="done"] .xfer-seg.s-indet i { width: 100%; animation: none; background: var(--green); }
+.xfer-pop[data-stage="error"] .xfer-seg.s-indet i { animation: none; background: var(--danger); }
+.xfer-info { color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.xfer-pop[data-stage="error"] .xfer-info { color: var(--danger); white-space: normal; }
 
 /* ---------- mac 首启系统权限引导卡（app-permguide.js，后端 permguide_darwin.go）
- * 对话区顶部的内嵌卡片（#topbar 之下、文档流撑开不遮挡；置顶的更新横幅/
- * 传输条是 fixed 浮层，与本卡互不重叠）。只列缺失项；已授权的折成底部一行
- * 小字。文案与交互细节见 app-permguide.js 的 PERM_GUIDE_COPY。 */
+ * 对话区顶部的内嵌卡片（#topbar 之下、文档流撑开不遮挡；置顶的更新横幅是
+ * fixed 浮层，与本卡互不重叠）。紧凑清单：每项一行（图标 + 名字 + 状态 +
+ * 按钮 + 箭头），说明与详细步骤收在这一行里、点这一行才展开（一次只展开
+ * 一项）；已授权的折成底部一行小字。文案与交互细节见 app-permguide.js。 */
 .perm-guide {
   margin: 10px 14px 0; padding: 12px 14px 10px;
-  background: var(--card, #fff); border: 1px solid var(--border, #e2e4e9);
+  background: var(--bg); border: 1px solid var(--border);
   border-radius: 12px; font-size: 13px; line-height: 1.55;
 }
 .perm-guide.hidden { display: none; }
 .perm-guide .pg-head { display: flex; align-items: center; gap: 8px; }
 .perm-guide .pg-head b { font-size: 14px; }
+.perm-guide .pg-ico { display: inline-flex; color: var(--accent); }
+.perm-guide .pg-ico svg { width: 17px; height: 17px; }
 .perm-guide .pg-close {
   margin-left: auto; border: none; background: none; color: var(--text-3);
   font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 6px;
 }
 .perm-guide .pg-close:hover { color: var(--text); background: var(--gray-bg, #f2f3f8); }
 .perm-guide .pg-note { margin: 6px 0 0; color: var(--text-2); font-size: 12px; }
-.perm-guide .pg-list { margin-top: 8px; display: grid; gap: 8px; }
-.perm-guide .pg-item {
-  padding: 8px 10px; border: 1px solid var(--border, #e2e4e9);
-  border-radius: 10px; background: color-mix(in srgb, var(--card, #fff) 60%, var(--gray-bg, #f7f8fa));
-}
-.perm-guide .pg-row { display: flex; align-items: center; gap: 10px; }
-.perm-guide .pg-name { font-weight: 600; }
-.perm-guide .pg-why { margin: 4px 0 0; color: var(--text-2); font-size: 12px; }
-.perm-guide .pg-actions { margin-top: 6px; }
+.perm-guide .pg-list { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.perm-guide .pg-item + .pg-item { border-top: 1px solid var(--border-2); }
+.perm-guide .pg-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; cursor: pointer; }
+.perm-guide .pg-row:hover { background: var(--hover); }
+.perm-guide .pg-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.perm-guide .pg-item-ico { display: inline-flex; color: var(--text-3); }
+.perm-guide .pg-item-ico svg { width: 16px; height: 16px; }
+.perm-guide .pg-name { font-weight: 500; }
+.perm-guide .pg-sp { flex: 1; min-width: 8px; }
+.perm-guide .pg-act { white-space: nowrap; }
+.perm-guide .pg-chev { display: inline-flex; color: var(--text-3); transition: transform .15s; }
+.perm-guide .pg-chev svg { width: 12px; height: 12px; }
+.perm-guide .pg-item.open .pg-chev { transform: rotate(180deg); }
+.perm-guide .pg-detail { padding: 0 12px 10px 36px; }
+.perm-guide .pg-why { margin: 0; color: var(--text-2); font-size: 12px; }
 .perm-guide .pg-steps { margin-top: 6px; font-size: 12px; color: var(--text-2); }
 .perm-guide .pg-steps summary { cursor: pointer; color: var(--text-3); user-select: none; }
 .perm-guide .pg-steps summary:hover { color: var(--accent); }
@@ -531,15 +559,15 @@ body.xfer-on .update-banner { top: 52px; }
 .perm-guide .pg-steps li { margin: 3px 0; }
 .perm-guide .pg-foot { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .perm-guide .pg-later { color: var(--text-3); font-size: 12px; }
-.perm-guide .pg-done { margin: 6px 0 0; color: var(--text-3); font-size: 12px; }
+.perm-guide .pg-all { background: var(--accent); border-color: var(--accent); color: #fff; }
+.perm-guide .pg-all:hover { background: var(--accent-hover, var(--accent)); border-color: var(--accent-hover, var(--accent)); color: #fff; }
+.perm-guide .pg-done { color: var(--text-3); font-size: 12px; }
 
 /* 手机端：卡片随对话区收窄，步距收紧 */
 @media (max-width: 720px) {
   .perm-guide { margin: 8px 8px 0; padding: 10px 10px 8px; }
-  .perm-guide .pg-list { gap: 6px; }
-}
-@keyframes tb-slide {
-  from { background-position: 0 0; } to { background-position: 32px 0; }
+  .perm-guide .pg-row { gap: 8px; padding: 7px 8px; }
+  .perm-guide .pg-detail { padding-left: 12px; }
 }
 .update-banner .ub-icon { color: var(--accent); font-weight: 700; }
 .update-banner .ub-notes { color: var(--text-2); }
@@ -644,6 +672,7 @@ body.xfer-on .update-banner { top: 52px; }
 /* ---------- 主区 ---------- */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
 #topbar {
+  position: relative; /* 传输进度的细线与详情卡以顶栏为定位基准（见「传输进度」一节） */
   height: 48px; display: flex; align-items: center; gap: 10px;
   padding: 0 20px; border-bottom: 1px solid var(--border-2);
 }
@@ -729,7 +758,7 @@ body.xfer-on .update-banner { top: 52px; }
   white-space: pre-wrap; word-break: break-word; line-height: 1.6;
 }
 
-/* AI 发出的用户消息（aiuser：长期助理派发的任务指令/派发回报/子对话派发/待办
+/* AI 发出的用户消息（aiuser：AI 助理主管派发的任务指令/派发回报/子对话派发/待办
    转交）：**左对齐**（AI 说的「用户消息」，在左边像「别人发来的」），**灰底**
    （--chip 中性灰——微信是灰底页配白气泡，我们页面是白底，倒过来就是白页配
    灰气泡），尾巴朝左下；内边距/字号沿用用户气泡那套。
@@ -748,7 +777,7 @@ body.xfer-on .update-banner { top: 52px; }
   border-radius: 14px 14px 14px 4px;      /* 尾巴朝左下 */
 }
 /* aiuser 正文按 Markdown 渲染（2026-11-05 拍板方向 A，JS 给气泡挂 .md 类）：
-   气泡带 .md 后命中上方 .md 系列排版规则（标题/列表/表格/代码与长期助理正文
+   气泡带 .md 后命中上方 .md 系列排版规则（标题/列表/表格/代码与 AI 助理主管正文
    同款）；pre-wrap 是纯文本气泡的行为，MD 块自管换行（p/br），必须关掉。
    code 底色换成页面底色：灰气泡（--chip）里再放 --chip 底的 code 会看不出底 */
 .msg.user.ai .bubble.md { white-space: normal; }
@@ -756,13 +785,13 @@ body.xfer-on .update-banner { top: 52px; }
 .msg.user.ai .msg-actions { justify-content: flex-start; }
 
 /* 长消息折叠（作用于所有会话与视图的用户位气泡：用户气泡，
-   以及 AI 发出的用户消息气泡（.msg.user.ai），见 app-chat.js 的 applyFolds；长期助理的正文
+   以及 AI 发出的用户消息气泡（.msg.user.ai），见 app-chat.js 的 applyFolds；AI 助理主管的正文
    （.md）不折叠、多长都完整显示（foldTargets 的目标选择器里没有它）。判定用
    **实际渲染高度**（行高 × 6）而不是字符数——对话区宽度、字号一变每行能放多少
    字就变。折叠态：按 6 行高度裁剪 + 底部渐隐到气泡自身底色 + 居中「展开」小按钮；
    展开态：不再裁剪，按钮落到正文下方变成「收起」。
    --fold-bg 是渐隐终点色：气泡里等于气泡自身底色（.msg.user 一处赋值）；
-   长期助理正文不折叠，再没有别的赋值点，兜底取页面底色。 */
+   AI 助理主管正文不折叠，再没有别的赋值点，兜底取页面底色。 */
 .fold-box { position: relative; }
 .fold-box.folded { max-height: var(--fold-h); overflow: hidden; }
 .fold-fade {
@@ -1303,7 +1332,7 @@ body.xfer-on .update-banner { top: 52px; }
   .turn-fold .tf-chev, .proc-head .p-chev { transition: none; }
 }
 
-/* 长期助理子任务卡片 */
+/* AI 助理主管子任务卡片 */
 .subtask-card {
   border: 1px solid var(--border); border-radius: 10px;
   margin: 4px 0; background: var(--bg); overflow: hidden; font-size: 1em;
@@ -1384,7 +1413,7 @@ body.xfer-on .update-banner { top: 52px; }
 .ap-card.clickable { cursor: pointer; }
 .ap-card.clickable:hover { border-color: rgba(77, 107, 254, .45); }
 
-/* 侧栏：长期助理派生的子会话标记 */
+/* 侧栏：AI 助理主管派生的子会话标记 */
 .s-sub { color: var(--text-3); font-size: 12px; margin-right: 2px; }
 
 /* 侧栏：工作区分组（会话挂载在文件夹下） */
@@ -1840,6 +1869,11 @@ body.rp-open .w-handle { display: none; }
 .pop-item .pop-check { margin-left: auto; color: var(--accent); font-weight: 600; }
 .pop-item.sel { background: rgba(77, 107, 254, .08); color: var(--accent); }
 .pop-item.model-item.off { color: var(--text-3); }
+/* 加号菜单插槽（#pm-slots，plus.menu）：组件挂的入口项与内置项同观感，
+   上加一条细分割线与内置项分组；label 是插槽机制包的 span（内置项是裸文本） */
+.pm-slots { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 5px; }
+.pm-slots:empty { display: none; }
+.pop-item .pm-slot-label { flex: 1; }
 .pop-group { font-size: 11px; color: var(--text-3); padding: 7px 11px 3px; }
 .model-pop { max-height: 320px; overflow-y: auto; }
 /* 模型菜单里「公司通道」分组头上的额度（服务端随公告下发，只读；悬停看明细） */
@@ -1942,7 +1976,7 @@ body.rp-open .w-handle { display: none; }
 
 /* 设置页：上下文压缩 */
 .compact-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-/* 设置 · 对话历史与压缩：长期助理主对话按版本管理（新建一版为主入口，压缩次之）。
+/* 设置 · 对话历史与压缩：AI 助理主管主对话按版本管理（新建一版为主入口，压缩次之）。
    版本**不铺开成一串卡片**：一个紧凑下拉选当前用哪一版（设置页唯一入口，见
    app-core.js 的 renderAssistantVersionPicker），动作按钮放在下拉下面。 */
 .cs-sub { font-size: 12px; color: var(--text-2); margin: 16px 0 8px; }
@@ -1956,7 +1990,7 @@ body.rp-open .w-handle { display: none; }
 .compact-actions .set-act:disabled { opacity: .55; cursor: default; }
 .compact-actions .set-act.primary { color: var(--accent); border-color: rgba(77, 107, 254, .45); font-weight: 600; }
 
-/* 长期助理版本下拉（只在设置页「跟长期助理对话」那一节一处）。按钮是一枚细条
+/* AI 助理主管版本下拉（只在设置页「AI 助理主管」那一节一处）。按钮是一枚细条
    （写「第 N 版」），点开**就地展开**列出全部版本：每项「第几版 + 消息数 · 最后
    更新时间」，当前版打勾高亮。菜单不浮层——设置页所在的 .set-pane 是滚动容器，
    浮层会被它的滚动边界裁掉（这里是唯一的入口，按就地展开写即可）。 */
@@ -2043,7 +2077,7 @@ body.rp-open .w-handle { display: none; }
   background: transparent;
   /* 内容自适应高度交给浏览器原生（Chromium≥123）：不再由 JS「写 auto→读
      scrollHeight→写回」量高——那条路径每次按键强制同步布局，在几百条消息的
-     超大对话（长期助理主对话）上是逐键卡顿的主凶。不支持的内核（如 iOS
+     超大对话（AI 助理主管主对话）上是逐键卡顿的主凶。不支持的内核（如 iOS
      Safari）由 app-core.js 的 autoGrow 兜底量高。max/min-height 照常生效：
      高度被钳住时超出部分走 textarea 自带滚动。 */
   field-sizing: content;
@@ -2411,14 +2445,27 @@ body.rp-open .w-handle { display: none; }
 .pr-toggles .pr-toggle span { width: 36px; height: 21px; }
 .pr-toggles .pr-toggle span::after { width: 17px; height: 17px; }
 .pr-toggles .pr-toggle input:checked + span::after { left: 17px; }
-/* 底部总开关行（本对话使用独立的组件设置）：左标题+说明，右开关 */
-.cxs-scope-row {
-  display: flex; align-items: center; gap: 12px; justify-content: space-between;
-  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px;
+/* 底栏左侧（本对话使用独立的组件设置）：开关 + 标题 + ⓘ 说明，右侧按钮。
+   2026-12-27 改版：原先是「卡片 + 卡片内小字 + 另起一段 p.tip」——卡片把底栏顶到
+   101px、标题还被挤折行（用户点名）；现在底栏只一行，长说明进 ⓘ 悬浮气泡，标题
+   nowrap 保证不折行，高度回到本应用常规底栏（≈58px）。 */
+.sf-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sf-title { font-size: 13px; font-weight: 600; white-space: nowrap; }
+/* ⓘ：悬停看说明；tabindex=0 → 键盘聚焦与**触屏点一下**同样能展开（手机没有 hover） */
+.sf-info {
+  position: relative; flex: none; color: var(--text-3); font-size: 14px; line-height: 1;
+  cursor: help; outline: none;
 }
-.cxs-scope-row .cxs-scope-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.cxs-scope-row .cxs-scope-txt b { font-size: 13px; }
-.cxs-scope-row .cxs-scope-txt .tip { margin: 0; font-size: 11.5px; }
+.sf-info:focus { color: var(--accent); }
+.sf-tip {
+  display: none; position: absolute; left: -6px; bottom: 24px; width: 340px; padding: 9px 11px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
+  box-shadow: 0 6px 22px rgba(20, 24, 32, .14); z-index: var(--z-pop);
+  font-size: 11.5px; font-weight: 400; line-height: 1.65; color: var(--text-2); white-space: normal;
+}
+.sf-info:hover .sf-tip, .sf-info:focus .sf-tip { display: block; }
+.sf-tip #cxs-scope-tip { display: block; }
+.sf-tip .sf-tip-sub { display: block; margin-top: 5px; color: var(--text-3); }
 .jx-section { margin-top: 4px; }
 #plugin-composer-controls { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -3612,6 +3659,12 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
   }
   #sess-title { order: 9; flex-basis: 100%; line-height: 21px; }
 
+  /* 传输进度：顶栏第一行已被控件占满（390 宽实测只剩 52px），小标挂到第二行标题行
+     右端，标题右侧留出等宽余量（省略号截断）；详情卡铺满顶栏宽度 */
+  #topbar.xfer-on #sess-title { padding-right: 94px; }
+  .xfer-chip, .xfer-mini { position: absolute; right: 12px; bottom: 6px; height: 22px; padding: 0 6px; gap: 4px; font-size: 11.5px; }
+  .xfer-pop { left: 12px; right: 12px; width: auto; }
+
   /* 左栏：整屏浮层，默认藏于屏左，body.sb-show 滑入（桌面 sb-collapsed 记忆在窄屏不生效）。
      不加投影——侧栏任何时候都不带阴影；回收站的红色泛光是另一码事（body.bin-mode） */
   #sidebar {
@@ -3739,6 +3792,10 @@ body.bin-mode #wst-view, body.bin-mode #wst-add { display: none; } /* 回收站�
      （--z-page 230 > --z-topbar 220 > --z-panel 210），弹窗层再压过它 */
   .settings-card { width: 100%; height: 100%; max-height: none; border-radius: 0; border: none; }
   .set-footer .tip { display: none; } /* 手机上底栏只留按钮，说明文字太长 */
+  /* 底栏 ⓘ 的说明气泡：窄屏改右对齐、限宽（点 ⓘ 展开，手机没有 hover）；
+     标题再收一档字号，保证「本对话使用独立的组件设置」在小屏也不折行 */
+  .sf-tip { left: auto; right: -6px; width: min(84vw, 340px); }
+  .sf-title { font-size: 12.5px; }
   /* 返回头一级/二级都在：一级标题「设置」（返回＝退出设置），二级标题＝分区名 */
   .set-back {
     display: flex; align-items: center; gap: 10px; flex-shrink: 0;
@@ -4045,3 +4102,119 @@ html.desktop-shell:not(.popout) .bpw-hint { display: none; }
 }
 .hk-conf-title { font-size: 12.5px; font-weight: 600; color: var(--danger); margin-bottom: 6px; }
 .hk-conf-item { font-size: 12px; color: var(--text-2); line-height: 1.7; }
+
+/* ============ 对话分享（app-share.js：会话设置卡「对话分享」页 + 访客徽标） ============ */
+
+.sp-pane-empty { font-size: 13px; color: var(--text-3); padding: 14px 2px; }
+.sp-notice {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  font-size: 13px; line-height: 1.7; color: var(--text-2); margin-bottom: 12px;
+}
+.sp-notice-warn {
+  border-color: color-mix(in srgb, var(--warning, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--warning, #d97706) 6%, transparent);
+}
+.sp-notice b { display: block; color: var(--text-1); margin-bottom: 4px; }
+
+/* 风险提示：当前对话权限档（只读展示） */
+.sp-risk {
+  border-radius: 10px; padding: 10px 12px; margin-bottom: 12px;
+  border: 1px solid var(--border); background: var(--bg-2, transparent);
+}
+.sp-risk-title { font-size: 13px; font-weight: 600; color: var(--text-1); margin-bottom: 4px; }
+.sp-risk-note { font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
+.sp-risk-lo { border-color: color-mix(in srgb, #16a34a 35%, var(--border)); background: color-mix(in srgb, #16a34a 5%, transparent); }
+.sp-risk-mid { border-color: color-mix(in srgb, #d97706 40%, var(--border)); background: color-mix(in srgb, #d97706 6%, transparent); }
+.sp-risk-hi { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, transparent); }
+
+/* 生成表单 */
+.sp-form { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+.sp-field { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.sp-field-lbl { flex: none; width: 70px; font-size: 13px; color: var(--text-2); padding-top: 4px; }
+.sp-radios { flex: 1; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; min-width: 0; }
+.sp-radio {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  font-size: 13px; color: var(--text-2); line-height: 1.7; padding: 1px 2px;
+}
+.sp-radio input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+.sp-radio.cur { color: var(--text-1); font-weight: 600; }
+.sp-radio-hint { font-size: 11.5px; color: var(--text-3); font-weight: 400; margin-left: 2px; }
+.sp-days-input {
+  width: 68px; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+  font-size: 13px; background: var(--bg-1, transparent); color: var(--text-1);
+}
+.sp-days-input:disabled { opacity: .5; }
+.sp-days-unit { font-size: 12px; color: var(--text-3); }
+.sp-label-input {
+  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 8px; font-size: 13px; background: var(--bg-1, transparent); color: var(--text-1);
+}
+.sp-gen-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sp-gen-btn {
+  border: 0; border-radius: 8px; padding: 7px 16px; font-size: 13px; cursor: pointer;
+  background: var(--accent); color: #fff;
+}
+.sp-gen-btn:hover { filter: brightness(.94); }
+.sp-gen-btn:disabled { opacity: .6; cursor: default; }
+.sp-gen-hint { font-size: 11.5px; color: var(--text-3); }
+
+/* 已有分享列表 */
+.sp-list-head { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 13px; }
+.sp-list-count { font-size: 12px; color: var(--text-3); }
+.share-item {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+}
+.share-item-expired { opacity: .62; }
+.share-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.share-badges { display: flex; gap: 5px; }
+.share-badge {
+  font-size: 11.5px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--border);
+  color: var(--text-2); white-space: nowrap;
+}
+.share-badge-chat { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.share-badge-view { color: var(--text-1); }
+.share-badge-expired { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.share-exp { font-size: 12px; color: var(--text-2); }
+.share-label { font-size: 12px; color: var(--text-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-use { font-size: 12px; color: var(--text-3); }
+.share-item-acts { margin-left: auto; display: flex; gap: 6px; }
+.share-btn {
+  border: 1px solid var(--border); background: transparent; color: var(--text-2);
+  border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.share-btn:hover { border-color: var(--accent); color: var(--accent); }
+.share-btn-danger:hover { border-color: var(--danger); color: var(--danger); }
+.share-btn-mini { padding: 2px 8px; font-size: 11.5px; }
+.share-url-row { display: flex; gap: 6px; align-items: center; }
+.share-url-kind {
+  flex: none; border: 1px solid var(--border); border-radius: 6px; padding: 3px 4px;
+  font-size: 12px; background: var(--bg-1, transparent); color: var(--text-2);
+}
+.share-url {
+  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 6px;
+  padding: 3px 8px; font-size: 12px; color: var(--text-1); background: var(--bg-2, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.share-key-line { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.share-key-lbl { flex: none; font-size: 11.5px; color: var(--text-3); }
+.share-key {
+  flex: 1; min-width: 0; border: 1px dashed var(--border); border-radius: 6px;
+  padding: 2px 8px; font-size: 11.5px; color: var(--text-3); background: transparent;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.share-tip { font-size: 11.5px; color: var(--text-3); line-height: 1.6; margin-top: 6px; }
+.share-qr-box { margin-top: 8px; text-align: center; }
+.share-qr-box:empty { display: none; }
+.share-qr-host { display: inline-block; background: #fff; border-radius: 8px; padding: 4px; }
+.share-qr-host svg { display: block; width: 190px; height: 190px; }
+.share-qr-url {
+  font-size: 11px; color: var(--text-3); margin-top: 4px; word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* 分享访客发来的消息：用户气泡操作行上的「访客」徽标 */
+.share-guest-badge {
+  display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 6px;
+  border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
+  color: var(--accent); white-space: nowrap; vertical-align: middle;
+}

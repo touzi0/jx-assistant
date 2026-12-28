@@ -19,7 +19,7 @@ import (
 // ---------- 附件库：入库体检 + 内联预算（2026-11-27 超大图真 bug 的回归） ----------
 //
 // bug 现场：一张 5MB+ 的高分辨率图经 read_image 入库后原样 base64 内联，请求体近
-// 10MB，视觉模型的网关直接拒收（400/413）；图留在上下文里就步步失败；长期助理
+// 10MB，视觉模型的网关直接拒收（400/413）；图留在上下文里就步步失败；AI 助理主管
 // 读那段历史时信封又被内联，连别的会话也跟着崩。守三道闸：入库缩到预算内、
 // 内联处兜底、历史读取只给引用不给信封。
 
@@ -363,7 +363,7 @@ func TestInlinePerRequestCap(t *testing.T) {
 
 // TestHistoryToolsStripImageEnvelopes 历史查询只给引用不给信封：read_session_messages
 // （窗口 / 单条 / 倒序三条路）与 search_sessions 的片段里都不残留
-// `<image attachment=…>`，内联正则无从匹配——长期助理读别的会话不会再把原图
+// `<image attachment=…>`，内联正则无从匹配——AI 助理主管读别的会话不会再把原图
 // 带进自己的请求。
 func TestHistoryToolsStripImageEnvelopes(t *testing.T) {
 	a := newCompactTestApp(t)

@@ -5,7 +5,7 @@ package main
 //   - 触发条件的过滤；
 //   - 钩子就是一条命令：命令与工作目录必填，条件可选可改可清，改回 AI 任务时配置随之清掉；
 //   - 首次检查建基线不唤起 → 同一批事件不重复唤起 → 新事件才唤起，消息里带着
-//     任务描述与事件内容；长期助理与新工作任务两条投递都走到；
+//     任务描述与事件内容；AI 助理主管与新工作任务两条投递都走到；
 //   - 唤起消息的形状（标题行、任务、事件数上限、正文缩进）。
 
 import (
@@ -131,20 +131,20 @@ func TestHookConsumeBaselineDedupAndWake(t *testing.T) {
 		t.Fatalf("重复事件应判无新增: sid=%q err=%v summary=%q", sid, err, rec.Summary)
 	}
 	if msgHas(t, a, mgr.ID, "自动化钩子触发") {
-		t.Fatal("基线与无新增都不该往长期助理发消息")
+		t.Fatal("基线与无新增都不该往 AI 助理主管发消息")
 	}
 
-	// 新事件：唤起长期助理，消息里带任务描述与事件
+	// 新事件：唤起 AI 助理主管，消息里带任务描述与事件
 	c1 := HookEvent{ID: "102", Title: "询价：保护膜 100 卷", Detail: "发件人 张三 <zs@example.com>\n您好，想问一下价格", Time: "2026-12-04 10:12"}
 	rec, sid, err = run(b1, c1)
 	if err != nil || sid != mgr.ID {
-		t.Fatalf("新事件应唤起长期助理 %s: sid=%q err=%v", mgr.ID, sid, err)
+		t.Fatalf("新事件应唤起 AI 助理主管 %s: sid=%q err=%v", mgr.ID, sid, err)
 	}
 	if !strings.Contains(rec.Summary, "发现 1 条新事件") || !strings.Contains(rec.Summary, "询价：保护膜") {
 		t.Fatalf("唤起摘要不对: %q", rec.Summary)
 	}
 	if !msgHas(t, a, mgr.ID, "自动化钩子触发", "客服邮箱询价监控", "读这封邮件，是询价就整理成报价单草稿汇报给我", "询价：保护膜 100 卷", "zs@example.com", "本次发现 1 条新事件") {
-		t.Fatal("长期助理应收到含任务描述与事件内容的消息")
+		t.Fatal("AI 助理主管应收到含任务描述与事件内容的消息")
 	}
 	if h := findTodoTask(t, s, task.ID).Hook; len(h.Seen) != 3 {
 		t.Fatalf("唤起后新事件应记入 seen: %+v", h.Seen)
@@ -161,7 +161,7 @@ func TestHookConsumeBaselineDedupAndWake(t *testing.T) {
 		}
 	}
 	if count != 1 {
-		t.Fatalf("长期助理应只收到 1 条钩子消息, got %d", count)
+		t.Fatalf("AI 助理主管应只收到 1 条钩子消息, got %d", count)
 	}
 
 	// 换成「新的工作任务」目标：建独立会话，标题带首条事件

@@ -301,7 +301,7 @@ func runTodoTaskGet(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskCreateTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_create",
-			"新建一条待办事项或定时任务。任务分三类：executor=\"assistant\"（AI 任务，默认：到点把描述转交长期助理执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=长期助理（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））；executor=\"hook\"（自动化钩子：到点在工作目录运行一条检查命令（command/dir 必填，同程序任务），命令把 {\"events\":[{\"id\",\"title\",\"detail\",\"time\"}]} 打到 stdout（只认这一种形状，别的输出格式在命令里自己转）——按事件 id 去重，有新增才把事件清单连同描述发给执行目标（target 同 AI 任务），首次检查只建基线不唤起；hook_condition 可填关键词，事件包含任一才触发。没有“监控邮件/监控 ERP”之类的预制类型，要监控什么把整套流程写进命令里）；executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
+			"新建一条待办事项或定时任务。任务分三类：executor=\"assistant\"（AI 任务，默认：到点把描述转交 AI 助理主管执行，用户说“记个待办/提醒我几点做某事”用这类；可用 target 指定执行目标：manager=AI 助理主管（默认）/ task=新的工作任务（到点自动创建工作任务会话直接执行））；executor=\"hook\"（自动化钩子：到点在工作目录运行一条检查命令（command/dir 必填，同程序任务），命令把 {\"events\":[{\"id\",\"title\",\"detail\",\"time\"}]} 打到 stdout（只认这一种形状，别的输出格式在命令里自己转）——按事件 id 去重，有新增才把事件清单连同描述发给执行目标（target 同 AI 任务），首次检查只建基线不唤起；hook_condition 可填关键词，事件包含任一才触发。没有“监控邮件/监控 ERP”之类的预制类型，要监控什么把整套流程写进命令里）；executor=\"command\"（程序任务：到点在指定工作目录直接运行命令，需同时给 command 与 dir）。描述要写成自足的一段话（将来会原样派出去执行）。",
 			objSchema(map[string]any{
 				"title":       strProp("任务标题（简短一行）。"),
 				"description": strProp("任务描述：将来原样派发执行的完整需求，自足、不依赖聊天上下文。"),
@@ -309,12 +309,12 @@ func todoTaskCreateTool() Tool {
 				"executor": map[string]any{
 					"type":        "string",
 					"enum":        []string{execAssistant, execCommand, execHook},
-					"description": "任务类型：assistant=AI 任务（默认，转交长期助理）；command=程序任务（到点运行命令）；hook=自动化钩子（到点跑检查命令，有新增才唤起 AI）。",
+					"description": "任务类型：assistant=AI 任务（默认，转交 AI 助理主管）；command=程序任务（到点运行命令）；hook=自动化钩子（到点跑检查命令，有新增才唤起 AI）。",
 				},
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{targetManager, targetTask},
-					"description": "AI 任务与钩子的执行目标——manager=长期助理（默认，转交长期助理主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰长期助理）。与界面「执行目标」选框同一取值。",
+					"description": "AI 任务与钩子的执行目标——manager=AI 助理主管（默认，转交 AI 助理主管主对话处理）；task=新的工作任务（到点自动创建工作任务会话直接执行，不打扰 AI 助理主管）。与界面「执行目标」选框同一取值。",
 				},
 				"hook_condition": strProp("仅 executor=hook：触发条件，多个关键词用逗号分隔，事件标题/正文包含任一才唤起 AI；留空=有新增就唤起。"),
 				"command":        strProp("程序任务与自动化钩子：要运行的命令行（如 “git pull”；钩子的命令须把事件 JSON 打到 stdout）。"),
@@ -385,7 +385,7 @@ func runTodoTaskCreate(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskUpdateTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_update",
-			"修改一条待办/定时任务：只传要改的字段（未传的保持不变）。可改标题、描述、执行方式（schedule 结构与新建相同）、任务类型（executor 与 command/dir/shell/permission 配套，或 hook=自动化钩子：command/dir 必填、hook_condition 可选）、执行目标（target，AI 任务与钩子：manager=长期助理 / task=新的工作任务）、启用状态、完成标记（done：true＝收进「已完成」页并停掉调度，false＝重新打开）。",
+			"修改一条待办/定时任务：只传要改的字段（未传的保持不变）。可改标题、描述、执行方式（schedule 结构与新建相同）、任务类型（executor 与 command/dir/shell/permission 配套，或 hook=自动化钩子：command/dir 必填、hook_condition 可选）、执行目标（target，AI 任务与钩子：manager=AI 助理主管 / task=新的工作任务）、启用状态、完成标记（done：true＝收进「已完成」页并停掉调度，false＝重新打开）。",
 			objSchema(map[string]any{
 				"task_id":     strProp("任务 id（来自 todo_task_list）。"),
 				"title":       strProp("新的标题。"),
@@ -399,7 +399,7 @@ func todoTaskUpdateTool() Tool {
 				"target": map[string]any{
 					"type":        "string",
 					"enum":        []string{targetManager, targetTask},
-					"description": "AI 任务与钩子的执行目标——manager=长期助理；task=新的工作任务。",
+					"description": "AI 任务与钩子的执行目标——manager=AI 助理主管；task=新的工作任务。",
 				},
 				"command":    strProp("程序任务与自动化钩子：新的命令行。"),
 				"dir":        strProp("程序任务与自动化钩子：新的工作目录绝对路径。"),
@@ -517,7 +517,7 @@ func runTodoTaskDelete(t *toolContext, args json.RawMessage) (string, error) {
 func todoTaskRunTool() Tool {
 	return Tool{
 		Spec: toolSpec("todo_task_run",
-			"立即执行一条待办/定时任务（不等它的定时点）：AI 任务立刻转交它的执行目标（长期助理或新的工作任务），程序任务立刻运行命令。执行前会请求用户审批。想验证任务配置或用户说“现在就跑”时用。",
+			"立即执行一条待办/定时任务（不等它的定时点）：AI 任务立刻转交它的执行目标（AI 助理主管或新的工作任务），程序任务立刻运行命令。执行前会请求用户审批。想验证任务配置或用户说“现在就跑”时用。",
 			objSchema(map[string]any{
 				"task_id": strProp("任务 id（来自 todo_task_list）。"),
 			}, "task_id")),
@@ -564,7 +564,7 @@ func runTodoTaskRun(t *toolContext, args json.RawMessage) (string, error) {
 		}
 		where = "未知"
 	}
-	return fmt.Sprintf("已执行任务「%s」（id=%s）：已转交长期助理（会话 %s）。", v.Title, id, where), nil
+	return fmt.Sprintf("已执行任务「%s」（id=%s）：已转交 AI 助理主管（会话 %s）。", v.Title, id, where), nil
 }
 
 func todoWorkspaceListTool() Tool {

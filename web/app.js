@@ -57,8 +57,8 @@ setInterval(() => {
    - 明确点「新工作任务」回首页就清（app-chat.js 的 goHomeNewTask）——清了之后
      重启也回默认页（主对话），首页只作为发起新任务的过渡停留；
    - 启动时确认它还在列表里才恢复：没有记录（新安装/首次使用）或列表里真没有
-     这条（已删/已归档，记忆一并清掉）→ 落**默认页＝长期助理主对话**
-     （2026-11-05 用户口径「新安装的直接进来就是长期助理」），主对话也打不开才
+     这条（已删/已归档，记忆一并清掉）→ 落**默认页＝AI 助理主管主对话**
+     （2026-11-05 用户口径「新安装的直接进来就是 AI 助理主管」），主对话也打不开才
      留在首页；上次那条打不开（电脑端刚不可达）→ 提示一句回首页。两种情况都不
      留白屏、不留转圈。 */
 /* 独立窗口不写这条记忆：它只是另开的一扇，关掉就没了——主窗口下次启动仍回它
@@ -74,7 +74,7 @@ async function restoreLastSession() {
   const popoutSid = window.JX_POPOUT ? (window.JX_POPOUT_SID || '') : '';
   const id = popoutSid || lsGet('jx.lastSess', '');
   // 没有「上次会话」记录（新安装/首次使用/上次明确回首页）：落默认页——数字
-  // 助理主对话（长期助理），不再停在「新建对话」首页。openAssistant 内部任何
+  // 助理主对话（AI 助理主管），不再停在「新建对话」首页。openAssistant 内部任何
   // 一步失败（接口打不开等）都不抛白屏：catch 掉留在首页即可
   if (!id) { try { await openAssistant(); } catch (e) { /* 留在首页 */ } return; }
   const brief = (state.sessions || []).find((s) => s.id === id);

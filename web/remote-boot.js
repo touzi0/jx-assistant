@@ -35,6 +35,19 @@
     return;
   }
 
+  /* ---------- 对话分享模式（2026-12-23，shares.go） ----------
+     访客页经「设备号不变 + #pk=<对话号><短密钥>」的配对链接进来：密钥判断一直在家端
+     （网关不解密），家端试解时认出分享密钥就只放行这一个对话的路径。
+     前端这边做三件事，与家端 shareRelayPathAllowed 同口径：
+       1) 配对密钥用分享密钥（JX_SHARE_KEY = 对话号+短密钥），不是业主的 pairKey；
+       2) 隧道白名单只剩 /api/share/<对话号>/<短密钥>（别的路径连试都不试）——
+          外加 /api/p2p-shell 只用于取回访客页壳本身，取完就不再需要；
+       3) 不走 P2P 直连（分享只走中继；直连白名单是业主的 relayPathAllowed 口径，
+          分享密钥在直连接口上本来也不会被认），也不跑外壳自愈。 */
+  var SHARE = (window.JX_SHARE_KEY && window.JX_SHARE_PREFIX)
+    ? { key: String(window.JX_SHARE_KEY), prefix: String(window.JX_SHARE_PREFIX) } : null;
+  if (SHARE) cfg.pairKey = SHARE.key;
+
   var realFetch = window.fetch.bind(window);
   var HAS_SUBTLE = typeof crypto !== 'undefined' && !!crypto.subtle;
   var HAS_DECOMPRESS = typeof DecompressionStream === 'function'; // 响应 gzip 解压能力（现代浏览器）
@@ -312,6 +325,8 @@
   // /attachments/ 是工具图片信封的附件库（app-chat.js toolRow 经
   // JX_REMOTE.assetURL 在此取图 blob 化上屏），与家侧 relayPathAllowed 同口径。
   function tunnelPath(p) {
+    // 分享模式（见文件头）：只认这一个对话的分享前缀——别的路径连试都不试
+    if (SHARE) return p === SHARE.prefix || p.indexOf(SHARE.prefix + '/') === 0 || p.indexOf(SHARE.prefix + '?') === 0;
     return p.indexOf('/api/') === 0 || p.indexOf('/sites') === 0 || p.indexOf('/s/') === 0 ||
       p.indexOf('/attachments/') === 0;
   }
@@ -637,6 +652,7 @@
   }
 
   function startDirect() {
+    if (SHARE) return; // 分享模式只走中继（直连是业主口径的白名单，分享密钥不适用）
     if (dcx.tried || typeof RTCPeerConnection !== 'function') return;
     dcx.tried = true;
     var pc = null;
@@ -741,7 +757,7 @@
   RemoteEventSource.prototype.close = function () { this._stop = true; this.readyState = 2; };
 
   // 直连升级：延迟起步——首屏 API（会话清单等）先走中继抢首渲染，随后再打洞
-  setTimeout(startDirect, 1000);
+  if (!SHARE) setTimeout(startDirect, 1000);
   window.EventSource = RemoteEventSource;
 
   /* ---------- 资产助手：附件/下载/导出经隧道 blob 化（供 app-chat.js 兜底） ---------- */

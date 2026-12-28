@@ -20,14 +20,14 @@
          手机端（窄屏媒体查询）藏全名、亮短名，更窄连短字也隐掉只剩图标。
          以后往这组里加新入口，照这个结构写（span + data-short），否则手机端只能显示图标 -->
     <div class="actions">
-      <button id="btn-new-assistant" class="side-btn" data-short="长期助理">
+      <button id="btn-new-assistant" class="side-btn" data-short="AI 助理主管">
         <span class="doll-wrap"><svg id="da-face" width="16" height="16" viewBox="4 4 40 40" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" data-da-face="" data-state="idle"><g class="bob"><g class="head"><circle cx="24" cy="24" r="15.5" fill="none" stroke="currentColor" stroke-width="2.6"></circle><g class="da-eyes"><g transform="translate(17.5 22.5)"><path class="da-eye" d="M2.96 1.22 Q2.93 2.44 2.83 3.11 Q2.73 3.78 2.55 4.27 Q2.38 4.76 2.13 5.11 Q1.89 5.45 1.55 5.66 Q1.22 5.86 0.61 5.93 Q0.00 6.00 -0.61 5.93 Q-1.22 5.86 -1.55 5.66 Q-1.89 5.45 -2.13 5.11 Q-2.38 4.76 -2.55 4.27 Q-2.73 3.78 -2.83 3.11 Q-2.93 2.44 -2.96 1.22 Q-3.00 0.00 -2.96 -1.22 Q-2.93 -2.44 -2.83 -3.11 Q-2.73 -3.78 -2.55 -4.27 Q-2.38 -4.76 -2.13 -5.11 Q-1.89 -5.45 -1.55 -5.66 Q-1.22 -5.86 -0.61 -5.93 Q0.00 -6.00 0.61 -5.93 Q1.22 -5.86 1.55 -5.66 Q1.89 -5.45 2.13 -5.11 Q2.38 -4.76 2.55 -4.27 Q2.73 -3.78 2.83 -3.11 Q2.93 -2.44 2.96 -1.22 Q3.00 0.00 2.96 1.22Z" fill="currentColor"></path></g><g transform="translate(30.5 22.5)"><path class="da-eye" d="M2.96 1.22 Q2.93 2.44 2.83 3.11 Q2.73 3.78 2.55 4.27 Q2.38 4.76 2.13 5.11 Q1.89 5.45 1.55 5.66 Q1.22 5.86 0.61 5.93 Q0.00 6.00 -0.61 5.93 Q-1.22 5.86 -1.55 5.66 Q-1.89 5.45 -2.13 5.11 Q-2.38 4.76 -2.55 4.27 Q-2.73 3.78 -2.83 3.11 Q-2.93 2.44 -2.96 1.22 Q-3.00 0.00 -2.96 -1.22 Q-2.93 -2.44 -2.83 -3.11 Q-2.73 -3.78 -2.55 -4.27 Q-2.38 -4.76 -2.13 -5.11 Q-1.89 -5.45 -1.55 -5.66 Q-1.22 -5.86 -0.61 -5.93 Q0.00 -6.00 0.61 -5.93 Q1.22 -5.86 1.55 -5.66 Q1.89 -5.45 2.13 -5.11 Q2.38 -4.76 2.55 -4.27 Q2.73 -3.78 2.83 -3.11 Q2.93 -2.44 2.96 -1.22 Q3.00 0.00 2.96 1.22Z" fill="currentColor"></path></g></g><g class="da-smile" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"><path d="M14.8 23 Q17.5 19.5 20.2 23"></path><path d="M27.8 23 Q30.5 19.5 33.2 23"></path></g></g><g class="da-paper"><rect x="26.5" y="28.5" width="12" height="14" rx="1.6"></rect><line x1="29" y1="32.5" x2="36" y2="32.5"></line><line x1="29" y1="35.5" x2="36" y2="35.5"></line><line x1="29" y1="38.5" x2="33.5" y2="38.5"></line></g></g></svg><span id="da-badge" class="da-badge hidden">1</span></span>
-        <!-- 显示名「跟长期助理对话」（2026-10-30 起「助理」不再加粗，整行常规字重） -->
-        <span class="sb-label">跟长期助理对话</span>
+        <!-- 显示名「AI 助理主管」（2026-10-30 起「助理」不再加粗，整行常规字重） -->
+        <span class="sb-label">AI 助理主管</span>
       </button>
-      <button id="btn-new-task" class="side-btn" data-short="新任务">
+      <button id="btn-new-task" class="side-btn" data-short="新建任务">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        <span class="sb-label">新任务</span>
+        <span class="sb-label">新建任务</span>
       </button>
     </div>
 
@@ -106,10 +106,27 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         <span id="sb-btn-text">收起左侧栏</span>
       </button>
-      <span id="sess-title">长期助理</span>
-      <span id="mode-badge" class="badge hidden">长期助理</span>
+      <span id="sess-title">AI 助理主管</span>
+      <span id="mode-badge" class="badge hidden">AI 助理主管</span>
       <button id="remote-badge" class="badge remote hidden" title="本会话挂载了 SSH 远程工作区（点击配置/解除）">远程</button>
       <span class="topbar-spacer"></span>
+      <!-- 传输进度（transfer 事件驱动，app-core.js showTransfer）：引擎收发大块数据的统一
+           进度展示——分块热更、完整安装包下载、远程页面取交付文件都用这一处。嵌在顶栏里，
+           不另起浮层：下边线当进度条，右侧小标写百分比；点小标展开分段详情，点 ✕ 收掉
+           （传输照常进行，顶栏留一枚小标，点它再展开）。终态展示结果后自动收起。 -->
+      <span id="xfer-line" class="xfer-line hidden"><i></i></span>
+      <button id="xfer-chip" class="xfer-chip hidden" type="button" title="传输进度 · 展开 / 收起">
+        <span class="xfer-st"></span><span class="xfer-pct"></span>
+        <svg class="xfer-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l4 4 4-4"/></svg>
+      </button>
+      <button id="xfer-mini" class="xfer-mini hidden" type="button" title="后台传输中 · 点此展开">
+        <span class="xfer-st"></span><span class="xfer-pct"></span>
+      </button>
+      <div id="xfer-pop" class="xfer-pop hidden">
+        <div class="xfer-hd"><span class="xfer-name"></span><button class="xfer-x" type="button" title="关闭（传输继续）">✕</button></div>
+        <div class="xfer-track"></div>
+        <div class="xfer-info"></div>
+      </div>
       <button id="btn-rpanel" title="展开右侧栏">
         <span id="rp-btn-text">展开右侧栏</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
@@ -118,7 +135,7 @@
 
     <!-- mac 首启系统权限引导卡（app-permguide.js，后端 permguide_darwin.go）：
          启动检测到权限缺失时出现在对话区顶部——文档流内嵌向下撑开，不浮层、
-         不遮挡（置顶的更新横幅/传输条是 fixed 浮层，与本卡互不重叠）。
+         不遮挡（置顶的更新横幅是 fixed 浮层，与本卡互不重叠）。
          全部权限已授权或用户已忽略同批缺失时不渲染。非 macOS 恒不渲染。 -->
     <div id="perm-guide" class="perm-guide hidden"></div>
 
@@ -139,7 +156,7 @@
              重绘只重建内容变了的卡，不会打断输入。渲染见 app-chat.js 的「待用户决定的浮窗」 -->
         <div id="ask-bar" class="ask-bar hidden"></div>
         <div id="draft-chips">
-          <div id="mode-row" class="hidden" title="新对话的工作模式（决定系统提示词与能力倾向；跟长期助理对话有专属模式，不在此选择）">
+          <div id="mode-row" class="hidden" title="新对话的工作模式（决定系统提示词与能力倾向；AI 助理主管有专属模式，不在此选择）">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>
             <b id="mode-row-name">标准办公</b>
             <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
@@ -192,6 +209,7 @@
             <span id="mode-flags" class="mode-flags hidden">
               <span class="mflag" id="flag-plan" title="计划模式：先出方案再执行（点击关闭）">计划<b class="mf-x">✕</b></span>
               <span class="mflag" id="flag-goal" title="目标模式（点击关闭）">目标<b class="mf-x">✕</b></span>
+              <span class="mflag" id="flag-quick" title="快速问答：轻量快速问答（工具受限，点击关闭）">快速问答<b class="mf-x">✕</b></span>
             </span>
           </div>
           <div class="composer-right">
@@ -284,6 +302,7 @@
                   <span id="sub-mode-flags" class="mode-flags hidden">
                     <span class="mflag" id="sub-flag-plan" title="计划模式：先出方案再执行（点击关闭）">计划<b class="mf-x">✕</b></span>
                     <span class="mflag" id="sub-flag-goal" title="目标模式（点击关闭）">目标<b class="mf-x">✕</b></span>
+                    <span class="mflag" id="sub-flag-quick" title="快速问答：轻量快速问答（工具受限，点击关闭）">快速问答<b class="mf-x">✕</b></span>
                   </span>
                 </div>
                 <div class="composer-right">
@@ -747,19 +766,19 @@
             </div>
           </div>
           <div class="gen-section">
-            <h4>跟长期助理对话</h4>
+            <h4>AI 助理主管</h4>
             <div class="da-ver-row">
-              <button id="btn-set-da-ver" class="da-ver-btn" type="button" title="选择当前使用哪一版长期助理（每一版的历史各自独立）">
-                <span id="set-da-ver-label">长期助理</span>
+              <button id="btn-set-da-ver" class="da-ver-btn" type="button" title="选择当前使用哪一版 AI 助理主管（每一版的历史各自独立）">
+                <span id="set-da-ver-label">AI 助理主管</span>
                 <svg class="da-ver-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div id="da-set-ver-menu" class="da-ver-menu hidden"></div>
             </div>
             <div class="compact-actions">
-              <button id="btn-assistant-new" class="set-act primary" type="button" title="新建一版长期助理：从零开始聊；当前这一版的历史、文件快照与交付记录都原样保留，随时切回来">新建一版（从零开始聊）</button>
+              <button id="btn-assistant-new" class="set-act primary" type="button" title="新建一版 AI 助理主管：从零开始聊；当前这一版的历史、文件快照与交付记录都原样保留，随时切回来">新建一版（从零开始聊）</button>
               <button id="btn-assistant-compact" class="set-act" type="button" title="对当前这一版执行一次压缩：点击后先确认，再把较早的历史整理成一份摘要">压缩当前版本</button>
             </div>
-            <p class="sf-desc" id="assistant-ops-state">主对话按「版本」管理：每一版都是一个新的长期助理，历史各自独立；上面选当前用哪一版，切过去就接着那一版聊。</p>
+            <p class="sf-desc" id="assistant-ops-state">主对话按「版本」管理：每一版都是一个新的 AI 助理主管，历史各自独立；上面选当前用哪一版，切过去就接着那一版聊。</p>
           </div>
           <div class="gen-section">
             <h4>文件备份</h4>
@@ -984,6 +1003,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16v-4M12 8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></svg>
           插件
         </button>
+        <!-- 对话分享（app-share.js）：低频功能，放在导航末尾（组件注册的独立设置页动态插在插件之后） -->
+        <button class="set-nav-item" data-pane="cxs-share">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+          对话分享
+        </button>
         <!-- 组件注册的独立设置页（如语音）动态插在这里（排在组件/插件之下） -->
       </nav>
       <div class="set-panes" id="cxs-panes">
@@ -1004,21 +1028,34 @@
           <div id="cxs-plugin-list"></div>
           <div id="cxs-plugin-sections"></div>
         </div>
+        <div class="set-pane" id="cxs-pane-cxs-share">
+          <h3>对话分享</h3>
+          <div id="share-pane">
+            <div class="sp-pane-empty">加载中…</div>
+          </div>
+        </div>
         <!-- 组件注册的独立设置页容器（动态创建） -->
       </div>
     </div>
     <div class="set-footer">
-      <div class="cxs-scope-row">
-        <div class="cxs-scope-txt">
-          <b>本对话使用独立的组件设置</b>
-          <span class="tip" id="cxs-scope-tip">跟随全局：每行的启停与设置都按 设置 → 组件 里的全局值</span>
-        </div>
+      <!-- 底栏左侧：开关 + 标题 + ⓘ（长说明进悬浮气泡）——2026-12-27 用户定调：
+           不再内嵌卡片（卡片把底栏顶到 101px），改左右切分，底栏回到常规高度；
+           标题「不折行」由 .sf-title 的 white-space:nowrap 保证，说明挪出这一行，
+           任何窗宽都不会再把「置」字挤到第二行。文案仍由 cxsSyncScopeSwitch 写
+           #cxs-scope-tip（保留该 id，JS 不用改）。 -->
+      <div class="sf-left">
         <label class="pr-toggle" title="一键切全场：关＝每行的配置与启停都完全回归全局（会清空本对话的组件配置覆盖）">
           <input type="checkbox" id="cxs-cfg-scope">
           <span></span>
         </label>
+        <b class="sf-title">本对话使用独立的组件设置</b>
+        <span class="sf-info" tabindex="0" role="button" aria-label="说明">ⓘ
+          <span class="sf-tip">
+            <span id="cxs-scope-tip">跟随全局：每行的启停与设置都按 设置 → 组件 里的全局值</span>
+            <span class="sf-tip-sub">开关与「会话独立」即点即生效（只影响本对话）；组件设置区的改动在下方「保存」统一生效、取消即丢弃。切到别的对话时按那个对话自己的生效集与设置装配。</span>
+          </span>
+        </span>
       </div>
-      <p class="tip" style="margin:2px 0 0">开关与「会话独立」即点即生效（只影响本对话）；组件设置区的改动在下方「保存」统一生效、取消即丢弃。切到别的对话时按那个对话自己的生效集与设置装配</p>
       <div class="modal-actions">
         <button id="cxs-cancel">取 消</button>
         <button id="cxs-save" class="accent">保 存</button>
@@ -1116,9 +1153,18 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>
     目标模式<span class="pop-check" id="pm-goal-check"></span>
   </button>
-  <button class="pop-item" id="pm-cxsession" title="只影响本对话的组件/插件生效集（会话级覆盖，全局开关不动）；全局开关在 设置 → 组件 / 插件">
+  <!-- 快速问答（2026-12-23 起名「快速聊天」，2026-12-28 更名）：轻量问答档开关
+       （不是模式、不与目录裁剪配套——工具目录与系统提示词不变，保前缀缓存；只在工具
+       调用时按白名单硬拦：联网搜索/网页抓取 + 提问/给计划）。标准办公模式里
+       以「权限芯片右侧苹果开关」形态常驻（officeQuickQAUI，照编程模式「计划」开关
+       的做法），其余模式开时输入区出现同款黄色胶囊，点 ✕ 关。 -->
+  <button class="pop-item" id="pm-quick" title="轻量快速问答：只留联网搜索、网页抓取、提问与给计划，回复快而短；动手做事请关掉它">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7z"/></svg>
+    快速问答<span class="pop-check" id="pm-quick-check"></span>
+  </button>
+  <button class="pop-item" id="pm-cxsession" title="只影响本对话的设置：组件 / 插件 / 对话分享（会话级，全局开关不动）">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><path d="M14 6.5h7M14 10h4"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 14v7M3 17.5h7"/><path d="M14 14l3 3 4-4"/></svg>
-    本对话的组件与插件<span class="pop-check" id="pm-cxsession-check"></span>
+    本对话设置（组件 / 插件 / 分享）<span class="pop-check" id="pm-cxsession-check"></span>
   </button>
   <button class="pop-item" id="pm-export">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
@@ -1132,6 +1178,16 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><path d="M7 8h.01M11 8h.01"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 18h.01M11 18h.01"/></svg>
     添加远程工作目录<span class="pop-check" id="pm-remote-check"></span>
   </button>
+  <!-- 对话分享（app-share.js）：低频功能放在最底部——只把一个对话分享出去，
+       别人用链接进来只能在这一个对话里看和指挥 AI（打开会话设置卡的「对话分享」页） -->
+  <button class="pop-item" id="pm-share" title="把当前这一个对话分享给别人（对方只能在这一个对话里看和指挥 AI；可设有效期、随时撤销）">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+    对话分享…
+  </button>
+  <!-- 加号菜单插槽（plus.menu，app-core.js 的 SLOT_HOSTS）：组件往加号菜单挂自己的
+       入口项（如「会议录音」）。插槽项排在内置项之后；与 sidebar.foot 同一套
+       JX.slot().add({key,label,icon,order,title,onClick}) 契约。 -->
+  <div id="pm-slots" class="pm-slots"></div>
 </div>
 
 <!-- 技能添加方式：选文件夹 / 选 ZIP·MD 文件（都弹操作系统原生选择框，后端代选并拿真实路径） -->
@@ -1219,7 +1275,7 @@
 <div id="mode-pop" class="popover mode-pop hidden">
   <div class="pop-group">工作模式</div>
   <div id="mode-pop-list"></div>
-  <div class="mode-pop-note">模式决定系统提示词与能力倾向；跟长期助理对话有专属模式，从左上角进入。</div>
+  <div class="mode-pop-note">模式决定系统提示词与能力倾向；AI 助理主管有专属模式，从左上角进入。</div>
 </div>
 
 <!-- SSH 远程工作区（两步式：第一步连接配置→保存；第二步浏览远程目录→使用） -->
@@ -1293,20 +1349,6 @@
 
 <input type="file" id="file-input" multiple class="hidden">
 
-<!-- 传输进度条（transfer 事件驱动，app-core.js）：引擎往外传/往里收大块数据的
-     统一进度展示——分块热更（运行时/技能/组件按容量分段）、完整安装包下载、
-     远程页面取交付文件都用这一条。非交互（无按钮无确认，进度到终态自动收起）；
-     多段时整条按各块体积占比分段，段内显示名字与状态，随下载逐段填充。
-     进行中时 <body> 加 xfer-on，把更新横幅往下让一位避免叠住。 -->
-<div id="transfer-bar" class="transfer-bar hidden">
-  <div class="tb-head">
-    <span class="tb-name"></span>
-    <span class="tb-meta"></span>
-  </div>
-  <div class="tb-track"></div>
-  <div class="tb-err hidden"></div>
-</div>
-
 <!-- 更新横幅：双模式（在线推送 + 打开页面时从 /api/status 恢复）——
      ①整包路：检查到新版本提示「确认更新」直接下载安装包；
      ②分块静默路：主程序已交换时提示「已就绪，重启生效」，可立即重启接力 -->
@@ -1359,6 +1401,7 @@
 <script src="/app-permguide.js"></script>
 <script src="/app-settings.js"></script>
 <script src="/app-cxsession.js"></script>
+<script src="/app-share.js"></script>
 <script src="/app-whiteboard.js"></script>
 <script src="/app-imgview.js"></script>
 <script src="/app-wizard.js"></script>

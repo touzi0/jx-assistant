@@ -48,11 +48,13 @@ BUNDLE_ID = "com.jxkj.assistant"
 # 天然不进 mac 包——反向裁剪早已有，不是缺口。）
 SKILLS_SKIP_DIRS = {"user", "linux", "windows", "android", "android-arm64"}
 # 组件里不进 mac 包的东西：Windows 侧 Chrome for Testing 内核（mac 上浏览器
-# 工具走系统已装的 Chrome）、语音模型要带（离线听写）
-COMPONENT_SKIP = {"browser"}
+# 工具走系统已装的 Chrome）、im-bridge（连接其他聊天软件：Go 编译的 Windows
+# exe worker，mac/Linux 无对应产物，发版通道也不发它的组件块）、语音模型要带
+# （离线听写）
+COMPONENT_SKIP = {"browser", "im-bridge"}
 # 最小包不随包的重资产组件（2026-12-13 用户口径：轻组件随包装、重资产走
 # 热更通道后台补）：voice 含 ~153MB 语音模型，体积接近运行时块量级，走热更。
-MINIMAL_COMPONENT_SKIP = {"browser", "voice"}
+MINIMAL_COMPONENT_SKIP = {"browser", "voice", "im-bridge"}
 # 组件里按平台剔掉的部分：voice/voicetype 是 Windows 的独立语音输入法（exe +
 # WebView2 窗口，spawnVoiceType 只在 Windows 起），mac 上装进去只是死重量。
 COMPONENT_SUB_SKIP = {os.path.join("voice", "voicetype")}

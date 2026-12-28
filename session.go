@@ -9,7 +9,7 @@ import (
 )
 
 // SessionMeta 是一个会话的元信息；消息正文存于 messages 表。
-// mode: task=普通任务会话 assistant=长期助理总控 aux=辅助答疑对话
+// mode: task=普通任务会话 assistant=AI 助理主管总控 aux=辅助答疑对话
 //      office=标准办公模式 coding=编程模式（扩展模式样板：设计人员等未来模式照此新增）
 //      beginner-coding=新手编程模式（工具与界面同编程模式，提示词面向不懂编程的
 //      用户：先确认需求再动手、全程大白话讲解）
@@ -35,15 +35,20 @@ type SessionMeta struct {
 	Thinking   string           `json:"thinking,omitempty"` // 思考档位：enabled/disabled/low/medium/high/max（validThinkingLevel 单源），空=服务端默认
 	PlanMode   bool             `json:"planMode,omitempty"`
 	GoalMode   bool             `json:"goalMode,omitempty"`
-	GoalText   string           `json:"goalText,omitempty"`   // 目标模式的当前目标
-	GoalStatus string           `json:"goalStatus,omitempty"` // active=推进中 complete=已达成 blocked=受阻
-	GoalRounds int              `json:"goalRounds,omitempty"` // 自动续跑已用轮数
-	Tools      []string         `json:"tools,omitempty"`
-	Origin     string           `json:"origin,omitempty"` // 来源：human=人工建的子对话（右栏标记 + 划选送子对话复用判定）
+	// 快速问答（2026-12-23 起名「快速聊天」，2026-12-28 更名）：会话级「变样的
+	// 计划模式」开关（不是工作模式）。工具目录与系统提示词一律不变（请求形状
+	// 稳定、前缀缓存不受影响），约束复用计划模式的暂停名单（agent.go
+	// suspendedInPlan）+ 环境快照公告 + 每条消息 5 轮工具调用上限。
+	QuickChat  bool     `json:"quickChat,omitempty"`
+	GoalText   string   `json:"goalText,omitempty"`   // 目标模式的当前目标
+	GoalStatus string   `json:"goalStatus,omitempty"` // active=推进中 complete=已达成 blocked=受阻
+	GoalRounds int      `json:"goalRounds,omitempty"` // 自动续跑已用轮数
+	Tools      []string `json:"tools,omitempty"`
+	Origin     string   `json:"origin,omitempty"` // 来源：human=人工建的子对话（右栏标记 + 划选送子对话复用判定）
 	// 子对话专家名（dispatch_sub 的 expert 预设）：只记名字，系统提示词构建时
 	// 按名解析追加（专家被删改后该段随之变化；名字解析不到则静默无追加段）
 	Expert string `json:"expert,omitempty"`
-	// 长期助理派发的工作任务是顶层会话（左侧任务列表可见）；dispatched_by 记
+	// AI 助理主管派发的工作任务是顶层会话（左侧任务列表可见）；dispatched_by 记
 	// 派发它的助理会话 id，作为回报链（服务重启的中断回报 / list_sessions 标记）。
 	DispatchedBy string `json:"dispatchedBy,omitempty"`
 	// 本对话内用户用过语音听写（消息含转写文字）：置位后永久保持、不再撤下

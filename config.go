@@ -82,7 +82,7 @@ type Config struct {
 	// 折叠，模型摘要阈值（CompactLlmPct，默认 80%）按窗口百分比作为兜底
 	//（先折后摘）。CompactInterval=0 表示关闭规则自动压缩。
 	CompactMode      string  `json:"compactMode"`      // 压缩方式：llm=模型摘要(默认) rule=规则折叠；旧值 off 读入时归一为当前默认
-	KeepChars        int     `json:"keepChars"`        // 自动压缩的保留预算（字）：从最新往前累计模型可见字数，预算耗尽处（命中点）所在的轮整轮保留——轮首可以是用户消息，也可以是长期助理转发消息；命中轮自身超预算（巨轮）时回退行级窗口，至少保最近一条原文
+	KeepChars        int     `json:"keepChars"`        // 自动压缩的保留预算（字）：从最新往前累计模型可见字数，预算耗尽处（命中点）所在的轮整轮保留——轮首可以是用户消息，也可以是 AI 助理主管转发消息；命中轮自身超预算（巨轮）时回退行级窗口，至少保最近一条原文
 	CompactInterval  int     `json:"compactInterval"`  // 规则自动压缩间隔（rule 模式下生效）：自上次压缩边界起新增未压缩内容达到该值触发一次规则折叠（0=关闭）。单位随 CompactUnit，默认 400000 字
 	CompactUnit      string  `json:"compactUnit"`      // 间隔计量单位：chars=字数（默认，模型无关）| tokens=token（用模型返回的 usage 真值，不估算）
 	CompactThreshold float64 `json:"compactThreshold"` // 旧版单阈值（0.8/0.9）：新逻辑不读它，仅保留字段让旧版 exe 回滚时还能用
@@ -181,7 +181,7 @@ type Config struct {
 	AskAlert AskAlertCfg `json:"askAlert,omitempty"`
 	// 经理代理通知（mgrnotify.go）：经理（dispatch_task / send_to_session）投递
 	// 开启的那一轮里，审批/提问卡挂出 AfterSec 秒（默认 30）仍无人处理时，自动
-	// 给长期助理主对话投一条通知（含 call_api 代批路径），决议随后回告并标注
+	// 给 AI 助理主管主对话投一条通知（含 call_api 代批路径），决议随后回告并标注
 	// 来源。代批是轮次级授权：该轮收口或用户亲发消息即撤销，窗口外的卡不通知、
 	// 代决被拒。与上面的询问提醒并行，各管各：一个叫醒用户、一个叫醒经理。
 	// Enabled=nil 表示未写过该键＝默认开启。

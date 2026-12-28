@@ -1,6 +1,6 @@
 package main
 
-// 长期助理主对话「版本」机制的测试（assistant_versions.go）：
+// AI 助理主管主对话「版本」机制的测试（assistant_versions.go）：
 //  1. 升级兼容：老库里那个 assistant 主会话就是第一版，历史/快照/交付原样留着，
 //     第一次列版本时自动成为「当前版本」。
 //  2. 新建一版：老版本数据一条不动，新版本空历史、继承配置、编号递增且稳定。
@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// assistantVersionFixture 造一个「升级前」的库：只有一个长期助理主会话，
+// assistantVersionFixture 造一个「升级前」的库：只有一个 AI 助理主管主会话，
 // 里面有一轮对话、一条快照登记、一条交付登记，且没有任何版本号与当前指针。
 func assistantVersionFixture(t *testing.T) (*App, *SessionMeta) {
 	t.Helper()
@@ -189,7 +189,7 @@ func TestAssistantVersionSwitchPersistsAndStays(t *testing.T) {
 	}
 }
 
-// 切换只接受长期助理主对话的某一版：别的会话、不存在的 id 一律拒绝且不改指针。
+// 切换只接受 AI 助理主管主对话的某一版：别的会话、不存在的 id 一律拒绝且不改指针。
 func TestAssistantVersionSwitchRejectsForeignSession(t *testing.T) {
 	a, legacy := assistantVersionFixture(t)
 	a.currentAssistant()
@@ -243,7 +243,7 @@ func TestAssistantSessionCreatesFirstVersion(t *testing.T) {
 
 	m, err := a.assistantSession()
 	if err != nil {
-		t.Fatalf("取/建长期助理主对话失败: %v", err)
+		t.Fatalf("取/建 AI 助理主管主对话失败: %v", err)
 	}
 	if m.Mode != "assistant" || m.ParentID != "" || m.Workspace != a.Cfg.Workspace {
 		t.Fatalf("新建的主对话字段不对: %+v", m)

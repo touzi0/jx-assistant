@@ -199,7 +199,7 @@ Python 依赖按「谁用谁带走」归位，禁止混装：
   新增平台 SOP 见《平台适配》节。
 - **进请求体的东西必须有预算闸门，且闸门要在「入库」那一步就做**（2026-11-27
   真 bug：一张 5MB+、8000×6000 的图经 `read_image` 原样 base64 内联，请求体近
-  10MB，用户那台机器上视觉模型全部 4xx、图留在上下文里就步步失败；长期助理
+  10MB，用户那台机器上视觉模型全部 4xx、图留在上下文里就步步失败；AI 助理主管
   `read_session_messages` 读那段历史，信封原样带回又被内联，连别的会话也跟着崩；
   换纯文本模型才「好了」）。现在 `storeAttachment` 入库前统一 `fitForInline`：
   单图 base64 ≤ 400K 字符、最大边 ≤ 2048（必要时降质再降分辨率，PNG 截图缩边后
@@ -214,23 +214,35 @@ Python 依赖按「谁用谁带走」归位，禁止混装：
   「文字回看」一律把信封换成引用标注**（`replaceImageEnvelopes`），不带原图；
   网关 413 与带图的 400/415/422 不重试、报错条带图片线索。本机复现时四个视觉
   模型都吞下了 8MB 请求——拒收是那台机器的网关/模型特有的，所以闸门必须在本端。
-- **用户上传的图片随消息直接进上下文**（2026-12-19 用户需求：「发图得像发话
-  一样直接进上下文，别再让模型调一次看图工具」）：上传的文件是图片时，
-  `handleUpload`（multipart）与 `registerUploadPath`（路径型/派发附件）在
-  【文件上传】注记尾部追加一行图片信封（同一张图入附件库，**入库即过
-  fitForInline 体检**——闸门铁律在用户图上同样生效；入库失败静默降级为普通
-  文件注记，read_image 兜底）。请求组装时 `inlineImagesForRequest` 把 user
-  消息（含 aiuser/派发附件）文本里的信封**就地升级**为多模态 `[text,
-  image_url]`（张数与工具信封共用 `attachmentMaxPerRequest`；进不了请求的
-  换失败标注），模型不调 read_image 就能看图；纯文本模型不发图片块，信封换
-  成「文件位于 <路径>；当前模型不支持直接看图——用 read_image 读取或换用
-  支持视觉的模型」的说明行。落库形态不变（含信封的文本），压缩链路天然
-  衔接：规则压缩 `compactOne` 对 user 文本同样 `stripImageEnvelopes`（已压缩
-  的图退场、未压缩的继续内联），模型摘要与主循环同源同闸门；
-  `estimateTokens` 对 image_url 块按 base64×0.125 计入（自动压缩判定与面板
-  同源）。前端用户气泡把信封行渲染成缩略图（`appendBubbleImages`），不露
-  XML。工具结果信封（read_image/MCP 截图）维持原路径不动——量大，仍由
-  「紧跟工具消息的独立 user 消息」承载。
+- **用户发来的图片走「工具路径」进上下文**（2026-12-22 用户口径，取代 12-19 的
+  「图片挂在用户消息里」）：上传的文件是图片时，`handleUpload`（multipart）与
+  `registerUploadPath`（路径型/派发附件）在【文件上传】注记尾部追加一行图片信封
+  （`userUploadImageEnvelope`：同一张图入附件库，**入库即过 fitForInline 体检**
+  ——闸门铁律在用户图上同样生效；缩过的图信封带 `shrunkFrom`＝原图尺寸与字节；
+  入库失败静默降级为普通文件注记，read_image 兜底）。**用户消息落库那一刻**
+  （`handleChat` / `landUserSide`（含插话、排队、aiuser 派发附件）/ `handleEdit`）
+  信封被拆出来（`splitUserImageEnvelopes`），用户消息里只留文字；紧跟其后自动
+  注入一对合成工具调用（`landUserImageCalls`，`origin=userimage`，call id 前缀
+  `call-uimg-`，见 `userimage.go`）——assistant(tool_calls=[read_image(path=源路径)])
+  ＋ tool 结果（与 AI 自己调 read_image 完全同形态：图片信封 + inlineNote 的
+  缩放尺寸交代 + 「来源文件 / 格式 / 尺寸」行）。图片从此完全走工具结果链路：
+  `inlineImagesForRequest` 把工具结果里的信封内联为视觉块（模型仍不必自己调
+  read_image，体验同 12-19），张数上限 `attachmentMaxPerRequest`、规则压缩卸载
+  （`stripImageEnvelopes` → 「图片已卸载」+ 回看通道）、历史查询去信封、token
+  估算全是既有工具口径，后端不再有「图片在用户消息里」的支路；**缩过的图由
+  inlineNote 说清尺寸**（原图多少×多少 → 缩到多少×多少）。纯文本模型不发图片
+  块：自动工具结果里的信封换成「文件位于 <路径>；当前模型不支持直接看图——用
+  read_image 读取或换用支持视觉的模型」说明行（`userImagePathHint`，与 12-19
+  同文）。超张数上限/读不到的自动图片换成标注（不让模型以为「看过」）。
+  前端按 `origin=userimage` 不画这行工具卡、不算「调用 AI」步数，缩略图收回
+  用户气泡（`turn.userImgs` → `appendBubbleImages`，观感同前）；回报摘要
+  （`countProgress` / `displayableRow`）不把它算作模型调用，导出时间线如实
+  标注「自动注入」。**编辑重发**（`editUserContentEnvelopes`）：正文仍带
+  「用户附件：」块时把紧邻的自动调用对里的信封带回重新注入（改文字不丢图），
+  用户把附件块删了就不带图。**老会话兼容**（12-19 版落库的用户消息文本里
+  还残留信封）：`inlineUserImages` / `noteUserEnvelopes` 原路径兜底，不改老数据。
+  工具结果信封（read_image/MCP 截图）维持原路径不动——量大，仍由「紧跟工具
+  消息的独立 user 消息」承载。
 
 ### 远程访问形态（手机/外部电脑访问家端）的四条铁律（2026-11-27 事故沉淀）
 
@@ -742,7 +754,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
 - 主机密钥 OpenSSH 式 TOFU：首连记录指纹到 `data/ssh_known_hosts`，之后变更即
   拒连（防中间人）；会话内绑定指纹，换主机需重新测试保存。
 - 认证支持无口令私钥文件与密码；连接按会话缓存 + keepalive，断线自动重拨。
-- 长期助理派发的子任务自动继承主对话的远程工作区。
+- AI 助理主管派发的子任务自动继承主对话的远程工作区。
 - **二号工作区＝派发远程**（"本地主对话 + 远程子对话"的混合形态）：dispatch_sub /
   dispatch_task 的 `remote_workspace` 参数（取值＝登记库 display，`resolveDispatchRemote`
   返回副本、凭据不出服务端）让子对话/工作任务挂到指定远程工作区——与 `workspace`
@@ -780,7 +792,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   发出第一条消息才真正创建（懒创建）——避免产生一堆空会话。（曾有「点一下就出会话」
   的实现，因空会话堆积已移除，见 git 历史 081c2273。）
 - **输入区工具栏**：左下角加号菜单（文件上传 / 画板 / 操作录制器 / 计划模式 /
-  目标模式 / 本对话的组件与插件 / 导出日志（运行时间线 Markdown）/ 导出原始数据
+  目标模式 / 快速问答 / 本对话的组件与插件 / 导出日志（运行时间线 Markdown）/ 导出原始数据
   （最近发给模型的请求）/ SSH 远程工作区）与权限芯片；
   发送按钮左侧是**模型芯片**（既是显示也是选择，按提供方分组）。
   - **画板**（`app-whiteboard.js`，2026-11-24）：跟 AI 交流时随手画个示意图。
@@ -820,6 +832,33 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   的模式零影响；模式对主前端的改动代码全部收在模式那一项里。首个消费者：
   编程模式在权限芯片右侧挂「计划」胶囊 + 小号苹果开关（`.sw-mini`，点按切换
   计划模式，并接管「计划✕」胶囊的显示——开关已表达状态，胶囊不再重复出现）。
+- **快速问答**（「变样的计划模式」开关，2026-12-23 起名「快速聊天」，2026-12-28
+  更名并改造）：不是工作模式——加号菜单「快速问答」项切换、会话级落库
+  （`SessionMeta.QuickChat`，`PATCH /api/sessions/{id}` 字段 `quickChat`），
+  与计划/目标三选一互斥（开一个自动关掉另两个；脏数据在加载与草稿恢复处
+  自愈收敛）。**形态按模式分两种**：标准办公模式在权限芯片右侧挂「快速问答」
+  苹果开关（`officeQuickQAUI`，逐字照编程模式「计划」开关的做法——`.sw-mini`
+  同款同位置同交互，开关自身表达状态、胶囊不再重复出现，与计划开关同一套
+  空间收缩规则、加号菜单入口永远保留）；其余模式（编程/新手编程/创建技能/
+  AI 助理主管）保持黄色胶囊（`flag-quick` / 右栏 `sub-flag-quick`，点 ✕ 关）。
+  **工具约束直接复用计划模式的暂停名单**（`planSuspendedTask` / `suspendedInPlan`
+  ——2026-12-28 起不再有单独的快速问答白名单：计划模式暂停的
+  write/edit/run_command/browser_*/computer_*/job_*/request_manager 快速问答
+  一样暂停，只读探索类（web_search / web_fetch / read / grep / glob / list_dir
+  等）一样放行）；同日补漏把 `run_python` / `dispatch_sub` / `mcp_call_tool` /
+  `git_sync` 加进 `planSuspendedTask`（计划模式与快速问答共用、一并生效）。
+  **工具目录与系统提示词一字不改**（请求形状稳定、前缀缓存不受开关影响——
+  硬约束、有回归看护 `quickchat_test.go`），约束 = 环境快照三句（只读探索与
+  联网搜索后快速回答、不动手 / 5 轮工具调用上限 / 「只有用户明确要你动手时，
+  才用 exit_plan_mode 提交计划；只是问问题就用正文回答，不要提计划」）+ 调用
+  时硬拦 + **轮次上限**（`quickChatMaxToolRounds=5`，按**轮**不按次：一轮＝
+  一次带工具调用的模型响应、并行多个工具算一轮；第 4 轮结束在该轮最后一个
+  工具结果后提醒「只剩最后一轮」；满 5 轮后再发工具调用整轮被拒、只告知不
+  掐断）。**exit_plan_mode 三条出路**（快速问答下走同步提交，`runExitPlanMode`）：
+  批准 → 退出快速问答、直接按计划办事（不进计划模式）；给修改意见 → 退出
+  快速问答、进入计划模式修订；取消 → 留在快速问答。快速问答下
+  `enter_plan_mode` 报错并引导 exit_plan_mode。分支克隆（fork）继承该档，
+  人工子对话与派发刻意重置。
 - **手机端设置页的两级返回**（`app-settings.js` 的「设置导航」节）：窄屏下
   设置＝一级菜单＋二级分区页，返回头/手势逐级退（二级→一级→关设置）。历史
   栈契约：返回键**UI 直切优先**（`setNav.level` 改完 `renderNav`，不依赖
@@ -966,7 +1005,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   前端同款 `PERM_LABELS`（`web/app-chat.js`）与面板 DOM（`web/index.html`）。
   切到完全访问时三项能力联动勾选并置灰（不可单独关闭）。新建会话默认权限是
   修改工作区，因此**新建对话默认就勾着「操作浏览器」**（显式取消后不被覆盖；
-  从完全访问切回修改工作区时会自动补回）。**例外：长期助理主对话（新装机
+  从完全访问切回修改工作区时会自动补回）。**例外：AI 助理主管主对话（新装机
   首启自动创建的 `mode=assistant` 会话）默认完全访问**——派发「只能同等或降权」，
   总控自己站最高档，派出去的任务才有完整档位空间（任务默认仍是修改工作区；
   见 `createSession` 的权限兜底）。已建主对话的权限存在会话库里，不追改。
@@ -1016,7 +1055,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
     **时间限制不一样**：普通提问与「进入计划模式」确认等 5 分钟（超时按「用户未回应」
     返回），**计划审批没有时限**——提交那一刻就落库，用户不处置它就一直在：哪怕关掉软件、
     重启进程之后再打开，那张卡仍挂在对话里等审批。唯一主动作废的入口是**停止**：等待
-    审批的这轮被用户点「停止」（或长期助理代停）时，待审批计划随本轮一并作废（拒绝/
+    审批的这轮被用户点「停止」（或 AI 助理主管代停）时，待审批计划随本轮一并作废（拒绝/
     撤销语义，浮窗收起、不再挂回）——停止就是明确说「这轮不要了」。
     「忽略计划」＝搁置：本轮对话就此停下，计划本身不撤销（与点「停止」的差别就在
     这里——停止会把挂着的待审批一并作废），之后随时能再批准或修改。
@@ -1196,7 +1235,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
 ## 子对话：上下文继承与一级限制
 
 子对话只有一级（无论 AI 派发还是人工新建，都不能再派发/再建子对话）；
-长期助理派发的工作任务是顶层会话，不占一级名额。
+AI 助理主管派发的工作任务是顶层会话，不占一级名额。
 
 - **人工新建＝分支克隆（2026-11-16 起只承接必要上下文）**：右栏「＋ 新建」建的
   子对话照抄父会话的模式、工作区、远程配置、模型、权限与能力开关（因此**系统
@@ -1215,7 +1254,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   追加式落库会排到用户消息之后，2026-12-20 前的错误形态）；`envPrompt` 对子会话
   恒含身份行，Assemble 重算与预落行一致即不落新行，身份行不会漂走；主对话
   （无父会话）无身份行；身份行不进 sys（sys 与父对话逐字节一致是 KV 命中之根，
-  一字不能加）。计划/目标模式刻意重置，避免子对话替父会话自动续跑。老 `aux` 只
+  一字不能加）。计划/目标/快速问答刻意重置，避免子对话替父会话自动续跑。老 `aux` 只
   读答疑会话原样保留。
 - **派生是一次事务写入**：`Store.CreateWithRows` 把会话行、承接的行、继承的
   上传登记放在同一个提交里（此前 sessions 行先落库、消息逐行提交：列表上会出
@@ -1227,8 +1266,8 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
   `GET /api/sessions/{id}/inherit?before_seq=&limit=` 按需取（只读、不落库、只在本页
   内存里拼接）。老锚点（只有 parent/count）退回旧文案「来自主对话 · N 条」。
 - **归档口径：只排除「主对话本体」**：回收站、目录删除、搜索一律按
-  `mode='assistant' AND parent_id=''`（`searchableBaseSQL`）排除**长期助理主对话
-  本体**，而不是「所有 assistant 会话」——子对话会继承父会话的 mode，从长期助理
+  `mode='assistant' AND parent_id=''`（`searchableBaseSQL`）排除**AI 助理主管主对话
+  本体**，而不是「所有 assistant 会话」——子对话会继承父会话的 mode，从 AI 助理主管
   克隆出来的子对话 mode 也是 assistant，按 mode 一刀切会把它从下拉、回收站、搜索
   里同时滤掉：归档之后彻底没有入口（2026-11-16 事故，4 条会话失踪）。右栏子对话
   下拉底部固定一个「回收站 ›」入口，保证归档的子对话永远有去处。
@@ -1269,8 +1308,8 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
 
 | 模式 | 说明 | 工具 |
 |---|---|---|
-| `task` | 任务会话，实际干活 | 读/写/编辑/glob/grep/shell（含后台作业 job_*）/web_fetch/**web_search（联网搜索，经服务端搜索网关，见 websearch.go；服务端半边是 jxaiserver 的 search.go，协议改动需双侧同步）** + ask_user_question / exit_plan_mode / progress_write + **dispatch_sub（派子对话）** + **call_api（与前端同接口的通用直调，见 callapi.go）** + **request_manager（找长期助理协调，见 requestmgr.go）** + 历史查询 |
-| `assistant` | 长期助理总控（左上角唯一入口，不占侧栏） | 编排：list_sessions / read_session_summary / **dispatch_task（派顶层工作任务）** / send_to_session（给已有会话发话：执行中＝**插话**注入当前轮、空闲＝直接开跑，可选 permission 只能同等或降权；2026-11-15 起两工具另有 thinking 思考档位与 unsandboxed/browser/computer 三个能力开关参数，见下文「派发关系」）/ stop_session（按用户指示分级停止：协作取消→3 秒未收口自动强制终结，与人工停止按钮同一停止函数、仅触发者不同）/ **call_api（与前端同接口的通用直调，见 callapi.go）** + deliver_result（把派发产出的成果文件登记为本对话的交付卡片，只展示不搬文件）+ **只读四件套 read/list_dir/glob/grep + web_fetch（答小问题：约十步内的查看自己看文件回答，大文件通读与批量分析仍派任务；写与执行类工具绝不给总控——纪律见 agent.go 的 assistantPrompt；2026-11-15 assistantPrompt 换为用户逐段审定的定稿：八节结构（只判断只转手 / 转达 / 派人 / 派发参数 / 求助与审批 / 汇报 / 沉淀 / 复盘改进 + 附提问分寸），原 managerCoordPrompt 协调段与 askTierPrompt 附注已并入正文，systemPrompt 对 assistant 不再重复拼接那两段）**+ 历史查询 |
+| `task` | 任务会话，实际干活 | 读/写/编辑/glob/grep/shell（含后台作业 job_*）/web_fetch/**web_search（联网搜索，经服务端搜索网关，见 websearch.go；服务端半边是 jxaiserver 的 search.go，协议改动需双侧同步）** + ask_user_question / exit_plan_mode / progress_write + **dispatch_sub（派子对话）** + **call_api（与前端同接口的通用直调，见 callapi.go）** + **request_manager（找 AI 助理主管协调，见 requestmgr.go）** + 历史查询 |
+| `assistant` | AI 助理主管总控（左上角唯一入口，不占侧栏） | 编排：list_sessions / read_session_summary / **dispatch_task（派顶层工作任务）** / send_to_session（给已有会话发话：执行中＝**插话**注入当前轮、空闲＝直接开跑，可选 permission 只能同等或降权；2026-11-15 起两工具另有 thinking 思考档位与 unsandboxed/browser/computer 三个能力开关参数，见下文「派发关系」）/ stop_session（按用户指示分级停止：协作取消→3 秒未收口自动强制终结，与人工停止按钮同一停止函数、仅触发者不同）/ **call_api（与前端同接口的通用直调，见 callapi.go）** + deliver_result（把派发产出的成果文件登记为本对话的交付卡片，只展示不搬文件）+ **只读四件套 read/list_dir/glob/grep + web_fetch（答小问题：约十步内的查看自己看文件回答，大文件通读与批量分析仍派任务；写与执行类工具绝不给总控——纪律见 agent.go 的 assistantPrompt；2026-11-15 assistantPrompt 换为用户逐段审定的定稿：八节结构（只判断只转手 / 转达 / 派人 / 派发参数 / 求助与审批 / 汇报 / 沉淀 / 复盘改进 + 附提问分寸），原 managerCoordPrompt 协调段与 askTierPrompt 附注已并入正文，systemPrompt 对 assistant 不再重复拼接那两段）**+ 历史查询 |
 | `aux` | 辅助对话：早期的只读答疑小会话（右栏可见；新建子对话自 0007 起改为分支克隆，见下节） | 只读文件 + web_fetch/web_search + 历史查询 |
 | `skill-create` | 创建技能：把「怎么做」沉淀成给后续 AI 照做的 SKILL.md 教程——用户点按钮录演示让 AI 分析，或直接派活让 AI 探路总结；**默认完全访问**（演示记录与亲自验证都刚需电脑/浏览器）；提示词核心是「顿悟操作逻辑 + 写大致步骤不写死细节」（推荐/避免方式、快捷键、抗界面变化，见 agent.go `skillPrompt`） | task 全量工具 + **register_skill（注册/覆盖技能）**；演示录制归用户直控（界面按钮经 `/api/demo-record/*`，材料以【演示记录】通知进对话） |
 
@@ -1278,7 +1317,7 @@ DSH 官方的远程工作区只在 mac/Linux 宿主上可用；本产品用纯 G
 技能清单经环境快照对**所有模式**注入——见下文「技能」节与启动自检
 `assertSkillVisibility`。）
 
-**派发关系**：长期助理（总控）只有一个派发工具——`dispatch_task` 派出**顶层工作
+**派发关系**：AI 助理主管（总控）只有一个派发工具——`dispatch_task` 派出**顶层工作
 任务**（进左侧栏，`dispatched_by` 记派发它的助理、作为回报链），**永远不带上下文**，
 像用户发消息一样只给一段自足描述；`send_to_session` 给已有会话发话，默认语义是
 **插话**——目标执行中就把话注入它正在执行的这一轮（模型调用中**立即打断**其
@@ -1350,7 +1389,7 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 
 **执行中发消息（两种行为，设置页「对话中途发送行为」切换）：**
 
-> 这套选择只属于**用户自己**在执行中发的消息；**AI 侧发话**（长期助理派发/转达、
+> 这套选择只属于**用户自己**在执行中发的消息；**AI 侧发话**（AI 助理主管派发/转达、
 > 派发回报、任务求助、待办转交）一律**插话**，不看这个设置——见 `deliverToSession`。
 
 | 模式 | 生效时机 | 前端呈现 |
@@ -1363,7 +1402,7 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 **排队项与插话气泡都可点 ✏️ 编辑**（撤回式，参考 ZCode）：先从服务端队列权威删除
 （复用 `remove`），成功后才把原文回填输入框当草稿——消息要么在队列、要么在输入框，
 不会有两份；输入框里已有草稿时拒绝（防覆盖），改完重发按当前模式重新排队/插话（排到
-队尾）。编辑只对用户自己发的消息开放（kind 空/chat），长期助理派发注入的不参与。
+队尾）。编辑只对用户自己发的消息开放（kind 空/chat），AI 助理主管派发注入的不参与。
 
 **排队坞增强**（对齐 ZCode 的队列面板）：多条消息可**拖拽排序**——行首把手拖动，
 落在上半行=插到该行之前、下半行=插到该行之后，锚点 id 上送服务端定序（`move`），
@@ -1418,7 +1457,7 @@ dispatch_task」→「建会话只用 dispatch_task」）与 `TestAssistantReadO
 **中断卡片与「继续」（2026-11-28 用户口径：卡片只说事实、话要短；按钮就是个快捷
 方式，点一下替用户发一条「继续」）**：**这一步没有完整执行完**的结局都在历史**最后一条**
 落一张中断卡片——`kind=report origin=interrupt`，三种首句：【用户中断】（停止按钮 /
-长期助理代停 / 看门狗硬终结：触发者与原因）、【系统中断】（服务重启：重启时间）、
+AI 助理主管代停 / 看门狗硬终结：触发者与原因）、【系统中断】（服务重启：重启时间）、
 【执行中断】（模型输出到一半流断了、自动重试都没接上：原因与时间，`cutCardText`）。
 卡片只说首句，不再追一段统一尾注（2026-12-21 用户口径：「本轮在执行中途被打断……」
 那段纯属多余，前端与给模型的上下文都删）。卡片进上下文（发给模型的是 user 消息），
@@ -1464,17 +1503,17 @@ goroutine 并行执行；
 report_ready / done / stopped），前端常驻订阅：父对话里的子任务卡片实时滚动工具
 活动，完成后自动注入【派发回报】（助理主对话收到「向用户汇报」的指示、工作任务
 收到「带着结果继续推进」的指示），父会话空闲则自动跑一轮消化回报，正忙则**插话**
-注入它正在执行的那一轮（AI 发话一律插话，不排队）。**人为叫停是唯一例外**：用户（或长期助理按用户指示代停）叫停的任务，其回报走 deliverToSessionNoKick——只落库/插话，**不自动拉起**父会话那一轮（用户刚叫停，长期助理被回报自动叫醒正是它自作主张重派/续跑的来源；用户下次与它对话时自然看到回报）。正看着父
+注入它正在执行的那一轮（AI 发话一律插话，不排队）。**人为叫停是唯一例外**：用户（或 AI 助理主管按用户指示代停）叫停的任务，其回报走 deliverToSessionNoKick——只落库/插话，**不自动拉起**父会话那一轮（用户刚叫停，AI 助理主管被回报自动叫醒正是它自作主张重派/续跑的来源；用户下次与它对话时自然看到回报）。正看着父
 会话时会自动接上这轮流、实时看输出；没在看则侧栏亮「完成未查看」绿点，打开即清。
 服务重启时未完成的执行会补
 【系统中断】中断卡片（尾部挂「继续」按钮，点一下替用户发一条「继续」；原始历史完整保留）。
 
 ## 审批/提问的经理代理（mgrnotify.go）
 
-经理（长期助理主对话）投递开启的那一轮里，审批/提问卡（含计划审批）挂出
+经理（AI 助理主管主对话）投递开启的那一轮里，审批/提问卡（含计划审批）挂出
 `mgrNotifyAfterSec`（默认 30 秒，设置·常规 mgrNotify）仍无人处理时，自动给
 经理主对话投一条通知（含卡片 id 与 call_api 代批路径），决议随后回告并标注
-来源（用户在界面处理 / 长期助理代选 / 等待超时）。与「久等声光提醒用户」
+来源（用户在界面处理 / AI 助理主管代选 / 等待超时）。与「久等声光提醒用户」
 （askAlert，默认 4 分钟）并行各管各：一个叫醒用户、一个叫醒经理，互不替代。
 
 **经理代批是轮次级授权（mgrTurnGrant），不是会话级永久授权**：
@@ -1500,7 +1539,7 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
 ## 任务找经理协调（request_manager / requestmgr.go）
 
 任务会话在「问自己看不到的情况」或「要一个同时只能一个人用的资源」时，可以
-主动找长期助理（主对话）——这是任务侧**唯一**能触到经理的通道，也是
+主动找 AI 助理主管（主对话）——这是任务侧**唯一**能触到经理的通道，也是
 经理跨会话视野真正被用起来的地方（典型案例：多个会话改同一仓库，谁都不知道
 现在合不合适跑测试）。
 
@@ -1524,7 +1563,7 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
   计划模式暂停；只带文本、不携带权限——经理后续动作仍受它自己的权限档与用户
   审批约束，这条通道不构成提权路径。
 - **提示词成对**：执行模式拿 agent.go 的 `managerAskPrompt`（什么时候找、找什么、
-  不用等），长期助理侧的对应口径在 `assistantPrompt` 定稿的第五节「任务来找你、
+  不用等），AI 助理主管侧的对应口径在 `assistantPrompt` 定稿的第五节「任务来找你、
   审批来找你」（2026-11-15 换版时由原独立拼接段 `managerCoordPrompt` 并入正文，
   拼接段已删除）；工具说明只留一句「这是求助用的，不要滥用」。
 
@@ -1558,7 +1597,7 @@ report_ready / done / stopped），前端常驻订阅：父对话里的子任务
   判定 89.7% 不到线，仍不触发）——判定用的量与显示给用户的百分比必须一致。
 - **规则压缩**（零模型调用）：把保留窗口之外的历史折叠落库。保留窗口从最新
   往前累计 KeepChars 字（默认 10 万），预算耗尽处（命中点）所在的轮**整轮保留**
-  ——轮首可以是用户消息，也可以是长期助理转发消息（report/aiuser，同权开轮），
+  ——轮首可以是用户消息，也可以是 AI 助理主管转发消息（report/aiuser，同权开轮），
   不必非数到用户亲发的消息；命中轮自身超预算（巨轮，单轮可达百万字）时回退
   行级窗口，只折巨轮前半段，防止压不动。折叠语义（v2 动作行制，2026-11）：
   用户输入与模型正文保留原文；工具调用折叠为**动作行** `[seq] 工具 目标 —— 意图`
@@ -1933,7 +1972,7 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   `data/components.json`（缺省启用，删目录即清记录）。接口 `GET/POST /api/components`（带 `?s=`/`session` 走会话
   级覆盖）、`POST /api/components/delete`（只删用户组件）、资产
   `GET /api/components/{id}/{file}`（仅启用时提供，按组件自身目录解析）。
-  这两个接口与 `/api/plugins` 都登记进 call_api 可调目录（`apiMeta`），长期助理
+  这两个接口与 `/api/plugins` 都登记进 call_api 可调目录（`apiMeta`），AI 助理主管
   能直接查询与开关组件/插件（含会话级覆盖）。资产挂 `/api/` 下且
   `web/cx.js` 统一用 fetch 拿文本注入（不插相对 src 标签）——远程中继模式下
   `/api/` 前缀被 remote-boot 的 fetch 劫持自动走隧道，组件在远程同样可用。
@@ -2036,7 +2075,7 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   插槽注册」或「往自己的挂载容器 append（或 prepend）」表达（侧栏入口 `.actions`
   末尾、底部插槽 `JX.slot('sidebar.foot')` 等），不得按「插在某个按钮旁边」
   定位——锚定别人＝把自己的排序耦合进别人的 DOM，别人换位或下线时组件按钮
-  被动搬家、掉进兜底路径（todo-scheduler 曾锚定长期助理入口，2026-11-05 入口
+  被动搬家、掉进兜底路径（todo-scheduler 曾锚定 AI 助理主管入口，2026-11-05 入口
   换位即暴露，已改 `.actions` 末尾独立挂载；市场/企业小程序组件 2026-11-06 起
   改走底部插槽，不再各自拼按钮和排序）。
 - **宿主半边可以落在主程序里**：组件本身是纯浏览器半边，但它掌管的功能若需要
@@ -2080,7 +2119,7 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   ERP 接口的 `records` 等一律不认）：钩子就是"跑命令、读结果"，输出整理成什么格式是用户
   自己的事，命令里自己转（2026-12-04 用户口径）→ 调度器按关键词条件过滤、按事件 id
   与 `hook.seen` 去重（有界 500，随任务落盘）→ **有新增才唤起 AI**：走 AI 任务同一套投递
-  （长期助理 / 新工作任务），消息＝【自动化钩子触发】+ 任务描述 + 事件清单（≤20 条、每条正文
+  （AI 助理主管 / 新工作任务），消息＝【自动化钩子触发】+ 任务描述 + 事件清单（≤20 条、每条正文
   ≤1500 字）；没新增什么都不做，不占模型。**首次检查只建基线**（记住现有记录、不唤起，免得
   刚配好被旧邮件轰炸）。**钩子只有"跑一条命令"这一种形态，代码里没有任何预置**：没有
   "监控邮件 / 监控 ERP"之类的预制来源、不按类型生成命令、不校验技能依赖——用户要监控什么，
@@ -2178,7 +2217,7 @@ worker 的 stdin/stdout 升级为带 id 的帧协议（req/event/decision/host/h
   设定）；两条能力在组件 manifest 的 `capabilities` 里声明（`modes` ＝五个
   执行模式，aux/assistant 不含），实现在 usermemory.go 的
   `userMemoryCapabilityQuery/Update` 经 `registerComponentCapability` 登记；
-  长期助理（assistant 模式）的环境快照里告知**整个记忆文件可读可改**——call_api 调
+  AI 助理主管（assistant 模式）的环境快照里告知**整个记忆文件可读可改**——call_api 调
   `GET/POST /api/user-memory`（按字段保存，未给出的字段保持不变；文件在助手
   数据目录内、受保护路径拦文件工具，接口是唯一通道）。**长度约束在写入入口**
   （1000 字/字段，rune 计）：设置页前端超长红字告知、按截断版提交（浏览器
@@ -2387,10 +2426,10 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `config.go` 的 `companyQuota` | **公司通道额度快照**（服务端随 `/announce`、`/provision` 的 `quota` 字段下发，客户端只存不算）：`sync.go` 的 `applyAnnounce` 与 `wizard.go` 的 `applyProvisionPayload` 写进 `Cfg.CompanyQuota`（`quotaEqual` 判变化才落盘）；`/api/models` 带 `companyQuota`（模型菜单里**公司通道那个分组头**上显示「剩余 N 积分」，悬停看明细）、`/api/config` 的公司通道带 `quota`（设置页公司通道**卡片头**的额度 chip + 展开后的明细与「刷新额度」）；设置页「刷新额度」走 `POST /api/company-sync`——复用 `companySyncOnce` 重拉一轮公告，**不为额度另开查询接口**（new-api 的 AI 接口没有余额端点，额度只能由服务端代读并随公告下发）。**RemainPoints/UsedPoints 是指针**（2026-12-13）：nil＝服务端取不到余额（前端显示「余额暂时取不到」+ quotaError 原因，绝不显示 0——裸 int64 时代缺字段被解码成 0，重连一轮就把「剩余 0 积分」盖在真余额上），指向 0＝真的用完 || `llm.go` | OpenAI 兼容流式客户端（SSE 解析、工具调用增量聚合）+ mock 演示模型；`StreamChat` 是全部协议的统一入口（按 `LLMTarget.Protocol` 分发，主备地址故障转移/断开器登记/错误整理三协议共用） |
 | `llmproto.go` | **渠道协议扩展**：`llmProtocol`（端点路径+鉴权头+请求转换+SSE 解析）三个实现——OpenAI 兼容 chat/completions（原行为原样）、Anthropic 原生 /v1/messages、OpenAI Responses /v1/responses。统一 Message/ToolCall 与协议格式互转（system 提取、tool_use/tool_result、function_call/function_call_output、图片 data URL）、思考档位映射（Anthropic budget_tokens：low 2k/enabled·medium 6k/high 12k/max 24k，max_tokens 不足自动抬升；Responses effort：low/medium 原样、high·max→high、enabled/disabled 不干预）、usage 归一（Anthropic 的 cache_read/cache_creation 映入 Usage 缓存字段）。看护测试 llmproto_test.go（转换/SSE/工具往返/mock 网关端到端/既有渠道报文回归） |
 | `contextengine.go` | 上下文引擎：请求材料的唯一组装者 + 上下文事件总线。系统提示词（可被 `data/prompts/<mode>.md` 引用文件覆盖，引用文件附内容 hash 标记来源；版本号不进提示词——随发版变化会白白打断前缀缓存）、环境快照、工具目录、历史视图、视觉内联经 `Assemble` 成包（确定性：同一状态逐字节一致——前缀缓存命中的根基，有测试看护），token 估算与前缀指纹随包产出；每轮开轮的 prompt 展示快照行经 `OpenRound` 落库；需把上下文发给模型的侧路调用（模型摘要）由 `CallSummarizer` 拼装并发送（留痕 audit scope=summarize，不进请求环形缓存）；权限/模型/思考档位/计划目标/工作区/远程挂载等配置变更经 `Notify` 落时间线（audit type=ctx，含前后值）；技能增减由环境快照 diff 在尾部留痕，同一事实不重复记账 |
-| `agent.go` | 主循环：每步经上下文引擎取包 → 流式请求 → 执行工具 → 回填（只做编排，不亲手拼装——发给模型的内容一律来自引擎 Assembly）；`envPrompt` 生成运行环境快照（不含时间——时间走 context.go 的 timeAfter 派生通道） |
+| `agent.go` | 主循环：每步经上下文引擎取包 → 流式请求 → 执行工具 → 回填（只做编排，不亲手拼装——发给模型的内容一律来自引擎 Assembly）；`envPrompt` 生成运行环境快照（不含时间——时间走 context.go 的 timeAfter 派生通道）；计划模式暂停名单 `planSuspendedTask` / `suspendedInPlan`（快速问答复用同一份；含 run_python/dispatch_sub/mcp_call_tool/git_sync 补漏）与快速问答轮次上限 `quickChatMaxToolRounds`（按轮计、第 4 轮提醒、满轮拒绝）也在本文件——工具目录不变、只拦调用 |
 | `perm.go` | 权限引擎：三档模式、授权凭证（签发/核销）、审批队列、受保护路径、危险命令拦截、沙箱内浏览器预拦（browserLaunchHit：非 full 档启动浏览器的命令执行前拦下并指路 browser_*，确定性失败路径的快速失败，不做组件开关） |
 | `plans.go` | 计划读取端点：从会话日志里取回 exit_plan_mode 的正文（右栏「计划」视图的数据源） |
-| `requestmgr.go` | 任务找经理协调（request_manager）：把求助整理成一条消息投进长期助理主对话（kind=aiuser、origin=help），**立即返回、不等答复**——经理空闲就落库并唤醒它跑一轮，忙则插话注入它正在执行的那一轮（AI 发话一律插话，与【派发回报】【待办任务派发】同一套投递）；经理侧**没有**专用回复工具，它用既有的 send_to_session / dispatch_task 处理。不建池、不加接口（消息本身即记录）；子对话调用被硬拦、计划模式暂停；启动自检 assertManagerChannel 看护「只有执行模式有」 |
+| `requestmgr.go` | 任务找经理协调（request_manager）：把求助整理成一条消息投进 AI 助理主管主对话（kind=aiuser、origin=help），**立即返回、不等答复**——经理空闲就落库并唤醒它跑一轮，忙则插话注入它正在执行的那一轮（AI 发话一律插话，与【派发回报】【待办任务派发】同一套投递）；经理侧**没有**专用回复工具，它用既有的 send_to_session / dispatch_task 处理。不建池、不加接口（消息本身即记录）；子对话调用被硬拦、计划模式暂停；启动自检 assertManagerChannel 看护「只有执行模式有」 |
 | `interact.go` | 模型↔用户交互工具（ask_user_question / enter·exit_plan_mode / update_goal）；**`background=true` 的异步分支见 `asyncask.go`**（不传＝本节这套同步语义，逐字节不变）；ask 提问限时（timeout_sec 设秒数，默认 300、钳 30-600、显式 0=不限时；分档准则在系统提示词「提问的分寸」段，状态公告在环境快照「提问等待」行；界面倒计时、悬停/触碰/按钮停表转不限时，超时视为放行）；久等声光提醒（默认开、240 秒、设置·常规可调：MessageBeep 叮声 + ask_alert 全屏闪烁，浮窗上 15 秒倒计时走完才 TTS 朗读；悬停/触碰/停表、或从任何入口打开对应计划页/浮窗（holdQuestion 也受理无时限的计划审批）连提醒一并作废，见 askAlertDue）；计划审批无时限且提交即落库，重启后由 resolvePersistedPlan 收口批准/修改/取消。**用户直接发话或点停止＝挂着的待审批计划一律作废**（2026-12-07，`voidPendingPlans`：普通等待者用哨兵 `ansUserSpoke` 唤醒、工具结果自带说明、本轮带着新话继续；后台计划与重启遗留的出「【…·已取消】」合成回执对——发消息时空闲落库/执行中插话或排队，停止时只落库不叫醒；「取消计划」按钮＝作废并停下本轮，`__ignore__` 分支此前是嵌在 `__approve__` 里的死代码） |
 | `interact_plan_test.go` | 计划审批的时限与持久化语义测试（跨重启挂待审批、批准/修改/忽略三分支、plan 无 TTL、ask 的 timeout_sec 与停表） |
 | `plan_void_test.go` | 「用户发话 / 停止 → 待审批计划作废」四组合测试（普通计划+插话含 HTTP 入口、后台计划+插话、普通/后台+停止、「取消计划」按钮、重启遗留的作废） |
@@ -2406,10 +2445,10 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `browser_host.go` | chromedp 浏览器宿主：有头独立窗口 + 网页形态的后台无头内嵌目标（ClickAt 走 `Input.dispatchMouseEvent`，TypeFocused 走 `Input.insertText`） |
 | `browser_panel_windows.go` | 桌面右栏原生浏览器面板：第二个 WebView2 控件 + 控件级官方 CDP 通道 + 矩形同步（ClickAt/TypeFocused 同样走控件 CDP 真实鼠标/输入事件） |
 | `tool_browser.go` | browser_* 九件工具（形态无关，作用于 browserTarget）：browser_click 支持 CSS 选择器或 x/y 视口 CSS 坐标（clicks=2 双击）+ upload_files；browser_type 支持 selector 或省略=输入当前聚焦元素；browser_screenshot 回执给出「视口 CSS 宽高/图片宽高」供坐标换算；描述里写明 canvas 智能表格「截图→坐标双击→聚焦输入」流程 |
-| `assistant.go` | 长期助理总控：编排工具 + 会话压缩摘要（建会话/模型选择走 sessioncreate.go 的 service） |
+| `assistant.go` | AI 助理主管总控：编排工具 + 会话压缩摘要（建会话/模型选择走 sessioncreate.go 的 service） |
 | `callapi.go` | call_api 通用直通工具（仅 assistant 模式注入）：路由元数据注册表（server.go apiRoute 注册即元数据，AI 可调接口目录是注册的副产品）+ 进程内直调执行器（httptest Recorder 打到与前端同一 mux）+ 最低权限档标注与危险接口审批（调用时按会话档位校验）；完整目录渲染进 call_api 工具定义（含档位与 ⚠ 标记，进程内缓存） |
-| `sessioncreate.go` | 建会话/改权限的 service 单源：createSession（HTTP 人工建会话、dispatch_task、dispatch_sub 三入口共用：模式/权限默认、能力默认、分支克隆、历史继承（失败回滚）、skill-create 演示材料兜底）+ applyPermissionChange（权限档落装与能力联动，人工 PATCH 与 send_to_session 共用） |
-| `assistant_versions.go` | 长期助理主对话的「版本」：每一版就是一个 assistant 顶层会话（会话 id/标题/工作目录/权限/模型各自独立），版本号落 sessdata、当前版本指针落 globaldata（**唯一口径 currentAssistant()**——设置页压缩/清空、待办转交、request_manager、前端入口都认它，不再按「最近更新的那个」猜）；新建一版从零开始、老版本原样保留，切换只动指针 |
+| `sessioncreate.go` | 建会话/改权限的 service 单源：createSession（HTTP 人工建会话、dispatch_task、dispatch_sub 三入口共用：模式/权限默认、能力默认、分支克隆（快速问答继承）、历史继承（失败回滚）、skill-create 演示材料兜底）+ applyPermissionChange（权限档落装与能力联动，人工 PATCH 与 send_to_session 共用） |
+| `assistant_versions.go` | AI 助理主管主对话的「版本」：每一版就是一个 assistant 顶层会话（会话 id/标题/工作目录/权限/模型各自独立），版本号落 sessdata、当前版本指针落 globaldata（**唯一口径 currentAssistant()**——设置页压缩/清空、待办转交、request_manager、前端入口都认它，不再按「最近更新的那个」猜）；新建一版从零开始、老版本原样保留，切换只动指针 |
 | `historytools.go` | 跨会话历史查询工具（search / read_session_messages） |
 | `context.go` | 上下文组装管线（环境快照**追加式**：首条整份、后续差分——纯新增发短补充、条目有减/换值发【移除】/【新增】中文标签变更清单（不用 +/- 记号：与条目行首 "- " 列表符撞车有歧义）、差分连续 5 条后完整重发一次校准（envRowRender 计数），已发送前缀绝不改写）+ 规则压缩 + 模型摘要 + 溢出兜底 + 压缩成功后无条件重发完整环境快照（resendEnvAfterCompact：基线被埋时保留区首条整份恢复，同文差分为空零冗余） |
 | `runtime.go` | 后台运行时：执行注册表、全局事件总线、派发执行体、中断恢复；待生效消息（插话/排队）与投递收口 `deliverToSession`/`NoKick`（用户侧消息）＋ `startToolReportRound`/`deliverToolReportNoKick`/`landToolPair`（**合成工具回执对**：后台回执以 assistant(tool_calls)+tool 两行 origin=toolreport 落库，函数名回显原工具；run_command/run_python 后台回报与后台询问/审批/计划回执共用，时机与派发回报同一套：忙则插话、流式中打断、闲则起轮/只落库。起轮的事件分发与用户消息轮同一套 `runEmitOf`——2026-11-19 修：只发订阅者不广播的话，后端拉起的轮（计划批准后续跑）在前端整段不可见、跑完才一次性出现；前端 exit_plan_mode 回执升格计划卡、其余按普通工具行折叠） |
@@ -2427,7 +2466,7 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `brand_sync.go` / `brand_sync_test.go` | 品牌下发客户端半边（服务端 jxaiserver brand.go → /announce.brand）：LOGO 与界面文字（侧栏/首页 hero/title）由服务端管理页统一配置，**客户端无配置入口**只消费；缓存于 `data/brand/`（brand.json + logo.png），渲染全程读本地（`/logo.png` 路由优先本地缓存图、`GET /api/brand` 出文字、前端 brand 事件刷新）；**LOGO 按 logoHash 比对只在该换时下载一次**（流量硬口径），nil（老服务端）不动本地，hash 空回退内置默认。**设置·关于页不参与品牌**（2026-11-19 用户口径：关于页是软件自身基础信息，名称写死软件正式名「坚祥数字助理」（exe/包名「AI数字助理」是打包名、互不跟随）、LOGO 走 `GET /logo-default.png` 只出内置默认图，applyBrandTexts 不覆盖） |
 | `migrations.go` / `migrations_test.go` | 迁移机制（Flyway 式）：版本化一次性任务 + 执行账本 `技能/.migrations.json`（id→执行时刻）。一次性动作（清理误发文件、目录搬家……）往 `appMigrations` 清单**尾部**追加条目，NewApp 启动时跑：执行过记账永不再跑，失败记日志不记账下次重试，不阻断启动。id 规范「日期.短名」；任务体尽力而为（小失败内部消化、返回 nil 即记账；SkillsDir 等基础设施错误才返回 error）。**账本必须与清理对象同域**：技能目录是程序目录域（开发版/隔离实例各有 dataDir 却共用一个技能目录），账本放数据目录会让每个新实例首跑重炒一遍（2026-11-09 事故：隔离实例重跑清理，删了市场正式安装的 4 个技能）；旧位置 `data/migrations.json` 只读合并、升级首跑自动搬进新账本。首个收编条目：泄漏技能清理与内置技能搬家（此前是「每次启动全量扫描、靠自身幂等」的散装自愈）。数据库 schema 迁移另有一套（store.go 的 migration，管 SQLite），两者各管各的域。**开发实例兜底闸 `JX_SKIP_MIGRATIONS`**：环境变量非空即整体跳过迁移（不读不写账本、不碰技能目录），开发启动脚本（并行/录屏演示/rebuild-engine/Electron）默认注入 =1，正式版不设、行为不变。**旧二进制归档警告（2026-11-14）**：曾存在于仓库根的 `jx-assistant.exe`（2026-11-05 12:45 版）与 `坚祥数字助理GO.exe.prev`（10-31 版）是**不含账本同域修复的旧逻辑二进制**，已归档至 `D:\智能体工作区\数字助理GO\obsolete\`（Windows 机器路径），**禁止再启动**——被配临时 dataDir 拉起会在技能目录重跑三条迁移并删技能（2026-11-12 promo 实证；启动脚本均已加二进制防旧自检） |
 | `market_publish.go` / `market_publish_test.go` / `market_publish_meta_test.go` / `market_publish_ref_test.go` | 市场·发布（**先装后传**，技能/组件/插件三类）：发布已装到本机的东西——技能（`技能/user/`）沿用 inspectSkillZip/rewriteSkillZip 校验链与元信息回退链（id 候选含中文→英文词表 `skillIDFromChinese`，词表只在 Go 一份），id/版本可表单改写；组件（仅用户组件，内置拒收）与 Claude 插件（claude-plugins 缓存根）的 id/版本锁定为包内清单值（manifest.json / plugin.json——市场条目 id 与安装键、已装判定全锚它们）且与市场在架同版本时拒收（内容有变化必须升号），打包剔除运行时产物/用户数据（`publishSkip*`：webview2-profile、node_modules、`__pycache__`、history、config.json 凭据、日志等，剔除清单回显前端）；流式转发服务端用户端点 `/api/market/publish`，服务端开审核时的 pending+message 原样透传（弹「等待管理员审核」）；`GET /api/market/publish-meta?type=…` 给弹层预填；下架走 `/api/market/unpublish`——**归属校验与「挪进服务端回收站」都在服务端**，客户端只发消息（本地姓名比对只是按钮显隐的 UX） |
-| `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：长期助理/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）；**定时一次的任务执行成功即自动归档进「已完成」（AutoDone 标记来源、可重新打开；失败与重复类/手动待办不自动）** / 模型工具 |
+| `todo.go` / `todotools.go` | 待办·定时·自动化（组件 `todo-scheduler` 的宿主半边）：清单、调度、三类执行（AI 任务可选执行目标：AI 助理主管/新工作任务，后者走 `createSession` 单源建会话；程序任务跑命令；**自动化钩子**跑用户自己写的检查命令→解析 stdout 事件→条件→去重→有新增才走 AI 任务同一套投递，首次检查只建基线，代码里无任何预制来源）；**定时一次的任务执行成功即自动归档进「已完成」（AutoDone 标记来源、可重新打开；失败与重复类/手动待办不自动）** / 模型工具 |
 | `gitpanel.go`（+`gitpanel_windows.go`/`_other.go`） | Git 面板（组件 `git-panel` 的宿主半边）：仓库扫描、porcelain/图谱/分支解析、暂存/提交（白名单 argv 直调 git，永不过 shell） |
 | `gittools.go` | git_sync 模型工具（组件 `git-panel`）：与面板共用 gitSync 执行缝的宿主通道远程同步，绕开沙箱内远程 git 必败的限制（背景与实测见《Git远程同步工具-改动说明.md》） |
 | `server.go` | 路由、聊天 SSE、全局事件流、压缩接口、插件注入、内嵌前端 |
@@ -2500,8 +2539,8 @@ mcpHost 接口注入：插件侧 ccPluginHost 做 ${CLAUDE_PLUGIN_ROOT} 等替�
 | `POST /api/sessions/{id}/pending` | 排队坞操作：`{id, action:'remove'\|'steer'}`（移出队列 / 提前为插话）、`{id, action:'move', before:锚点id\|空=队尾}`（拖拽排序，只动排队队列顺序）、`{action:'pause'\|'resume'}`（队列级暂停/继续，不需要 id；恢复时空闲且有排队消息顺手拉起执行）；前端「编辑排队/插话消息」＝ `remove` 后把原文回填输入框草稿，复用 remove，无新 action |
 | `POST /api/sessions/{id}/compact` | 手动压缩：rule 模式同步折叠即回；llm 模式同步预检后转后台摘要（202 `{async:true}`，完成/失败经 session_updated 广播，重复点火 409） |
 | `POST /api/sessions/{id}/autocompact` | 提前自动压缩：按压缩方式选路（llm 后台摘要 / rule 同步折叠+摘要兜底），点火不受阈值挡 |
-| `GET /api/assistant/versions` | 长期助理主对话的版本清单（`{current, versions:[{sessionId,version,messages,updatedAt,running,current}]}`；当前版本指针存库，前端入口与设置页都按它走，见 assistant_versions.go） |
-| `POST /api/assistant/versions/new` | 新建一版长期助理主对话（从零开始聊，沿用当前版本的工作目录/权限/模型等设置；老版本历史、快照、交付原样保留） |
+| `GET /api/assistant/versions` | AI 助理主管主对话的版本清单（`{current, versions:[{sessionId,version,messages,updatedAt,running,current}]}`；当前版本指针存库，前端入口与设置页都按它走，见 assistant_versions.go） |
+| `POST /api/assistant/versions/new` | 新建一版 AI 助理主管主对话（从零开始聊，沿用当前版本的工作目录/权限/模型等设置；老版本历史、快照、交付原样保留） |
 | `POST /api/assistant/versions/switch` | 切换当前版本（`{sessionId}`）：只动指针，两边数据都不碰；切完主对话区显示那一版的历史 |
 | `POST /api/assistant/compact` `/clear` | 对**当前这一版**压缩 / 清空历史（clear 已不在设置页露出——那里换成了「新建一版」，接口保留给彻底重置本版历史用） |
 | `POST /api/sessions/{id}/remote` | 设置/解除会话的 SSH 远程工作区（`{remote:{…}}` 或 `{clear:true}`） |

@@ -1,8 +1,8 @@
 {
   "id": "user-memory",
   "name": "AI 记忆与拟人化",
-  "version": "1.2.0",
-  "description": "用户称呼、身份与喜好、AI 助理名字与身份的长期记忆：设置 → AI 记忆与拟人化 独立设置页维护，内容注入各会话的环境提示词（组件关闭即移除）；任务对话经 component_call 调本组件的 memory_query / memory_update 能力读写记忆段，长期助理可经 call_api 读写整个记忆文件。附带 AI 对话气泡颜色选择。全部内容存一个 md 文档（data/user-memory.md），完整保存可手工编辑。",
+  "version": "1.2.1",
+  "description": "用户称呼、身份与喜好、AI 助理名字与身份的长期记忆：设置 → AI 记忆与拟人化 独立设置页维护，内容注入各会话的环境提示词（组件关闭即移除）；任务对话经 component_call 调本组件的 memory_query / memory_update 能力读写记忆段，AI 助理主管可经 call_api 读写整个记忆文件。附带 AI 对话气泡颜色选择。全部内容存一个 md 文档（data/user-memory.md），完整保存可手工编辑。",
   "client": {
     "js": "client.js"
   },

@@ -148,7 +148,7 @@ manifest 顶层声明 `workers` 数组，主程序通用桥按声明拉起子进
   | `name` | 能力名，组件内唯一（`component_call` 的 `capability` 参数） |
   | `description` | 一句中文，进环境快照的「组件能力」块——模型据此挑能力，写清**干什么**而不是怎么实现 |
   | `parameters` | 参数 JSON Schema；只有 `properties` 的键与 `description` 会压成一行提示进能力行（宿主不对复杂 schema 建模，参数语义归组件实现）；缺省＝无参数 |
-  | `modes` | 可用模式白名单，**空＝全部模式**。沿用原专用工具的门控口径：只读答疑（aux）、长期助理（assistant）通常不声明 |
+  | `modes` | 可用模式白名单，**空＝全部模式**。沿用原专用工具的门控口径：只读答疑（aux）、AI 助理主管（assistant）通常不声明 |
   | `writes` | 写入型标记：计划模式下暂停（报错指路，与 write/edit 同理）；只读能力不受影响 |
 
 - **实现**：宿主注册表。组件后端代码在主程序里（B/C 形态都行——B 形态就是

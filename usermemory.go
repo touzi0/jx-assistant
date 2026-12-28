@@ -13,7 +13,7 @@ package main
 //     （查询全部字段）与 memory_update（只能更新「用户身份与喜好」记忆段——
 //     称呼与 AI 名字/身份是用户的自我设定，模型只读），能力声明在组件的
 //     manifest.json 里、实现在本文件（componentcall.go 是分发与白名单）；
-//     长期助理（assistant 模式）在环境提示词里被告知
+//     AI 助理主管（assistant 模式）在环境提示词里被告知
 //     整个记忆文件可读可改，走 call_api 的 GET/POST /api/user-memory——
 //     文件在助手数据目录内，文件工具被受保护路径拦下，接口是唯一通道；
 //   - 长度约束（1000 字/字段，rune 计）在写入入口把关而非存储层：设置页
@@ -265,14 +265,14 @@ func renderUserMemoryDoc(d UserMemoryData) string {
 // ---------- 环境提示词块（agent.go envPrompt 调用；不进系统提示词/工具定义） ----------
 
 // userMemoryEnvBlock 渲染注入各会话环境快照的记忆块：**组件在本会话启用就出块**，
-// 块里永远有「记忆维护」这一条（组件提供的读写入口：长期助理走 call_api 的
+// 块里永远有「记忆维护」这一条（组件提供的读写入口：AI 助理主管走 call_api 的
 // /api/user-memory，普通对话走 component_call 的记忆能力）；四个字段有内容才出
 // 对应的内容条目，全空时只有维护条目、不写占位内容（没填就不注入）。
 // 为什么必须「启用即出块」：开关状态得成为快照条目，关组件时差分引擎才有东西
 // 可减、下轮注入才收得到【移除】变更清单。2026-11-09 排障：此前以「任一字段有
 // 内容」为出现条件，全局记忆全空（首装/清空后即是）快照里从来没有这一块，关组件
 // 后快照逐字节不变、不落新 env 行，模型只看到工具目录变更、看不到环境变化；空
-// 记忆时长期助理也不知道有记忆维护通道可写。
+// 记忆时 AI 助理主管也不知道有记忆维护通道可写。
 // 内容变化（设置页/工具/经理改动）经环境快照差分送达全部会话。颜色是前端设置
 // 不进提示词。多行字段压成单行（快照条目行语义，差分按行精确）；md 文件存完整
 // 内容（写入入口把关长度），注入侧对超长字段截断到 1000 字加尾注——手工编辑
@@ -304,7 +304,7 @@ func (a *App) userMemoryEnvBlock(sess *SessionMeta) string {
 	// 靠下面的「记忆维护」条目撑起块的语义：组件提供的读写入口与开关状态）
 	switch sess.Mode {
 	case "assistant":
-		b.WriteString("- 记忆维护（长期助理专属）：整个记忆文件可读可改——call_api 调 GET /api/user-memory 读取、POST /api/user-memory 按字段保存（userName/userMemory/aiName/aiIdentity/bubbleColor，各上限 1000 字，超长会整单报错、不会静默截断；未给出的字段保持不变）" + userMemoryScopeNote(sessionScoped) + "。文件位于 " + filepath.ToSlash(a.userMemoryPath()) + "（助手数据目录内，文件工具被受保护路径拦截，读写一律走 call_api）。改动自下一轮起注入全部会话的环境提示词，请保持字段本意、谨慎修改；记忆为空也照此读写（不要自己编造用户信息）\n")
+		b.WriteString("- 记忆维护（AI 助理主管专属）：整个记忆文件可读可改——call_api 调 GET /api/user-memory 读取、POST /api/user-memory 按字段保存（userName/userMemory/aiName/aiIdentity/bubbleColor，各上限 1000 字，超长会整单报错、不会静默截断；未给出的字段保持不变）" + userMemoryScopeNote(sessionScoped) + "。文件位于 " + filepath.ToSlash(a.userMemoryPath()) + "（助手数据目录内，文件工具被受保护路径拦截，读写一律走 call_api）。改动自下一轮起注入全部会话的环境提示词，请保持字段本意、谨慎修改；记忆为空也照此读写（不要自己编造用户信息）\n")
 	case "aux":
 		b.WriteString("- 记忆维护：记忆内容由用户在 设置 → AI 记忆与拟人化 维护（本会话为只读答疑，没有记忆读写能力）\n")
 	default:
@@ -337,7 +337,7 @@ func oneLine(s string) string {
 	return strings.TrimSpace(strings.NewReplacer("\r\n", "；", "\n", "；", "\r", "").Replace(s))
 }
 
-// ---------- HTTP（前端设置页 + 长期助理 call_api 共用） ----------
+// ---------- HTTP（前端设置页 + AI 助理主管 call_api 共用） ----------
 
 // userMemoryReqSession 请求的会话语境：?s=<会话id> 带 s 时返回（会话视角的
 // 读写）；不带 s＝全局（设置浮窗、经理 call_api）。空 ID 安全回落全局。

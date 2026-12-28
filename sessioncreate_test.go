@@ -2,7 +2,7 @@ package main
 
 // createSession / applyPermissionChange 的验收测试（service 单源）：
 //  1. 默认值口径与原 handleCreateSession 一致（模式未知退 task、权限默认
-//     workspace-write（创建技能/长期助理主对话 full）、Tools 缺席补默认、
+//     workspace-write（创建技能/AI 助理主管主对话 full）、Tools 缺席补默认、
 //     完全访问捆绑能力）；
 //  2. 分支克隆：字段照抄父会话、Origin=human、标题默认、计划/目标重置、
 //     历史复制到子对话；
@@ -44,13 +44,13 @@ func TestCreateSessionDefaults(t *testing.T) {
 	if m2.Permission != permFull || len(m2.Tools) == 0 {
 		t.Fatalf("创建技能应默认完全访问并捆绑能力: %+v", m2)
 	}
-	// 长期助理主对话默认完全访问 + 捆绑能力（新装机首启建的会话）
-	m2b, err := a.createSession(createSessionParams{Mode: "assistant", Title: "长期助理主对话"})
+	// AI 助理主管主对话默认完全访问 + 捆绑能力（新装机首启建的会话）
+	m2b, err := a.createSession(createSessionParams{Mode: "assistant", Title: "AI 助理主管主对话"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m2b.Permission != permFull || len(m2b.Tools) == 0 {
-		t.Fatalf("长期助理主对话应默认完全访问并捆绑能力: %+v", m2b)
+		t.Fatalf("AI 助理主管主对话应默认完全访问并捆绑能力: %+v", m2b)
 	}
 	// 显式传空 tools = 用户主动取消勾选：不补默认
 	m3, err := a.createSession(createSessionParams{Mode: "task", Tools: []string{}})
@@ -77,6 +77,7 @@ func TestCreateSessionCloneFromParent(t *testing.T) {
 	main.Provider, main.Model = "zhipu", "glm-5.3"
 	main.Thinking = "high"
 	main.Tools = []string{capBrowser}
+	main.QuickChat = true // 快速问答不继承：克隆分支必须重置（下方断言）
 	if err := a.Store.SaveMeta(main); err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +93,8 @@ func TestCreateSessionCloneFromParent(t *testing.T) {
 	if strings.Join(m.Tools, ",") != capBrowser {
 		t.Fatalf("克隆应照抄能力开关（默认项合并幂等不重复）: %+v", m.Tools)
 	}
-	if m.Origin != "human" || m.Title != "子对话" || m.PlanMode || m.GoalMode {
-		t.Fatalf("克隆应 Origin=human、标题默认、计划/目标重置: %+v", m)
+	if m.Origin != "human" || m.Title != "子对话" || m.PlanMode || m.GoalMode || m.QuickChat {
+		t.Fatalf("克隆应 Origin=human、标题默认、计划/目标/快速问答重置: %+v", m)
 	}
 	rows, err := a.Store.RawMessagesAll(m.ID)
 	if err != nil || len(rows) == 0 {

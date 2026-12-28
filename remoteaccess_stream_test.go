@@ -75,7 +75,7 @@ func TestBridgeCoreSSEStreamsLive(t *testing.T) {
 			Method:  "GET",
 			Path:    "/api/events",
 			Headers: map[string]string{"x-p2p-gzip": "1"}, // 声明可解压：排除逻辑必须顶得住
-		}, send)
+		}, send, "")
 	}()
 
 	// 第一条事件必须在服务端发出第二帧之前到达
@@ -157,7 +157,7 @@ func TestBridgeCoreJSONStillGzipped(t *testing.T) {
 		Method:  "GET",
 		Path:    "/api/x",
 		Headers: map[string]string{"x-p2p-gzip": "1"},
-	}, send)
+	}, send, "")
 
 	var head map[string]any
 	var raw []byte
@@ -222,7 +222,7 @@ func TestBridgeCoreHeadLen(t *testing.T) {
 		}
 		bridgeCore(context.Background(), ts.Client(), bridgePortFromURL(t, ts.URL), relayReqFrame{
 			T: "req", ID: "l1", Method: "GET", Path: path,
-		}, send)
+		}, send, "")
 		for _, f := range frames {
 			if f["t"] == "head" {
 				return f

@@ -38,7 +38,7 @@ func TestCallAPICatalogFull(t *testing.T) {
 
 	// 各档接口齐全：只读 / 读写 / 完全访问 / 危险各至少一条
 	for _, want := range []string{"GET /api/status", "POST /api/sessions [", "POST /api/config [", "DELETE /api/sessions/{id} [",
-		// 组件（内置/用户两档）与插件的清单与开关：长期助理要能查能开关（含会话级覆盖）
+		// 组件（内置/用户两档）与插件的清单与开关：AI 助理主管要能查能开关（含会话级覆盖）
 		"GET /api/components [", "POST /api/components [", "GET /api/plugins [", "POST /api/plugins ["} {
 		if !strings.Contains(cat, want) {
 			t.Fatalf("完整目录应含 %s：\n%s", want, cat)
@@ -305,7 +305,7 @@ func resolveFirstApproval(t *testing.T, a *App, approved bool) {
 func TestCallAPIToolRegistrationAndEnv(t *testing.T) {
 	a, _ := newDispatchTestApp(t)
 	if !toolNames(t, a, "assistant")["call_api"] {
-		t.Fatal("长期助理应有 call_api")
+		t.Fatal("AI 助理主管应有 call_api")
 	}
 	// 其余模式一律不注入（范围收窄：界面级接口操作归总控编排）
 	for _, mode := range []string{"task", "office", "coding", "beginner-coding", "skill-create", "aux"} {

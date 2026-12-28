@@ -1781,9 +1781,9 @@ $('btn-wizard-rerun').onclick = async () => {
 $('btn-settings').onclick = openSettings;
 $('set-save').onclick = saveSettings;
 
-/* ---------- 对话历史与压缩：长期助理主对话的版本 ----------
+/* ---------- 对话历史与压缩：AI 助理主管主对话的版本 ----------
    主对话不再靠「清空」删历史来重新开始，而是「换版本」：新建一版＝从零开始的
-   新的长期助理，老版本的历史、文件快照、交付记录原样留在它自己名下，随时选回去
+   新的 AI 助理主管，老版本的历史、文件快照、交付记录原样留在它自己名下，随时选回去
    接着聊。当前是哪一版由**服务端**记在库里（/api/assistant/versions），前端只照
    它显示与切换——绝不自己按更新时间挑，否则切回老版聊一句就把它顶成「最新」，
    压缩/定时任务转交/入口各取各的、版本当场错位。
@@ -1812,8 +1812,8 @@ function assistantOpsState(msg) {
 }
 
 $('btn-assistant-new').onclick = async () => {
-  if (!(await confirmCenter('新建一版「跟长期助理对话」？\n' +
-      '新的一版是一个全新的长期助理，从零开始聊，工作目录、权限、模型等设置沿用当前这一版。\n' +
+  if (!(await confirmCenter('新建一版「AI 助理主管」？\n' +
+      '新的一版是一个全新的 AI 助理主管，从零开始聊，工作目录、权限、模型等设置沿用当前这一版。\n' +
       '当前这一版的历史、文件快照与交付记录都原样保留，随时可以在上面选回来。'))) return;
   const btn = $('btn-assistant-new');
   const orig = btn.textContent;
@@ -1821,7 +1821,7 @@ $('btn-assistant-new').onclick = async () => {
   btn.textContent = '新建中…';
   try {
     const r = await api('/api/assistant/versions/new', { method: 'POST' });
-    assistantOpsState('已新建第 ' + r.version + ' 版，现在是全新的长期助理；上一版原样保留，可在上面的下拉里选回来。');
+    assistantOpsState('已新建第 ' + r.version + ' 版，现在是全新的 AI 助理主管；上一版原样保留，可在上面的下拉里选回来。');
     await refreshAssistantOps();
   } catch (e) {
     alert('新建失败：' + e.message);
@@ -1832,7 +1832,7 @@ $('btn-assistant-new').onclick = async () => {
 };
 
 $('btn-assistant-compact').onclick = async () => {
-  if (!(await confirmCenter('立即压缩「跟长期助理对话」的当前这一版？\n较早期的历史会被整理成一份摘要放进对话；原始消息永久保留、可随时查回。'))) return;
+  if (!(await confirmCenter('立即压缩「AI 助理主管」的当前这一版？\n较早期的历史会被整理成一份摘要放进对话；原始消息永久保留、可随时查回。'))) return;
   const btn = $('btn-assistant-compact');
   const orig = btn.textContent;
   btn.disabled = true;

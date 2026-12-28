@@ -1,7 +1,7 @@
 package main
 
 // 桌面端「按本机路径登记上传」的公共实现。/api/upload 的 JSON {path} 路径
-// （handleUploadByPath）与长期助理派发的附件（dispatch_task 的 attachments）
+// （handleUploadByPath）与 AI 助理主管派发的附件（dispatch_task 的 attachments）
 // 走的是同一套动作——校验路径 → 判重去重或复制进 .jxai/uploads → 写 uploads
 // 表（deliver_file 的交付目标来源）→ 返回【文件上传】注记文本，由调用方拼进
 // 用户消息开头的「用户附件：」块，让模型知道文件在哪、能当交付目标。两个入口
@@ -235,10 +235,11 @@ func (a *App) registerUploadPath(sess *SessionMeta, p string) (*Upload, string, 
 		return nil, "", uploadPathErr(500, "%v", err)
 	}
 	// 图片附件：读原件入附件库（入库即体检——闸门铁律），注记尾部追加信封行
-	// ——支持视觉的模型在请求组装时随这条用户消息直接看到图片（不必再调
-	// read_image），纯文本模型由 inlineImagesForRequest 把信封换成「路径 +
-	// 看不了图」说明。失败静默降级为普通文件注记（read_image 兜底），上传本身
-	// 不受影响。信封 path 用原件路径：与注记口径一致（用户拖入/选择的位置）。
+	// ——用户消息落库时信封被拆成一对自动注入的 read_image 工具调用（见
+	// userimage.go）：图片走工具结果链路进上下文，支持视觉的模型直接看到图
+	// （不必再调 read_image），纯文本模型由 inlineImagesForRequest 把信封换成
+	// 「路径 + 看不了图」说明。失败静默降级为普通文件注记（read_image 兜底），
+	// 上传本身不受影响。信封 path 用原件路径：与注记口径一致（用户拖入/选择的位置）。
 	imgEnv := a.userImageEnvForUpload(abs, size)
 	// 原件就是工作区根下那个同名文件：不复制只登记（历史行为，交付语义不变）
 	dst := filepath.Join(ws, name)
@@ -311,7 +312,7 @@ func (a *App) userImageEnvForUpload(abs string, size int64) string {
 	if err != nil {
 		return ""
 	}
-	return "\n" + imageEnvelope(att, filepath.ToSlash(abs))
+	return "\n" + userUploadImageEnvelope(att, filepath.ToSlash(abs))
 }
 
 // landUploadNote 已删除：上传注记不再作为独立消息落库，一律随上传响应返回，

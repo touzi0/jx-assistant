@@ -26,7 +26,7 @@ func modeLabelOf(mode string) string {
 	case "task":
 		return "任务"
 	case "assistant":
-		return "长期助理"
+		return "AI 助理主管"
 	case "aux":
 		return "辅助对话"
 	case "office":
@@ -64,7 +64,8 @@ func expText(s string) string {
 // 历史系统注入通知的前缀清单。
 func isSysNote(text string) bool {
 	for _, p := range []string{"【派发回报】", "【系统中断】", "【执行中断】", "【文件上传】", "【文件回退】",
-		"【目标续跑】", "【派发子对话】", "【长期助理派发】", "【长期助理转达】",
+		"【目标续跑】", "【派发子对话】", "【AI 助理主管派发】", "【AI 助理主管转达】",
+		"【长期助理派发】", "【长期助理转达】",
 		"【数字助理派发】", "【数字助理转达】", "【待办任务派发｜", "【网页查看】", "<goal_round>"} {
 		if strings.HasPrefix(text, p) {
 			return true
@@ -112,7 +113,7 @@ func writeTimelineHeader(b *strings.Builder, a *App, m *SessionMeta, n int) {
 		"- 会话：" + m.ID + "（" + modeLabelOf(m.Mode) + "）",
 		"- 模型：" + m.Provider + "/" + m.Model,
 		"- 工作区：" + wsOr(a, m) + remoteSuffix(m),
-		"- 权限：" + permOf(m) + "｜计划模式：" + onOff(m.PlanMode) + "｜目标模式：" + onOff(m.GoalMode),
+		"- 权限：" + permOf(m) + "｜计划模式：" + onOff(m.PlanMode) + "｜目标模式：" + onOff(m.GoalMode) + "｜快速问答：" + onOff(m.QuickChat),
 		"- 创建：" + m.CreatedAt + "｜导出：" + now() + "｜原始记录：" + fmt.Sprint(n) + " 条",
 	}
 	if m.ParentID != "" {
@@ -318,6 +319,21 @@ func (st *timelineState) renderSummary(b *strings.Builder, m *StoredMessage) {
 }
 
 func (st *timelineState) renderAssistant(b *strings.Builder, m *StoredMessage) {
+	// 用户发图的自动注入调用对（origin=userimage）：不是模型输出，是后端在用户
+	// 发消息时把图片信封拆出来补的一对 read_image 调用+结果（图片走工具结果
+	// 链路进上下文），时间线如实标注，不写「模型输出」
+	if m.Origin == originUserImage {
+		names := []string{}
+		for _, tc := range m.ToolCalls {
+			names = append(names, tc.Function.Name)
+			st.callNames[tc.ID] = tc.Function.Name
+		}
+		tlLine(b, m.CreatedAt, "自动注入（用户发来的图片 → "+strings.Join(names, ",")+" 调用，与模型自己看图的工具路径一致）")
+		for _, tc := range m.ToolCalls {
+			b.WriteString("  - 工具调用 " + tc.Function.Name + " 参数：" + clipText(expText(tc.Function.Arguments), 300) + "\n")
+		}
+		return
+	}
 	parts := []string{}
 	if t := m.Text(); strings.TrimSpace(t) != "" {
 		parts = append(parts, "正文 "+fmt.Sprint(len([]rune(t)))+" 字")

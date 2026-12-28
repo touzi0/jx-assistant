@@ -273,10 +273,21 @@ func (a *App) resolveAsyncAsk(id, answer string) error {
 			item.Status = asyncApproved
 			item.Answer = "通过"
 			modeNote := "本会话不在计划模式，模式保持不变"
+			changed := false
 			if base.PlanMode {
 				base.PlanMode = false
-				_ = a.Store.SaveMeta(base)
+				changed = true
 				modeNote = "本会话已退出计划模式"
+			}
+			if base.QuickChat {
+				// 快速问答里批准计划＝决定办事（2026-12-28 老板口述）：退出快速问答、
+				// 直接按计划办事——不进计划模式（「计划批准后的状态」）。
+				base.QuickChat = false
+				changed = true
+				modeNote = "已退出快速问答，直接按计划办事（不在计划模式）"
+			}
+			if changed {
+				_ = a.Store.SaveMeta(base)
 				a.broadcast(Event{Type: "session_updated", SessionID: sess.ID})
 			}
 			text = fmt.Sprintf("【后台计划·已通过】%s\n计划：%s\n结果：用户批准了这份计划（%s）。按它继续执行；执行中写文件与执行命令仍受当前权限模式约束。",
@@ -294,6 +305,15 @@ func (a *App) resolveAsyncAsk(id, answer string) error {
 			}
 			text = fmt.Sprintf("【后台计划·未通过】%s\n计划：%s\n结果：用户没有批准。用户意见：%s\n请据此修订（保留仍有效的部分），改完再提交。",
 				item.ID, planFirstLine(item.Plan), item.Answer)
+			if base.QuickChat {
+				// 快速问答里用户给了修改意见（2026-12-28 老板口述）：退出快速问答、
+				// 进入计划模式——在计划模式下按用户意见修订后重新提交审批。
+				base.QuickChat = false
+				base.PlanMode = true
+				_ = a.Store.SaveMeta(base)
+				a.broadcast(Event{Type: "session_updated", SessionID: sess.ID})
+				text += "\n（已退出快速问答并进入计划模式：按用户意见修订计划后，用 exit_plan_mode 重新提交审批。）"
+			}
 		}
 
 	default: // asyncKindAsk

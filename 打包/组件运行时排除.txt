@@ -6,3 +6,8 @@
 组件/voice/voicetype/asr.log
 组件/voice/voicetype/history.json
 组件/voice/voicetype/vt.log
+# im-bridge 用户数据（凭据/白名单/运行时记忆，本体在 data/im-bridge/）：
+# 组件目录里的遗留副本绝不进发行包（含明文凭据）
+组件/im-bridge/config.json
+组件/im-bridge/mappings.json
+组件/im-bridge/runtime.json

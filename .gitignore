@@ -58,6 +58,11 @@ android-poc/
 技能/user/
 # 用户组件区（市场/发行渠道单个安装：可开关可删除，不进打包、不上 git、不热更新）
 组件/user/
+# im-bridge 内置组件的用户数据（凭据/白名单/运行时记忆）：主程序数据目录外的
+# 遗留副本不入库（数据本体在 data/im-bridge/，data/ 已整体忽略）
+组件/im-bridge/config.json
+组件/im-bridge/mappings.json
+组件/im-bridge/runtime.json
 打包/清理清单.iss
 # 本地运行残留与构建/发布产物（不入库）：jx.db=实例运行数据库；*.exe.old/.new=静默更新换装接力残留
 jx.db

@@ -264,7 +264,7 @@ func (s *dcSession) bridge(d *webrtc.DataChannel, fr relayReqFrame) {
 	}()
 	bridgeCore(ctx, dcClient, s.app.listenPort, fr, func(v map[string]any) bool {
 		return s.send(d, v)
-	})
+	}, "")
 }
 
 // send 写一帧 JSON 文本；失败视作链路已死，整体收摊。

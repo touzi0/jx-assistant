@@ -26,7 +26,7 @@ async function loadStatus() {
     // 更新横幅：SSE 无回放，刚打开页面从 /api/status 恢复——有新版本（整包路）
     // 或主程序已静默交换待重启（分块路）都置顶提示
     if (st.update && (st.update.available || st.update.pendingRestart)) showUpdateBanner(st.update);
-    // 传输进度条同款恢复：页面打开时正好有分块热更/安装包在下载，进度条接着放
+    // 传输进度同款恢复：页面打开时正好有分块热更/安装包在下载，顶栏里的进度接着放
     if (st.transfer) showTransfer(st.transfer);
     // 「操作手机」能力芯片只在安卓端引擎上出现（桌面没有 device_*/adb_* 工具）
     if (!st.android) document.getElementById('perm-opt-device')?.classList.add('hidden');
@@ -264,9 +264,17 @@ async function jumpToMessage(sessionId, seq) {
   setTimeout(() => {
     const el = document.querySelector('[data-seq="' + seq + '"]');
     if (!el) return;
-    // 目标在折叠段/收起的过程行里：先展开再定位
-    const sec = el.closest ? el.closest('.tf-sec') : null;
-    if (sec) { setSecOpen(sec, true); if (sec.dataset.key) turnOpen[sec.dataset.key] = true; }
+    // 目标在折叠段/收起的过程行里：先展开再定位。折叠段现在可嵌套
+    // （office 整体折叠的大折叠条里还有每回合的折叠段），所有包住目标
+    // 的 .tf-sec 层都要展开，否则外层还藏着 scrollIntoView 定不到
+    let cur = el;
+    while (cur && cur.parentElement) {
+      const sec = cur.closest ? cur.closest('.tf-sec') : null;
+      if (!sec) break;
+      setSecOpen(sec, true);
+      if (sec.dataset.key) turnOpen[sec.dataset.key] = true;
+      cur = sec.parentElement;
+    }
     const row = el.closest ? el.closest('.proc-row') : null;
     if (row) setProcOpen(row, true);
     el.scrollIntoView({ block: 'center' });
@@ -713,7 +721,7 @@ async function restoreSession(s) {
 // 彻底删除工作目录：删除其名下全部会话记录、注销登记并拉黑（不碰磁盘文件夹）
 async function deleteWorkspace(ws) {
   const name = lsGet('jx.wsalias', {})[ws] || baseName(ws) || '默认工作区';
-  // 与回收站同口径：排除的只有「长期助理主对话本体」；子对话（含从长期助理克隆
+  // 与回收站同口径：排除的只有「AI 助理主管主对话本体」；子对话（含从 AI 助理主管克隆
   // 出来的 assistant 子对话）是这个目录里真实发生过的活动，随目录一起删。
   const targets = (state.sessions || []).filter((s) => !(s.mode === 'assistant' && !s.parentId) && wsOf(s) === ws);
   if (!(await confirmCenter(`彻底删除工作目录「${name}」及其 ${targets.length} 个对话？\n只从应用中移除记录，不会删除磁盘上的文件夹。默认工作区路径来自配置，删除后也不会再显示空目录，直到你重新添加它。\n此操作不可恢复。`))) return;
@@ -787,8 +795,8 @@ function renderBin(box) {
   // 随父整组恢复与清空（collectEmptyTargets 的连坐删除同口径）
   const keep = new Set(lsGet('jx.wskeep', []));
   const archivedIds = new Set((state.sessions || []).filter((x) => x.archived).map((x) => x.id));
-  // 排除的只有「长期助理主对话本体」（mode=assistant 且没有父）：按 mode 一刀切会
-  // 把子对话也滤掉，而子对话会继承父会话的 mode——从长期助理克隆出来的子对话
+  // 排除的只有「AI 助理主管主对话本体」（mode=assistant 且没有父）：按 mode 一刀切会
+  // 把子对话也滤掉，而子对话会继承父会话的 mode——从 AI 助理主管克隆出来的子对话
   // mode 也是 assistant，归档后既不在右栏下拉、又不进回收站，就彻底没了入口
   // （2026-11-16 事故：4 条会话因此失踪）。
   const all = (state.sessions || []).filter((s) =>
@@ -908,7 +916,7 @@ function sessionSortStamp(s) {
 
 // 计入排序键的会话：属于该目录的全部会话，含子对话 / 派生子任务——子会话创建时
 // 继承父会话的工作目录（assistant.go 的 dispatch_sub：ws := t.workspace()），它就是
-// 那个目录里真实发生过的活动，所以计。两类不计：长期助理主对话（全局总控会话，
+// 那个目录里真实发生过的活动，所以计。两类不计：AI 助理主管主对话（全局总控会话，
 // workspace 为空会折进默认工作区，它不隶属任何分组，计它等于让默认工作区凭一个列表里
 // 看不见的会话长期占顶）；已归档会话（用户已把它移出视线，同理不计）。
 function sessionCountsForWsOrder(s) {
@@ -1148,7 +1156,7 @@ JX.slot('sidebar.foot').add({
 });
 
 /* ---------- 左上角入口按钮：图标 hover 随机轻扭（三个按钮共用一套） ----------
-   鼠标进入任一入口按钮（新工作任务 / 长期助理主对话 / 待办与定时任务）时，图标朝随机
+   鼠标进入任一入口按钮（新工作任务 / AI 助理主管主对话 / 待办与定时任务）时，图标朝随机
    一侧轻扭一下再回正（幅度 5°~7°，末尾带一点反向回弹），动画结束自动回到直立；再次
    hover 能再扭一次，方向和幅度都重新随机。动画本身在 style.css 的 side-btn-wig。
    用事件委托挂在 .actions 上而不是逐个按钮绑：第三个按钮「待办与定时任务」是组件

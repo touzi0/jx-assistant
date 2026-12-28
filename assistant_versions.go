@@ -1,9 +1,9 @@
 package main
 
-// 长期助理主对话的「版本」模型（设置 · 对话历史与压缩）。
+// AI 助理主管主对话的「版本」模型（设置 · 对话历史与压缩）。
 //
 // 历史：以前想让助理「重新开始」只能「清空」——真删历史，旧对话、文件快照、
-// 交付记录一并没了。现在改成「换版本」：新建一版就是从零开始的全新长期助理，
+// 交付记录一并没了。现在改成「换版本」：新建一版就是从零开始的全新 AI 助理主管，
 // 老版本原样留着（历史、快照、交付、上传登记都在它自己名下），设置页里能一键
 // 切回去接着那条线聊。
 //
@@ -37,7 +37,7 @@ import (
 const (
 	assistantCurrentKey = "assistant.current" // globaldata 键：当前版本的会话 id
 	assistantVersionKey = "assistant.version" // sessdata 键：这一版的版本号（第一版=1）
-	assistantMainTitle  = "长期助理主对话"         // 主对话的会话标题（界面显示名另由前端映射成「跟长期助理对话」）
+	assistantMainTitle  = "AI 助理主管主对话"        // 主对话的会话标题（界面显示名另由前端映射成「AI 助理主管」；旧版本库里还存着旧标题「长期助理主对话」「数字助理主对话」）
 )
 
 // AssistantVersion 是设置页版本清单的一行：第几版、多少条消息、最后更新时间。
@@ -52,7 +52,7 @@ type AssistantVersion struct {
 	Current   bool   `json:"current"`
 }
 
-// isAssistantVersionSession 判定一个会话是不是「长期助理主对话的某一版」：
+// isAssistantVersionSession 判定一个会话是不是「AI 助理主管主对话的某一版」：
 // assistant 模式且是顶层会话（子对话另有自己的标题与生命周期，不算一版）。
 // 与前端 isAssistantMainSession 同一口径。
 func isAssistantVersionSession(m *SessionMeta) bool {
@@ -147,7 +147,7 @@ func (a *App) currentAssistantID() string {
 }
 
 // currentAssistant 取当前版本的会话。设置页的压缩/清空、待办转交、任务求助
-//（request_manager）、前端「跟长期助理对话」入口全都认它——这是「当前主对话是谁」
+//（request_manager）、前端「AI 助理主管」入口全都认它——这是「当前主对话是谁」
 // 的唯一口径。
 //
 // 没有版本时返回 nil：设置页的动作不该顺手建出一个空对话（要建的地方显式走
@@ -166,7 +166,7 @@ func (a *App) currentAssistant() *SessionMeta {
 	for _, m := range sessions {
 		if isAssistantVersionSession(m) && !m.Archived {
 			if err := a.setCurrentAssistant(m.ID); err != nil {
-				log.Printf("[长期助理] 落「当前版本」指针失败（会话 %s）：%v", m.ID, err)
+				log.Printf("[AI 助理主管] 落「当前版本」指针失败（会话 %s）：%v", m.ID, err)
 			}
 			return m
 		}
@@ -179,7 +179,7 @@ func (a *App) setCurrentAssistant(id string) error {
 	return a.Store.SetGlobalData(assistantCurrentKey, strings.TrimSpace(id))
 }
 
-// createAssistantVersion 新建一版长期助理（设置页「新建一版」）：历史从零开始，
+// createAssistantVersion 新建一版 AI 助理主管（设置页「新建一版」）：历史从零开始，
 // 但配置沿用当前版本（工作目录、权限、模型、思考档位、能力开关、远程挂载）——
 // 换版本只为「重新开始聊」，不该让用户把设置再设一遍。
 func (a *App) createAssistantVersion() (*AssistantVersion, error) {
@@ -217,7 +217,7 @@ func (a *App) createAssistantVersion() (*AssistantVersion, error) {
 		return nil, fmt.Errorf("切换当前版本失败：%w", err)
 	}
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 已新建长期助理第 %d 版（会话 %s），老版本原样保留", next, m.ID)
+	log.Printf("[设置] 已新建 AI 助理主管第 %d 版（会话 %s），老版本原样保留", next, m.ID)
 	return &AssistantVersion{
 		SessionID: m.ID, Version: next, Title: m.Title, Messages: 0,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, Current: true,
@@ -232,7 +232,7 @@ func (a *App) switchAssistantVersion(id string) (*AssistantVersion, error) {
 		return nil, errors.New("这一版不存在（可能已被删除）")
 	}
 	if !isAssistantVersionSession(m) {
-		return nil, errors.New("只能切到长期助理主对话的某一版")
+		return nil, errors.New("只能切到 AI 助理主管主对话的某一版")
 	}
 	if m.Archived {
 		return nil, errors.New("这一版已归档，先恢复再切过去")
@@ -241,7 +241,7 @@ func (a *App) switchAssistantVersion(id string) (*AssistantVersion, error) {
 		return nil, fmt.Errorf("切换当前版本失败：%w", err)
 	}
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 长期助理当前版本已切到会话 %s", m.ID)
+	log.Printf("[设置] AI 助理主管当前版本已切到会话 %s", m.ID)
 	// 版本号由 assistantVersions 统一补号/排序得出，切换响应也照它的口径回（避免两处口径）
 	versions, err := a.assistantVersions()
 	if err != nil {
@@ -256,7 +256,7 @@ func (a *App) switchAssistantVersion(id string) (*AssistantVersion, error) {
 }
 
 // handleAssistantVersions 版本清单 + 当前版本（设置 · 对话历史与压缩；
-// 前端「跟长期助理对话」入口也靠它拿当前版本 id，不再自己按更新时间猜）。
+// 前端「AI 助理主管」入口也靠它拿当前版本 id，不再自己按更新时间猜）。
 func (a *App) handleAssistantVersions(w http.ResponseWriter, r *http.Request) {
 	versions, err := a.assistantVersions()
 	if err != nil {
@@ -266,7 +266,7 @@ func (a *App) handleAssistantVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"current": a.currentAssistantID(), "versions": versions})
 }
 
-// handleAssistantVersionNew 新建一版（从零开始的长期助理，老版本原样保留）。
+// handleAssistantVersionNew 新建一版（从零开始的 AI 助理主管，老版本原样保留）。
 func (a *App) handleAssistantVersionNew(w http.ResponseWriter, r *http.Request) {
 	v, err := a.createAssistantVersion()
 	if err != nil {

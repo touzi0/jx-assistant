@@ -67,10 +67,10 @@ function resetEmpty() {
         '<img class="logo-img" src="/logo.png" alt="' + esc(window.brandName()) + '">' +
         '<h1>' + esc(window.brandHero()) + '</h1>' +
       '</div>' +
-      '<p class="home-sub">描述你想做的事，或直接在左上角点「跟长期助理对话」。</p>' +
+      '<p class="home-sub">描述你想做的事，或直接在左上角点「AI 助理主管」。</p>' +
       '<div id="home-composer"></div>' +
     '</div>';
-  $('sess-title').textContent = '长期助理';
+  $('sess-title').textContent = 'AI 助理主管';
   $('mode-badge').classList.add('hidden');
   rpClose();
   rpRestoreSession(''); // 回首页：右栏各视图的会话态统一清空（Git 仓库跟随、子对话、计划）
@@ -86,7 +86,7 @@ function resetEmpty() {
 /* ---------- 会话 ---------- */
 
 async function openAssistant() {
-  // 「跟长期助理对话」入口打开的是**当前版本**——哪一版由服务端记在库里
+  // 「AI 助理主管」入口打开的是**当前版本**——哪一版由服务端记在库里
   // （/api/assistant/versions，见 assistant_versions.go）。这里绝不能自己从
   // 会话列表里挑：多版本下「按更新时间取第一个」会把用户刚聊过的那一版当成
   // 当前版本，切回老版本聊一句就顶掉新版本。
@@ -150,7 +150,7 @@ async function openSession(id, opts) {
   // （refreshCurrent 等）都以目标为准，旧会话的晚到事件不可能再把界面顶回去
   const brief = (state.sessions || []).find((s) => s.id === id);
   if (brief && (!state.cur || state.cur.id !== id)) optimisticSwitch(mainView, brief);
-  if (brief && brief.mode === 'assistant' && dollState === 'done') setFace('idle'); // 打开长期助理对话＝完成提醒已读：徽章清、小人回待机
+  if (brief && brief.mode === 'assistant' && dollState === 'done') setFace('idle'); // 打开 AI 助理主管对话＝完成提醒已读：徽章清、小人回待机
   // 右栏切到目标对话自己的状态（开合/视图/各视图选择；没记忆＝默认收起+空态）。
   // 放在乐观切换之后：各视图的就位逻辑以 state.cur 为准，此刻它已是目标对话
   if (oldSid !== id) rpRestoreSession(id);
@@ -225,17 +225,17 @@ function applySessionChrome(view) {
   restoreQuoteLS(view); // 引用胶囊跟输入草稿一起换到目标会话（不残留上一个的）
 }
 
-// 长期助理主对话在界面上的显示名：会话标题是创建主对话时写进会话 meta 的
-// 「长期助理主对话」（2026-12-06 前的旧会话里存的是旧名「数字助理主对话」），界面统一显示「跟长期助理对话」（纯
-// 文本，与侧栏入口同款口径）。这里只做显示层映射——内部标识（mode=assistant）、
-// 库里存的标题、以及所有按 mode/parentId 分流的功能逻辑都不动，所以旧会话不必重
-// 开、不用改数据，打开即显示新名。
-const ASSISTANT_MAIN_TITLE = '跟长期助理对话';
-// 是否「长期助理主对话」本体（它名下的子对话有自己的标题，不套用这个名字）
+// AI 助理主管主对话在界面上的显示名：会话标题是创建主对话时写进会话 meta 的
+// 「AI 助理主管主对话」（旧会话库里还存着旧名「长期助理主对话」「数字助理主对话」），
+// 界面统一显示「AI 助理主管」（纯文本，与侧栏入口同款口径）。这里只做显示层映射——
+// 内部标识（mode=assistant）、库里存的标题、以及所有按 mode/parentId 分流的功能逻辑
+// 都不动，所以旧会话不必重开、不用改数据，打开即显示新名。
+const ASSISTANT_MAIN_TITLE = 'AI 助理主管';
+// 是否「AI 助理主管主对话」本体（它名下的子对话有自己的标题，不套用这个名字）
 function isAssistantMainSession(s) {
   return !!s && s.mode === 'assistant' && !s.parentId;
 }
-// 顶栏会话标题：长期助理主对话恒显示新名（纯文本，与侧栏入口同款），其余会话照
+// 顶栏会话标题：AI 助理主管主对话恒显示新名（纯文本，与侧栏入口同款），其余会话照
 // 原样显示自己的标题。空标题 = 刚建、还没发出第一条消息的新会话
 // （服务端起标题后就换成真标题）
 function applySessTitle(s) {
@@ -246,11 +246,11 @@ function applySessTitle(s) {
 
 // 顶栏标题与模式徽标（主对话区；乐观阶段与数据落地共用）
 function applyTopbar() {
-  // 标题：长期助理主对话恒显示新名，其余会话显示自己的标题（见 applySessTitle）
+  // 标题：AI 助理主管主对话恒显示新名，其余会话显示自己的标题（见 applySessTitle）
   applySessTitle(state.cur);
   const badge = $('mode-badge');
   // 模式徽标；挂在主对话下的子对话再标出来历（它可能是 task/office/coding/aux 任一模式）
-  const modeLabel = state.cur.mode === 'assistant' ? '长期助理'
+  const modeLabel = state.cur.mode === 'assistant' ? 'AI 助理主管'
     : state.cur.mode === 'aux' ? '辅助对话'
     : CHAT_MODES.some((m) => m.v === state.cur.mode) ? chatModeOf(state.cur.mode).label : '';
   const badgeLabel = state.cur.parentId ? (modeLabel ? modeLabel + ' · 子对话' : '子对话') : modeLabel;
@@ -598,10 +598,15 @@ async function loadSessionDetail(view, id, tok, opts) {
     return;
   }
   if (view === mainView) {
-    // 计划/目标二选一：旧数据可能两个都开着，收敛为只留计划并落库
+    // 计划/目标/快速问答三选一：脏数据（API 直调等）可能同时开着，收敛为只留
+    // 计划/目标（快速问答让位），并把修掉的字段落库
     if (st.cur.planMode && st.cur.goalMode) {
       st.cur.goalMode = false;
       api('/api/sessions/' + id, { method: 'PATCH', body: JSON.stringify({ goalMode: false }) }).catch(() => {});
+    }
+    if (st.cur.quickChat && (st.cur.planMode || st.cur.goalMode)) {
+      st.cur.quickChat = false;
+      api('/api/sessions/' + id, { method: 'PATCH', body: JSON.stringify({ quickChat: false }) }).catch(() => {});
     }
   } else {
     st.streamText = '';
@@ -652,7 +657,8 @@ const LONG_TEXT_CHARS = 100;
 function isSysNote(txt) {
   return txt.startsWith('【派发回报】') || txt.startsWith('【系统中断】') || txt.startsWith('【执行中断】') ||
     txt.startsWith('【文件上传】') || txt.startsWith('【演示记录】') || txt.startsWith('【文件回退】') || txt.startsWith('【目标续跑】') ||
-    txt.startsWith('【派发子对话】') || txt.startsWith('【长期助理派发】') || txt.startsWith('【长期助理转达】') ||
+    txt.startsWith('【派发子对话】') || txt.startsWith('【AI 助理主管派发】') || txt.startsWith('【AI 助理主管转达】') ||
+    txt.startsWith('【长期助理派发】') || txt.startsWith('【长期助理转达】') || // 2026-12-22 前缀改名前的旧库行
     txt.startsWith('【数字助理派发】') || txt.startsWith('【数字助理转达】') || // 2026-12-06 前缀改名前的旧库行
     txt.startsWith('【待办任务派发｜') || txt.startsWith('<goal_round>') || txt.startsWith('【交付完成】') || txt.startsWith('【交付结果】');
 }
@@ -1253,7 +1259,7 @@ function inheritBlock(turns, items, sid, mark) {
   turns.forEach((turn, ti) => {
     if (turn.sysHead) body.appendChild(sysHeadRow(turn.sysHead, turn.sysHeadSeq));
     if (turn.headTools) body.appendChild(toolsRow(turn.headTools, turn.headToolsSeq));
-    if (turn.userMsg) body.appendChild(userBubble(turn.userMsg, viewOf(sid)));
+    if (turn.userMsg) body.appendChild(userBubble(turn.userMsg, viewOf(sid), turn.userImgs));
     renderTurnProcess(body, turn, key + ':' + ti);
   });
   const open = turnOpen[key] === true;
@@ -1351,6 +1357,24 @@ const ROW_ITEM_BUILDERS = {
     }
     if (m.role !== 'assistant') return; // tool 行经 resultOf 配对进工具条目，不单列
     st.ensure();
+    // 用户消息里图片的自动注入调用对（origin=userimage：用户发消息时后端把图片
+    // 信封从消息文本里拆出来，自动补的一对 read_image 调用+结果——图片本体走
+    // 工具结果链路进上下文，请求组装内联、压缩卸载都跟工具走）：不画成工具行，
+    // 缩略图归回用户气泡（观感与之前信封在消息里时一致）；也不算「调用 AI」的
+    // 步数（这一行不是模型的一次调用）
+    if (m.origin === 'userimage') {
+      const re = /<image attachment="([^"]+)"[^>]*\/>/g;
+      for (const tc of m.tool_calls || []) {
+        const r = st.resultOf[tc.id];
+        const txt = String((r && r.content) || '');
+        let mm;
+        while ((mm = re.exec(txt))) {
+          if (!st.cur.userImgs) st.cur.userImgs = [];
+          st.cur.userImgs.push(mm[1]);
+        }
+      }
+      return;
+    }
     if (m.thinking) st.cur.items.push({ k: 'think', seq: m.seq, text: m.thinking });
     if (m.content) st.cur.items.push({ k: 'text', seq: m.seq, m, text: String(m.content) });
     for (const tc of m.tool_calls || []) {
@@ -1368,7 +1392,7 @@ const ROW_ITEM_BUILDERS = {
       });
     }
   },
-  // AI 发出的用户消息（长期助理派发的指令/派发回报/子对话派发/待办转交）：
+  // AI 发出的用户消息（AI 助理主管派发的指令/派发回报/子对话派发/待办转交）：
   // 与用户消息完全同权——开新回合，上一回合随之收口（最终输出带出复制/压缩
   // 等回合按钮）；后面同样跟一条时间提示词；气泡由 userBubble 渲染为左对齐
   // 灰底的「AI 用户」变体（.msg.user.ai，正文按 Markdown 渲染），不可编辑重发
@@ -1533,23 +1557,35 @@ function actTime(iso, side) {
 
 // 用户消息气泡：气泡上方悬停操作（时间 / 复制 / 编辑重发）。编辑只对真实用户消息
 // 开放（kind=chat）；系统注入的回报/上传/目标续跑/继承标记不参与。AI 发出的
-// 用户消息（kind=aiuser，长期助理派发的指令/回报）同款气泡但灰底（.ai），
+// 用户消息（kind=aiuser，AI 助理主管派发的指令/回报）同款气泡但灰底（.ai），
 // 操作行有时间与复制、没有编辑——它是 AI 说的，不能编辑重发。
 // aiuser 正文按 Markdown 渲染（2026-11-05 用户在三档预览页拍板方向 A）：派发
 // 回报里的「最终答复全文」是任务模型按正文习惯写的，纯文本显示时表格/井号/
-// 星号全裸露；渲染器与长期助理正文同款（md()）。复制按钮仍复制原文，不受影响。
-function userBubble(m, view) {
+// 星号全裸露；渲染器与 AI 助理主管正文同款（md()）。复制按钮仍复制原文，不受影响。
+function userBubble(m, view, imgs) {
   const wrap = document.createElement('div');
   wrap.className = 'msg user' + (m.kind === 'aiuser' ? ' ai' : '');
   wrap.dataset.seq = m.seq; // 搜索命中定位用
   const b = document.createElement('div');
   b.className = 'bubble' + (m.kind === 'aiuser' ? ' md' : '');
   appendQuotedBody(b, String(m.content ?? ''), m.kind === 'aiuser'); // 带引用前缀的消息拆成灰色引用行 + 正文（aiuser 正文走 MD 渲染）
+  // 用户发的图：现在图片信封走「自动注入的工具结果」链路（origin=userimage），
+  // 不在消息正文里——缩略图由 groupTurns 从结果行收出来（turn.userImgs），
+  // 照样挂在气泡里（观感与之前一致）；老消息正文里的信封仍由 appendQuotedBody 画
+  if (imgs && imgs.length) appendBubbleImages(b, imgs);
   wrap.appendChild(b);
   if ((m.kind === 'chat' || m.kind === 'aiuser') && view) {
     const acts = document.createElement('div');
     acts.className = 'msg-actions user-acts';
     acts.appendChild(actTime(m.createdAt)); // 发送时间：排在复制按钮左边
+    // 分享访客发来的消息（origin=share）：多一枚「访客」徽标（鼠标悬停说明来源）
+    if (m.kind === 'chat' && (m.origin === 'share' || m.origin === 'share-interject')) {
+      const bd = document.createElement('span');
+      bd.className = 'share-guest-badge';
+      bd.textContent = '访客';
+      bd.title = '通过分享链接发来的消息（分享访客只能在这个对话里发消息）';
+      acts.appendChild(bd);
+    }
     const cp = document.createElement('button');
     cp.className = 'act-copy';
     const cpOrig = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>复制';
@@ -1567,7 +1603,8 @@ function userBubble(m, view) {
       ed.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>编辑';
       ed.title = '修改这条消息并重新发送；它之后的对话记录将被移除';
       ed.onclick = () => editUserMsg(m, view, wrap);
-      acts.appendChild(ed);
+      // 分享访客的消息不给「编辑重发」（改写访客的话再发出去没意义）；「撤回」照给
+      if (m.origin !== 'share' && m.origin !== 'share-interject') acts.appendChild(ed);
       // 整条撤回：这条消息及其之后的记录一并移除、不发出去。执行中撤回刚发的插话
       // ＝模型从插话前接着做（那次打断等于没发生）；空闲撤回＝删掉就完
       const rt = document.createElement('button');
@@ -1835,7 +1872,7 @@ function subTaskCard(tc, result) {
 /* ---------- 长消息折叠（作用于**所有会话、所有视图**的用户位气泡：
    主对话、工作任务会话、右栏子对话抽屉里的用户气泡，以及 AI 发出的用户消息
    气泡（.msg.user.ai，偏白）——同一套 6 行规则、同一套交互。
-   **系统通知气泡（.msg.sysnote）与长期助理的正文回复（.msg.assistant 的 .md）
+   **系统通知气泡（.msg.sysnote）与 AI 助理主管的正文回复（.msg.assistant 的 .md）
    都不在折叠目标里**：通知内容直接全量显示，不裁剪、不出「展开 / 收起」控件
    （见 foldTargets）；模型回复多长都完整展开显示。 ----------
    需求：渲染高度超过 6 行就默认只显示前 6 行，底部渐隐 + 「展开 / 收起」按钮；
@@ -1885,7 +1922,7 @@ function foldKeyOf(el, view) {
   return seq && sid ? sid + ':' + seq : null;
 }
 
-// 是否需要折叠：**所有会话、所有视图一律生效**（此前只做长期助理主对话
+// 是否需要折叠：**所有会话、所有视图一律生效**（此前只做 AI 助理主管主对话
 // mode=assistant，与《消息类型规范.md》§7「用户与 AI 消息同一套 6 行折叠」不符；
 // 放开后工作任务会话、右栏子对话抽屉与主对话同一套规则，保留本函数作为唯一开关）
 function foldEnabled() {
@@ -1894,7 +1931,7 @@ function foldEnabled() {
 
 // 折叠目标（按视图取：主对话列与右栏子对话列各算各的）：该视图里已定稿的
 // 用户气泡与 AI 用户气泡（kind=aiuser，同样可能是长任务描述）。
-// **长期助理的正文（.msg.assistant > .md）刻意不在目标里**：那是模型给出的
+// **AI 助理主管的正文（.msg.assistant > .md）刻意不在目标里**：那是模型给出的
 // 正常回复，多长都完整显示，不裁剪、不出折叠控件（用户气泡的折叠效果保持不变）。
 // **系统通知气泡（.msg.sysnote > .bubble）同样不在目标里**（2026-10-21 移出）：
 // 通知是给用户看的提示（中断/上传/交付/转达），内容直接全量显示——超 6 行的
@@ -3338,33 +3375,50 @@ function pendingSendOf(st, msgs, sid) {
   const ps = st.pendingSend;
   if (!ps || ps.sid !== sid) return null;
   const lastM = msgs[msgs.length - 1];
-  if (lastM && lastM.role === 'user' && String(lastM.content ?? '') === ps.content) return null;
+  if (lastM && lastM.role === 'user' && cmpContent(lastM.content) === cmpContent(ps.content)) return null;
   return ps;
 }
 
-// 渲染单个回合（用户气泡 + 过程折叠 + 完成态收尾件）；isLast 决定是否走流式尾部窗口。
-// 工具定义排在系统提示词上方（模型侧 KV 前缀以工具定义打头，展示对齐真实顺序）
-function appendTurn(target, turn, key, view, isLast) {
-  if (turn.headTools) target.appendChild(toolsRow(turn.headTools, turn.headToolsSeq));
-  if (turn.sysHead) target.appendChild(sysHeadRow(turn.sysHead, turn.sysHeadSeq));
-  if (turn.userMsg) target.appendChild(userBubble(turn.userMsg, view));
-  const streaming = isLast && view.state.streaming;
-  renderTurnProcess(target, turn, key, { streaming: streaming, isLast: !!isLast, view: view });
-  if (streaming) return; // 执行中不画收尾件（文件改动/交付卡片），随完成态一起出现
-  const seqSet = new Set();
-  turn.items.forEach((it) => { if (it.seq != null) seqSet.add(it.seq); });
+// 回合收尾件（文件改动面板 / 交付卡片）挂载：按 seq 集合过滤。归属门与
+// applyPending 同一纪律——快照/交付除了 seq 还要认会话（seq 只是会话内编号，
+// 别的对话 seq 相同的条目一旦混进视图状态，只按 seq 筛就会画到本对话的回合上；
+// 而且画进前缀缓存后尾部重建不再碰它，状态纠正了它还留着，直到切走切回整列
+// 重建）。sessionId 缺失（老后端）照旧只按 seq。appendTurn 与分段折叠同口径。
+function turnEndsInto(target, seqSet, view) {
   if (!seqSet.size) return;
   const sid = (view.state.cur && view.state.cur.id) || '';
-  // 归属门：快照/交付除了 seq 还要认会话——seq 只是会话内编号，别的对话 seq 相同的
-  // 条目一旦混进视图状态（曾从「回首页不清派生数据、懒创建的新对话顶着旧对话的登记
-  // 渲染」这条路混进来，见 resetEmpty），只按 seq 筛就会画到本对话的回合上；而且画进
-  // 前缀缓存后尾部重建不再碰它，状态纠正了它还留着，直到切走切回整列重建（用户实报）。
-  // sessionId 缺失（老后端）照旧只按 seq。与 applyPending 的归属门同一纪律
   const own = (x) => !x.sessionId || x.sessionId === sid;
   const cps = (view.state.checkpoints || []).filter((c) => own(c) && seqSet.has(c.seq));
   if (cps.length) target.appendChild(fileChangesPanel(cps, [...seqSet], view));
   const dvs = (view.state.deliveries || []).filter((d) => own(d) && seqSet.has(d.seq));
   if (dvs.length) target.appendChild(deliveryCard(dvs, sid, view));
+}
+
+// 渲染单个回合（用户气泡 + 过程折叠 + 完成态收尾件）；isLast 决定是否走流式尾部窗口。
+// 工具定义排在系统提示词上方（模型侧 KV 前缀以工具定义打头，展示对齐真实顺序）
+function appendTurn(target, turn, key, view, isLast, procOpts = {}) {
+  // noHead/noUser：office 整体折叠的尾部段——回合头（工具定义/系统提示词/用户
+  // 气泡）已随前半段画进大折叠条，这里只画收尾答案起的条目
+  if (!procOpts.noHead) {
+    if (turn.headTools) target.appendChild(toolsRow(turn.headTools, turn.headToolsSeq));
+    if (turn.sysHead) target.appendChild(sysHeadRow(turn.sysHead, turn.sysHeadSeq));
+  }
+  if (turn.userMsg && !procOpts.noUser) target.appendChild(userBubble(turn.userMsg, view, turn.userImgs));
+  const streaming = isLast && view.state.streaming;
+  renderTurnProcess(target, turn, key, Object.assign({ streaming: streaming, isLast: !!isLast, view: view }, procOpts));
+  if (streaming) return; // 执行中不画收尾件（文件改动/交付卡片），随完成态一起出现
+  // noEnd：office 整体折叠的前半段——最后一回合被切成两段渲染，收尾件只在
+  // 尾部段（最终正文之下）画一次，这里跳过
+  if (procOpts.noEnd) return;
+  // seqFrom：office 分段折叠的尾部段——收尾件只认本段（操作行之后）的 seq，
+  // 前面的交付卡/文件改动由前一段自己画，这里不再重复
+  const seqSet = new Set();
+  turn.items.forEach((it, i) => {
+    if (it.seq == null) return;
+    if (procOpts.seqFrom != null && i < procOpts.seqFrom) return;
+    seqSet.add(it.seq);
+  });
+  turnEndsInto(target, seqSet, view);
 }
 
 function renderMessages(msgs, view, opts) {
@@ -3431,18 +3485,105 @@ function renderMessages(msgs, view, opts) {
   const kRel = lastTurnStart(rest);
   const k = kRel < 0 ? off : off + kRel; // 前缀长度：无真实用户消息时继承段之后全算尾部
   const turns = groupTurns(rest, resultOf);
-  // 前缀可复用：同会话、分界没动、分界前最后一条 seq 未变、前缀 DOM 还在
-  const reusable = st._pfxSid === sid && st._pfxLen === k && k > 0
+  // office 模式完成态的「整体折叠」：最终正文出来后，把上面的中间过程折成一行。
+  // 判定见 officeFoldAllPlan——执行中、无收尾答案、无可折内容或非 office 模式
+  // 均为 null，走原有每回合折叠路径。
+  const foldAll = officeFoldAllPlan(view, turns);
+  // office 分段折叠：最后一回合里存在「轮起点操作块」（后台操作：提问回答/审批/
+  // 计划批准，轮已结束后用户才点的）时按段渲染——操作块之前的段冻结为完成态，
+  // 操作行独立成自己的小折叠（不参与任何大折叠），其后的内容从操作行之后算。
+  // 执行中（streaming）同样生效：点击后台操作后前面保持不动，不再被拖回未完成。
+  // 扫的是 rest（不含子对话继承段：克隆行没有本会话的操作块语义）
+  const segPl = officeSegPlan(view, rest, turns);
+  const lastKey = () => {
+    const lt = turns[turns.length - 1];
+    return sid + ':' + (lt && lt.userMsg ? lt.userMsg.seq : 'head' + (turns.length - 1));
+  };
+  // 前缀可复用：同会话、分界没动、分界前最后一条 seq 未变、前缀 DOM 还在。
+  // 整体折叠/分段折叠态禁用复用：结构（继承段+用户气泡+折叠条）每次全量重建——
+  // office 会话规模远小于主管主对话，内部各回合仍是折叠态、节点少，换简单可靠
+  const reusable = !(foldAll || segPl) && st._pfxSid === sid && st._pfxLen === k && k > 0
     && msgs[k - 1] && msgs[k - 1].seq === st._pfxSeq
     && st._pfxNodes > 0 && box.children.length >= st._pfxNodes;
   if (!reusable) {
     box.innerHTML = '';
     if (inhTurns) box.appendChild(inheritBlock(inhTurns, inherited, sid, inhMark));
-    turns.forEach((turn, ti) => {
-      if (ti === turns.length - 1) return; // 最后一回合属尾部
-      appendTurn(box, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false);
-    });
-    st._pfxSid = sid;
+    if (segPl) {
+      // —— 分段折叠（后台操作 = 新一轮起点）——
+      // 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息：按时间顺序常显，
+      // 绝不折进去（与整体折叠同口径）。段/块序列：段A → 操作块1 → 段B → 操作
+      // 块2 → … → 尾段（留给尾部渲染）。每段冻结为完成态：过程折一条大折叠条 +
+      // 该段收尾答案（+ 该段收尾件）常显；操作块独立成一条自己的小折叠。
+      turns.forEach((turn) => {
+        if (turn.userMsg) box.appendChild(userBubble(turn.userMsg, view, turn.userImgs));
+      });
+      const last0 = turns[turns.length - 1];
+      const items0 = last0.items;
+      const parts = [];
+      let pos = 0;
+      segPl.cuts.forEach((c) => { parts.push({ a: pos, b: c.at }); parts.push({ op: c }); pos = c.end; });
+      parts.push({ a: pos, b: items0.length });
+      const earlierItems = [];
+      for (let ti = 0; ti < turns.length - 1; ti++) earlierItems.push(...turns[ti].items);
+      parts.forEach((pt, pi) => {
+        if (pt.op) {
+          // 操作行：直接把回执行的那条工具行平铺展示出来——就是它原本的样子
+          // （如「向用户提问 #10」），不包大折叠条、不做自定义文案。不管唤起
+          // 后续执行的是哪种工具（后台提问/计划/审批/未来的定时任务…），这
+          // 一行一眼就能看出是哪个工具把后续执行叫起来的；它不参与任何大折叠
+          // （前后两段的大折叠都以它为界），点开仍可看参数与回执全文。
+          const opIt = items0.slice(pt.op.at, pt.op.end);
+          opIt.forEach((it) => box.appendChild(renderItem(it, { sid: sid, view: view })));
+          return;
+        }
+        if (pt.b >= items0.length) return; // 尾段（最终正文等）由尾部渲染
+        const sub = items0.slice(pt.a, pt.b);
+        const aIdx = answerIndexOf(sub);
+        const segItems = sub.filter((_, i) => i !== aIdx);
+        const inner = document.createElement('div');
+        if (pi === 0) {
+          // 第一大条：更早回合的完整渲染 + 本段条目（平铺）
+          turns.forEach((turn, ti) => {
+            if (ti === turns.length - 1) return;
+            appendTurn(inner, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false, { noUser: true });
+          });
+        }
+        segItems.forEach((it) => inner.appendChild(renderItem(it, { sid: sid, view: view })));
+        const stat = pi === 0 ? earlierItems.concat(segItems) : segItems;
+        if (inner.children.length) {
+          box.appendChild(officeAllFoldSection(inner, sid + ':seg' + pi, foldLabel(secCount(stat, new Set()))));
+        }
+        if (aIdx >= 0) box.appendChild(renderItem(sub[aIdx], { final: true, sid: sid, view: view }));
+        // 本段收尾件（文件改动 / 交付卡片）：按段内 seq 过滤（与 appendTurn 同口径）
+        const seqsSub = new Set();
+        sub.forEach((it) => { if (it.seq != null) seqsSub.add(it.seq); });
+        turnEndsInto(box, seqsSub, view);
+      });
+    } else if (foldAll) {
+      // 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息：按时间顺序
+      // 常显在大折叠条之上，绝不折进去。大折叠条只收中间过程：更早回合全部
+      // （不含用户气泡）+ 最后一回合收尾答案之前的条目（锚点用完整回合的
+      // plan——点开与现在完成态形态严格一致）
+      turns.forEach((turn, ti) => {
+        if (ti === turns.length - 1) return;
+        if (turn.userMsg) box.appendChild(userBubble(turn.userMsg, view, turn.userImgs));
+      });
+      const last0 = turns[turns.length - 1];
+      if (last0.userMsg) box.appendChild(userBubble(last0.userMsg, view, last0.userImgs));
+      const inner = document.createElement('div');
+      turns.forEach((turn, ti) => {
+        if (ti === turns.length - 1) return;
+        appendTurn(inner, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false, { noUser: true });
+      });
+      appendTurn(inner, last0, lastKey() + ':pre', view, false, { toIdx: foldAll.ans, plan: foldAll.plan, noEnd: true, noUser: true });
+      box.appendChild(officeAllFoldSection(inner, sid + ':officeAll', foldLabel(officeAllFoldCount(turns, foldAll.ans))));
+    } else {
+      turns.forEach((turn, ti) => {
+        if (ti === turns.length - 1) return; // 最后一回合属尾部
+        appendTurn(box, turn, sid + ':' + (turn.userMsg ? turn.userMsg.seq : 'head' + ti), view, false);
+      });
+    }
+    st._pfxSid = (foldAll || segPl) ? null : sid;
     st._pfxLen = k;
     st._pfxSeq = msgs[k - 1] ? msgs[k - 1].seq : 0;
     st._pfxNodes = box.children.length;
@@ -3466,11 +3607,29 @@ function renderMessages(msgs, view, opts) {
   }
   const last = turns[turns.length - 1];
   if (last) {
-    appendTurn(tail, last, sid + ':' + (last.userMsg ? last.userMsg.seq : 'head' + (turns.length - 1)), view, true);
+    if (segPl) {
+      // 分段折叠的尾段：操作块之后的内容——流式中走尾部窗口，完成态折算成
+      // 「大条2 + 最终正文 + 收尾件」。计划对 [f, end) 切片单独算（下标平移回
+      // 整回合坐标系）：段内的步数/行数都只报本段——「从那之后开始算」。
+      const f = segPl.cuts[segPl.cuts.length - 1].end;
+      const sub2 = last.items.slice(f);
+      const fin = finishedKeep(sub2, true);
+      const plan2 = view.state.streaming
+        ? { set: shiftSet(streamKeep(sub2), f), answerIdx: -1 }
+        : { set: shiftSet(fin.set, f), answerIdx: fin.answerIdx < 0 ? -1 : fin.answerIdx + f };
+      appendTurn(tail, last, lastKey() + ':post', view, true, { fromIdx: f, plan: plan2, noHead: true, noUser: true, seqFrom: f });
+    } else if (foldAll) {
+      // 整体折叠的尾部段：只画收尾答案起的条目——回合头（工具定义/系统提示词/
+      // 用户气泡）已随前半段进大折叠条；两段共用完整回合的锚点计划。收尾件
+      // （文件改动面板/交付卡片）仍在这里、最终正文之下画出
+      appendTurn(tail, last, lastKey() + ':post', view, true, { fromIdx: foldAll.ans, plan: foldAll.plan, noHead: true, noUser: true });
+    } else {
+      appendTurn(tail, last, lastKey(), view, true);
+    }
   }
   // 已插话、等下一次调用模型生效的消息：直接落在对话最底下（与已发送的用户消息
   // 同一套气泡外观，只多一个「插话中」角标），落库后由 message 事件替换成正常气泡。
-  // 长期助理派发注入的插话（kind=aiuser）按「AI 用户」气泡渲染（右对齐偏白，
+  // AI 助理主管派发注入的插话（kind=aiuser）按「AI 用户」气泡渲染（右对齐偏白，
   // 落库后形态一致）；report 类系统通知仍走 sysnote 那套左对齐通知。
   (st.pendingSteer || []).forEach((pm) => {
     if (pm.toolName) {
@@ -3573,9 +3732,16 @@ function renderMessages(msgs, view, opts) {
 function renderTurnProcess(box, turn, key, opts = {}) {
   const items = turn.items;
   const streaming = opts.streaming === true;
-  const plan = streaming
+  // 锚点计划可被整体折叠编排覆盖：office 整体折叠把最后一回合在收尾答案处
+  // 切成前/后两段渲染，两段共用**完整回合**算出的 finishedKeep 锚点——点开
+  // 大折叠条看到的形态与现在完成态严格一致（前半段不会把过程交代正文误判成
+  // 自己的收尾答案）
+  const plan = opts.plan || (streaming
     ? { set: streamKeep(items), answerIdx: -1 }
-    : finishedKeep(items, opts.isLast === true);
+    : finishedKeep(items, opts.isLast === true));
+  // 渲染区间（office 整体折叠的前/后半段用）：默认整段
+  const from = opts.fromIdx || 0;
+  const to = opts.toIdx != null ? opts.toIdx : items.length;
   // sid 从回合键（会话id:seq）取出，透传给行渲染：行级展开记忆（procOpenMem）
   // 按会话存取，主/子视图同屏时不串台
   const sid = key ? key.split(':')[0] : '';
@@ -3590,10 +3756,12 @@ function renderTurnProcess(box, turn, key, opts = {}) {
   };
   // 常显项就地渲染（必要时把折叠段切开），其余条目折进段里
   // tail：完成态最后一个回合的最后一条通知＝中断卡片的尾部形态（下方再无消息），
-  // 只有它挂「继续」——续跑或用户另发消息后卡片留在历史里、按钮消失
-  const tailIdx = (!streaming && opts.isLast === true && items.length && items[items.length - 1].k === 'note')
+  // 只有它挂「继续」——续跑或用户另发消息后卡片留在历史里、按钮消失。
+  // 只在渲染覆盖到回合末尾（未切区间）时才可能命中尾部位
+  const tailIdx = (opts.toIdx == null && !streaming && opts.isLast === true && items.length && items[items.length - 1].k === 'note')
     ? items.length - 1 : -1;
   items.forEach((it, i) => {
+    if (i < from || i >= to) return;
     if (plan.set.has(i)) { flush(); box.appendChild(renderItem(it, { final: i === plan.answerIdx, sid: sid, tail: i === tailIdx, view: opts.view })); }
     else seg.push(it);
   });
@@ -3623,6 +3791,29 @@ function streamPinned(it) {
     (it.k === 'subtask' && !it.result) || (it.k === 'text' && isLongText(it.text));
 }
 
+// 段/回合的收尾答案下标：最后一条正文，且它自己所在的助手行**没有伴随工具
+// 调用**（「正文+工具调用」是过程交代，不是收尾）；没有则 -1。与 finishedKeep
+// 的 answerIdx 同一口径（分段折叠的段级渲染也复用它）
+function answerIndexOf(items) {
+  let answerIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].k !== 'text') continue;
+    const calls = items[i].m && items[i].m.tool_calls;
+    answerIdx = (!calls || !calls.length) ? i : -1;
+    break;
+  }
+  return answerIdx;
+}
+
+// 锚点计划里锚点集的下标平移（分段折叠把 [f, end) 切片单独算计划，下标平移
+// 回整回合坐标系后交给同一套区间渲染）
+function shiftSet(set, off) {
+  if (!off) return set;
+  const s = new Set();
+  set.forEach((i) => s.add(i + off));
+  return s;
+}
+
 // 完成态的可见策略（锚点）：回合内连续的可折叠项（思考/工具/子任务卡/上下文材料/
 // 系统通知）不分家，相邻就折进同一段；段内还有各自的行级小折叠（proc-row 点开看
 // 原文、工具行点开看参数）。锚点四类：回合收尾答案（最后一条正文且其行无伴随工具
@@ -3635,13 +3826,7 @@ function finishedKeep(items, isLast) {
   // （「正文+工具调用」是过程交代，不是收尾）。被打断的回合（系统中断/执行中断）
   // 停在半路，最后一条正文往往来自这种行——不能按最终输出对待：不挂操作按钮、
   // 不常显，按过程正文常规折叠（否则出现「短句带一排按钮还不折叠」的怪相）。
-  let answerIdx = -1;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].k !== 'text') continue;
-    const calls = items[i].m && items[i].m.tool_calls;
-    answerIdx = (!calls || !calls.length) ? i : -1;
-    break;
-  }
+  const answerIdx = answerIndexOf(items);
   const anchor = new Set();
   if (answerIdx >= 0) anchor.add(answerIdx);
   items.forEach((it, i) => {
@@ -3662,6 +3847,122 @@ function finishedKeep(items, isLast) {
     if (tail || (!nb(i - 1) && !nb(i + 1))) anchor.add(i);
   });
   return { set: anchor, answerIdx: answerIdx };
+}
+
+/* ---------- office 分段折叠：后台操作（轮已结束后处理）之后的「新一轮」 ---------- */
+
+// 「轮已结束后处理」的合成回执对识别（前端确定性判定；后端给「空闲起轮」的回执
+// 打正式标记后以标记为准）：回执行的 assistant 行前一条 assistant 行是**收尾
+// 答案**（无工具调用的正文）→ 它是「空闲起轮」的回执（用户在本轮正文/交付完成
+// 之后才点的操作，见 runtime.go startToolReportRound 的空闲分支）；前一条是
+// 进行中的中间行（带工具调用/思考）→ 是「执行中途插话」，并入当前轮不分段。
+// 时间序线性扫一遍：不依赖时刻、只看库上位置，刷新/重启后判定稳定。
+function toolReportStartSeqs(msgs) {
+  const res = new Set();
+  let prevAnswer = false; // 上一条 assistant 行是否收尾答案（无工具调用的正文）
+  for (const m of msgs) {
+    if (m.role !== 'assistant') continue;
+    const calls = m.tool_calls && m.tool_calls.length;
+    const isAnswer = !calls && typeof m.content === 'string' && m.content.trim() !== '';
+    if (m.origin === 'toolreport' && prevAnswer && m.seq != null) res.add(m.seq);
+    prevAnswer = isAnswer;
+  }
+  return res;
+}
+
+// office 分段计划：最后一回合里找出全部「轮起点操作块」（用户点的后台操作那一行）。
+// 操作块 = 连续同 seq（回执行行 seq）的条目——它自己的思考/正文/工具条目都算块内。
+// 返回 { cuts: [{at, end}, ...] }（items 下标，升序）或 null。流式与完成态都生效：
+// 点击后台操作后前面保持不动（不再被「拖回未完成」）。
+function officeSegPlan(view, msgs, turns) {
+  const st = view.state;
+  if (!st.cur) return null;
+  if (viewChatMode(view) !== 'office') return null;
+  const last = turns[turns.length - 1];
+  if (!last) return null;
+  const starts = toolReportStartSeqs(msgs);
+  if (!starts.size) return null;
+  const items = last.items;
+  const cuts = [];
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].seq == null || !starts.has(items[i].seq)) continue;
+    const seq0 = items[i].seq;
+    let end = i + 1;
+    while (end < items.length && items[end].seq === seq0) end++;
+    cuts.push({ at: i, end: end });
+    i = end - 1;
+  }
+  return cuts.length ? { cuts: cuts } : null;
+}
+
+/* ---------- office 模式完成态的「整体折叠」：最终正文出来后中间过程折成一行 ---------- */
+
+// 判定与准备：只有「标准办公」（office）模式的会话、且已完成（最终正文已输出）
+// 时才整体折叠。三个编程相关模式、工作任务、AI 助理主管主对话都不走这里。
+// 时机与口径完全沿用现有规则——「最终正文」就是 finishedKeep 的收尾答案
+// （最后一条正文、其助手行无伴随工具调用），被打断/停在半路的会话（无收尾
+// 答案）保持现状；执行中一律不折（streamKeep 尾部窗口照旧）。返回 null 表示
+// 不整体折叠；否则返回 { plan, ans }：plan 是完整回合的锚点计划（切开的两段
+// 共用）、ans 是收尾答案下标（切点）。
+// 大折叠条只收「中间过程」（思考/工具/中途正文/材料/通知等 AI 侧条目）——
+// 用户消息（含 AI 主管/长期助理派发的 aiuser）是用户信息，永远常显在折叠条
+// 之上，不进折叠条（2026-12-25 老板实测指正）。
+function officeFoldAllPlan(view, turns) {
+  const st = view.state;
+  if (!st.cur || st.streaming) return null;
+  if (viewChatMode(view) !== 'office') return null;
+  const last = turns[turns.length - 1];
+  if (!last) return null;
+  const plan = finishedKeep(last.items, true);
+  const ans = plan.answerIdx;
+  if (ans < 0) return null; // 无收尾答案：不折
+  // 可折内容非空才出大折叠条：更早回合，或最后一回合收尾答案之前有条目
+  if (!(turns.length > 1 || ans > 0)) return null;
+  return { plan: plan, ans: ans };
+}
+
+// 大折叠条的计数：把被折进去的所有条目串起来过一遍 secCount——步数按 seq 全局
+// 去重、工具/材料/通知求和，与现有折叠标签同一口径；用户消息不折不计数。
+// 标签由 foldLabel 产出，风格一致。
+function officeAllFoldCount(turns, ans) {
+  const items = [];
+  turns.forEach((t, ti) => {
+    items.push(...(ti === turns.length - 1 ? t.items.slice(0, ans) : t.items));
+  });
+  return secCount(items, new Set());
+}
+
+// 大折叠条本体：结构与交互和回合折叠段 foldSection 同一套——.tf-sec > .turn-fold
+// （foldLabel 标签 + 箭头）+ .tf-body；展开记忆走 turnOpen（key=sid:officeAll）、
+// 手动展开钉住阅读 pinViewForRead；搜索定位（jumpToMessage）靠 .tf-sec 结构与
+// data-key 自动展开。inner 是已经渲染好的内部 DOM（各回合折叠态）。
+function officeAllFoldSection(inner, key, label) {
+  const sec = document.createElement('div');
+  sec.className = 'tf-sec office-all';
+  sec.dataset.key = key;
+  const bar = document.createElement('button');
+  bar.type = 'button';
+  bar.className = 'turn-fold';
+  const span = document.createElement('span');
+  span.className = 'tf-label';
+  span.textContent = label;
+  bar.appendChild(span);
+  bar.insertAdjacentHTML('beforeend', chev('tf-chev'));
+  const body = document.createElement('div');
+  body.className = 'tf-body';
+  body.appendChild(inner);
+  const open = turnOpen[key] === true;
+  bar.classList.toggle('open', open);
+  if (open) showEl(body); else hideEl(body);
+  bar.onclick = () => {
+    const nowOpen = body.hasAttribute('hidden');
+    setSecOpen(sec, nowOpen);
+    if (nowOpen) { turnOpen[key] = true; pinViewForRead(sec); }
+    else delete turnOpen[key];
+  };
+  sec.appendChild(bar);
+  sec.appendChild(body);
+  return sec;
 }
 
 let rafPending = false;
@@ -3938,7 +4239,7 @@ function handleGlobalEvent(ev) {
       if (viewing && !state.streaming) refreshCurrentSoon();
       break;
     case 'done':
-      // 一轮执行结束（含长期助理的自动汇报轮）：没正看着这个会话就点亮绿点，
+      // 一轮执行结束（含 AI 助理主管的自动汇报轮）：没正看着这个会话就点亮绿点，
       // 打开会话即清；正看着则就地翻新出最终结果。完成的是子对话且右栏没看着
       // → 所属主对话侧栏行同样亮绿点（与 sub_end 同口径，两条事件幂等互备）
       if (!viewing) {
@@ -3952,7 +4253,7 @@ function handleGlobalEvent(ev) {
       if ((state.sessions.find((s) => s.id === ev.sessionId) || {}).mode === 'assistant') setFace('done', viewing ? 4000 : 0); // 没看着＝方案C常驻：举纸+微笑+徽章，点开才清；正看着＝4秒回待机
       break;
     case 'report_ready':
-      // 子智能体/派发任务的回报已落库（长期助理与普通任务派发同走这里）：
+      // 子智能体/派发任务的回报已落库（AI 助理主管与普通任务派发同走这里）：
       // 没正看着父会话就点亮「完成未查看」绿点；正看着则整体翻新，
       // 并自动接上服务端随回报启动的汇报轮，实时看到汇报输出
       if (!viewing) dotDone[ev.sessionId] = true;
@@ -4095,8 +4396,8 @@ function handleGlobalEvent(ev) {
       break;
     }
     case 'transfer':
-      // 传输进度条（app-core.js showTransfer）：分块热更 / 安装包下载 / 远程
-      // 取文件的统一进度。非交互——这里只投递数据，组件自己管展示与收起。
+      // 传输进度（app-core.js showTransfer）：分块热更 / 安装包下载 / 远程取文件的
+      // 统一进度。这里只投递数据，组件自己管展示与收起。
       showTransfer(ev.data || {});
       break;
     case 'company_resync': {
@@ -6486,7 +6787,7 @@ function renderQueueDock(view) {
     txt.title = pm.content;
     li.appendChild(txt);
     li.appendChild(qdAction('steer', view, pm, '插话发送：模型输出中立即打断生效；工具执行中等下一步调用模型', '', '立即插话'));
-    // 编辑只给自己发的排队项（kind 空/chat）；长期助理派发注入的与后台回执对不参与
+    // 编辑只给自己发的排队项（kind 空/chat）；AI 助理主管派发注入的与后台回执对不参与
     if ((!pm.kind || pm.kind === 'chat') && !pm.toolName) {
       li.appendChild(qdAction('edit', view, pm, '退回输入框编辑', '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'));
     }
@@ -6687,6 +6988,15 @@ function landPendingSnapshot(st, pending, view) {
   if (view && st.pendingSteer.length) pruneLandedSteer(view);
 }
 
+// cmpContent 正文比对用的归一：图片信封（<image attachment=…/>）在服务端落库时
+// 会被拆出来走自动注入的 read_image 调用对（见 userimage.go），用户消息文本里
+// 只剩注记与正文；本地拼的 content（以及排队的插话内容）还带着信封行——比对
+// 前两边都去掉信封，同一口径（否则带图消息的对账永远不相等：插话虚线框摘不掉、
+// 断连兜底误判没收下）。
+function cmpContent(s) {
+  return String(s ?? '').replace(/<image attachment="[^"]+"[^>]*\/>\r?\n?/g, '').replace(/\s+$/, '');
+}
+
 // pruneLandedSteer 摘掉「正文已作为用户消息落库」的插话虚线框，返回是否有摘除。
 // 虚线框只属于还没送达的插话；消息一旦落库（打断注入、下一步注入都一样），
 // 正常气泡随即到达，框必须退场。两个消费点：①message 事件里作为广播丢失的
@@ -6697,9 +7007,9 @@ function landPendingSnapshot(st, pending, view) {
 function pruneLandedSteer(view, landed) {
   const st = view.state;
   if (!st.pendingSteer || !st.pendingSteer.length) return false;
-  const isLanded = (c) => c === landed || st.msgs.some((m) => {
+  const isLanded = (c) => cmpContent(c) === cmpContent(landed) || st.msgs.some((m) => {
     if (typeof m.content !== 'string') return false;
-    if (m.role === 'user') return m.content === c;
+    if (m.role === 'user') return cmpContent(m.content) === cmpContent(c);
     if (m.role === 'tool' && m.origin === 'toolreport') {
       if (m.content === c) return true;
       // 超长后台回执落库前被 clipToolResult 截断（128KB 上限）：原文以落库文本
@@ -6768,7 +7078,7 @@ async function sendMidrun(content, viaInput, view, voiceUsed) {
 // 轮（执行记录+排队项两条一样的），把没落库的误判成已落库只是少发一条（界面
 // 随后接回流，用户看得见会话还在跑，重发即可）。
 function userChatLanded(lastUserChat, content) {
-  return !!(lastUserChat && typeof lastUserChat.content === 'string' && lastUserChat.content === content);
+  return !!(lastUserChat && typeof lastUserChat.content === 'string' && cmpContent(lastUserChat.content) === cmpContent(content));
 }
 
 // prepareSend 是 send 的准备段：发送前钩子（可等待）→ 空文案守卫 → 懒建会话 →
@@ -6809,7 +7119,7 @@ async function prepareSend(forceContent, view) {
   const staged = attachmentsOf(view);
   // 只挂了附件、没写字：不替用户编消息，提示补齐再发（附件留在输入框上方）
   if (fromInput && !input.value.trim()) {
-    if (staged.length) attachHint(view, '写一句要让长期助理做什么，' + staged.length + ' 个附件会随这条消息一起上传');
+    if (staged.length) attachHint(view, '写一句要让 AI 助理主管做什么，' + staged.length + ' 个附件会随这条消息一起上传');
     if (armed) runHintOff(view);
     return;
   }
@@ -6844,6 +7154,7 @@ async function prepareSend(forceContent, view) {
           thinking: homeDraft.thinking || '',
           planMode: homeDraft.planMode,
           goalMode: homeDraft.goalMode,
+          quickChat: homeDraft.quickChat,
           goalText: homeDraft.goalText,
           tools: homeDraft.tools,
         }),
@@ -7885,7 +8196,7 @@ function appendBubbleImages(b, files) {
 
 // 正文渲染分流：mdBody=true（aiuser：任务书/派发回报/待办转交）时整段按
 // Markdown 渲染——这些消息天然带 MD 结构（模型正文习惯：列表/表格/路径），
-// 渲染器与长期助理正文同款（md()，见 app-core.js）；否则走「引用N/文件标记→
+// 渲染器与 AI 助理主管正文同款（md()，见 app-core.js）；否则走「引用N/文件标记→
 // 灰胶囊」的用户消息切段（那是用户输入语法，aiuser 正文不依赖，两分支不交叉）
 function appendBodyText(b, text, quotes, attNotes, mdBody) {
   if (mdBody) {
@@ -8659,12 +8970,46 @@ const codingModeUI = {
     viewEl(view, 'perm-chip').after(label);
     return label;
   },
-  // 开关自身已表达开/关状态：本模式下「计划✕」胶囊不再重复显示（目标胶囊不受影响）
+  // 开关自身已表达开/关状态：本模式下「计划✕」胶囊不再重复显示（目标/快速问答胶囊不受影响）
   sync(view, s, el) {
     const box = el.querySelector('input');
     if (box) box.checked = !!s.planMode;
     viewEl(view, 'flag-plan').classList.remove('on');
-    viewEl(view, 'mode-flags').classList.toggle('hidden', !viewEl(view, 'flag-goal').classList.contains('on'));
+    // 胶囊区显隐只看目标与快速问答（计划已由上面摘掉）：少了这一项，编程模式下开快速问答胶囊会被藏着
+    viewEl(view, 'mode-flags').classList.toggle('hidden',
+      !viewEl(view, 'flag-goal').classList.contains('on') && !viewEl(view, 'flag-quick').classList.contains('on'));
+  },
+};
+
+// 标准办公定制：快速问答（轻量问答档开关）——照编程模式「计划」开关的做法：
+// 权限芯片右侧一枚「快速问答」苹果开关（.sw-mini），点按即切换（复用
+// toggleModeFlag：与计划/目标互斥、PATCH 会话或改首页草稿，失败回刷）。
+// 空间不够时与「计划」开关同一套规则：小开关 30px 极省空间，随输入条左侧
+// flex 布局自然换行/压缩，加号菜单入口永远保留，不做额外特殊退化（与计划
+// 开关逐字同款，见 style.css 的 .mflag-toggle/.sw-mini）。
+const officeQuickQAUI = {
+  mount(view) {
+    const label = document.createElement('label');
+    label.className = 'mflag mflag-toggle hidden';
+    label.title = '快速问答：轻量快速问答（只留联网搜索、网页抓取、提问与给计划，回复快而短；动手做事请关掉它）';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    const sw = document.createElement('span');
+    sw.className = 'sw-mini';
+    sw.setAttribute('aria-hidden', 'true');
+    label.append('快速问答', box, sw);
+    box.addEventListener('change', () => toggleModeFlag('quickChat', view));
+    viewEl(view, 'perm-chip').after(label);
+    return label;
+  },
+  // 开关自身已表达开/关状态：本模式下「快速问答✕」胶囊不再重复显示（计划/目标胶囊不受影响）
+  sync(view, s, el) {
+    const box = el.querySelector('input');
+    if (box) box.checked = !!s.quickChat;
+    viewEl(view, 'flag-quick').classList.remove('on');
+    // 胶囊区显隐只看计划与目标（快速问答已由上面摘掉）：少了这一项，标准办公下开快速问答胶囊会被藏着
+    viewEl(view, 'mode-flags').classList.toggle('hidden',
+      !viewEl(view, 'flag-plan').classList.contains('on') && !viewEl(view, 'flag-goal').classList.contains('on'));
   },
 };
 
@@ -8815,7 +9160,7 @@ const skillCreateModeUI = {
 // 新对话可选的工作模式（后端 systemPrompt/toolsFor 按 mode 分流）。
 // **清单的唯一数据源在后端**（chatmodes.go 的 chatModes → GET /api/modes）：
 // 值、中文名与一句话说明都由后端下发，启动时 loadChatModes() 重建本数组——
-// 与长期助理 dispatch_task 的 mode 参数是同一份清单，加模式只改后端一处，
+// 与 AI 助理主管 dispatch_task 的 mode 参数是同一份清单，加模式只改后端一处，
 // 下拉与派发自然一致（与子对话专家清单同一取舍，见后端 experts.go 文件头）。
 // 下面这份内置兜底只为接口不可达时页面仍能渲染（取名与后端保持一致）。
 let CHAT_MODES = [
@@ -8829,6 +9174,7 @@ let CHAT_MODES = [
 // 状态（应用点见 applyModeUI）。没挂 ui 的模式零影响：后端加一个模式，前端
 // 一字不改就会出现在下拉里，要定制再回这里按值补。
 const MODE_UI = {
+  office: officeQuickQAUI,
   coding: codingModeUI,
   'beginner-coding': codingModeUI,
   'skill-create': skillCreateModeUI,
@@ -8896,12 +9242,13 @@ function sessionOrDraftFor(view) {
       tools: cur.tools || [],
       planMode: !!cur.planMode,
       goalMode: !!cur.goalMode,
+      quickChat: !!cur.quickChat,
       goalText: cur.goalText || '',
     };
   }
   if (view === mainView) return homeDraft; // 主对话区没会话时 = 首页草稿
   // 右栏没选中子对话：给一份中性默认，避免串到首页草稿
-  return { permission: 'workspace-write', tools: [], planMode: false, goalMode: false, goalText: '' };
+  return { permission: 'workspace-write', tools: [], planMode: false, goalMode: false, quickChat: false, goalText: '' };
 }
 
 function sessionOrDraft() { return sessionOrDraftFor(mainView); }
@@ -9054,7 +9401,8 @@ function syncComposer(view) {
   viewEl(view, 'flag-plan').classList.toggle('on', s.planMode);
   viewEl(view, 'flag-goal').classList.toggle('on', s.goalMode);
   viewEl(view, 'flag-goal').title = s.goalMode ? ('目标模式：' + (s.goalText || '（未填写目标）')) : '目标模式';
-  viewEl(view, 'mode-flags').classList.toggle('hidden', !s.planMode && !s.goalMode);
+  viewEl(view, 'flag-quick').classList.toggle('on', s.quickChat);
+  viewEl(view, 'mode-flags').classList.toggle('hidden', !s.planMode && !s.goalMode && !s.quickChat);
   applyModeUI(view); // 模式前端定制：在基础刷新之后跑、可覆盖上面的设置（两个视图都跑）
   demoRecSyncAll(); // 加号按钮的录制红点按模式走（创建技能有专用按钮时不标）：切模式后重算
   if (vcur) viewEl(view, 'input').placeholder = sendKeyHint(); // 占位跟随发送快捷键设置
@@ -9110,6 +9458,7 @@ function syncPlusChecks(view) {
   const remote = cur ? !!cur.remote : (view === mainView && !!homeDraft.remote);
   $('pm-plan-check').textContent = s.planMode ? '✓' : '';
   $('pm-goal-check').textContent = s.goalMode ? '✓' : '';
+  $('pm-quick-check').textContent = s.quickChat ? '✓' : '';
   $('pm-remote-check').textContent = remote ? '✓' : '';
   // 「本对话的组件与插件」只属于主对话区且要有当前会话（子对话区与首页不显示：
   // 组件装配跟主会话走，从子对话区改它反而说不清改的是谁）
@@ -9120,6 +9469,9 @@ function syncPlusChecks(view) {
     $('pm-cxsession-check').textContent =
       hasSession && window.CX && CX.sessionCustom ? '✓' : '';
   }
+  // 「对话分享…」：同样是低频项，只有在主对话区且开着会话时才显示（首页/无会话隐藏）
+  const shareItem = $('pm-share');
+  if (shareItem) shareItem.classList.toggle('hidden', !(view === mainView && !!cur));
   // 「操作录制器」：点一下在输入框下方挂出录制胶囊（▶ 开始 / ■ 停止 / ✕ 收起），起录
   // 停录都在胶囊上；本输入区挂出了打 ✓，录制中红字「● 录制中」。创建技能模式有专用
   // 录制按钮（权限芯片右侧），菜单项让位。status 还没拉到前先按可用渲染，不支持的平台
@@ -9795,8 +10147,10 @@ async function toggleModeFlag(flag, view) {
   const turningOn = !s[flag];
   const fields = {};
   fields[flag] = turningOn;
-  if (turningOn && flag === 'planMode') fields.goalMode = false; // 计划/目标二选一
-  if (turningOn && flag === 'goalMode') fields.planMode = false;
+  // 计划/目标/快速问答三选一（打开一个即关掉另两个）
+  if (turningOn && flag === 'planMode') { fields.goalMode = false; fields.quickChat = false; }
+  if (turningOn && flag === 'goalMode') { fields.planMode = false; fields.quickChat = false; }
+  if (turningOn && flag === 'quickChat') { fields.planMode = false; fields.goalMode = false; }
   await patchDraftOrSession(fields, view);
   closePopovers();
 }
@@ -10110,18 +10464,21 @@ async function toggleGoalFlag() {
   } else {
     const text = prompt('目标模式：要达成的目标是什么？\n（模型将自主持续推进，直到达成或确认受阻）', s.goalText || '');
     if (text === null || !text.trim()) return;
-    await patchDraftOrSession({ goalMode: true, planMode: false, goalText: text.trim() }, popView);
+    await patchDraftOrSession({ goalMode: true, planMode: false, quickChat: false, goalText: text.trim() }, popView);
   }
   closePopovers();
 }
 $('pm-goal').onclick = toggleGoalFlag;
+// 快速问答：轻量问答档开关（不是模式）：与计划/目标互斥；标准办公模式以
+// 权限芯片右侧的苹果开关常驻（officeQuickQAUI），其余模式开时输入区出现黄胶囊
+$('pm-quick').onclick = () => toggleModeFlag('quickChat');
 // 黄色模式药丸：点 ✕（或药丸本身）关闭该模式（两个输入区视图各一套）
 for (const v of [mainView, subView]) {
   viewEl(v, 'mode-flags').addEventListener('click', (e) => {
     const pill = e.target.closest('.mflag');
     if (!pill || !pill.classList.contains('on')) return;
     // 药丸可能是主对话区那份（id=flag-plan）或右栏那份（id=sub-flag-plan）
-    toggleModeFlag(pill.id.includes('goal') ? 'goalMode' : 'planMode', v);
+    toggleModeFlag(pill.id.includes('goal') ? 'goalMode' : (pill.id.includes('quick') ? 'quickChat' : 'planMode'), v);
   });
 }
 $('pm-export').onclick = () => doExport('md');
@@ -10133,6 +10490,12 @@ $('pm-cxsession').onclick = () => {
   if (!(popView === mainView && state.cur)) return; // 只在主对话区且有会话时可见
   closePopovers();
   openCXSessionUI();
+};
+// 对话分享：低频功能（加号菜单最底部）——打开会话设置卡并直达「对话分享」页
+$('pm-share').onclick = () => {
+  if (!(popView === mainView && state.cur)) return;
+  closePopovers();
+  openCXSessionUI('cxs-share');
 };
 $('remote-badge').onclick = () => { remoteFormPrefill(); openPopover('remote-pop', $('remote-badge')); };
 $('rm-auth').addEventListener('change', syncRemoteFormVis);

@@ -11,7 +11,7 @@ package main
 //
 // 为什么用 mux.HandleFunc 而不进 apiRoute：这是用户在界面上的手势（与
 // open-path / delivery/open、md 渲染页同一类），写文件的能力必须留在人手——
-// 进了 call_api 目录，长期助理（总控刻意不配写工具）就能绕道拿到写入口。
+// 进了 call_api 目录，AI 助理主管（总控刻意不配写工具）就能绕道拿到写入口。
 //
 // 写前一律先落快照（复用 snapshot.go 的 snapshotBase / recordCheckpoint），
 // 记成 tool_name=file_edit、seq=0：只进该文件的「历史版本」（可按版本回退），

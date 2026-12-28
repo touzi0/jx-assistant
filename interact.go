@@ -101,7 +101,7 @@ type UserQuestion struct {
 	decided   bool
 	ch        chan string
 	timer     *time.Timer // 停表入口（holdQuestion）用它掐掉超时；permMu 保护
-	// 经理代理通知（mgrnotify.go）：notified=已通知过长期助理（决议据此回告）；
+	// 经理代理通知（mgrnotify.go）：notified=已通知过 AI 助理主管（决议据此回告）；
 	// byManager=决议由经理经 call_api 代选（回告标注来源）。permMu 保护。
 	notified  bool
 	byManager bool
@@ -163,7 +163,7 @@ func (a *App) requestUserAnswer(ctx context.Context, sess *SessionMeta, q *UserQ
 		})
 	}
 	// 经理代理通知（mgrnotify.go）：经理投递开启的那一轮，卡挂了设置时长（默认
-	// 30 秒）仍无人回答（且未停表——用户碰过卡片=有人在场）就通知长期助理
+	// 30 秒）仍无人回答（且未停表——用户碰过卡片=有人在场）就通知 AI 助理主管
 	//——与上面的用户声光提醒并行，各管各。
 	var mgrNotifyTimer *time.Timer
 	if a.Cfg.mgrNotifyOn() {
@@ -780,6 +780,11 @@ func runEnterPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 	if t.sess.PlanMode {
 		return "", fmt.Errorf("当前会话已在计划模式，无需重复进入；完成调研后调用 exit_plan_mode 提交计划")
 	}
+	if t.sess.QuickChat {
+		// 快速问答＝变样的计划模式（2026-12-28）：已经只做只读探索，无需再「进入」；
+		// 要动手直接用 exit_plan_mode 提交计划（批准后退出快速问答、按计划办事）。
+		return "", fmt.Errorf("快速问答中无需进入计划模式：本会话已经只做只读探索；要动手请直接用 exit_plan_mode 提交计划请用户批准")
+	}
 	if t.sess.GoalMode {
 		return "", fmt.Errorf("计划/目标模式二选一；当前目标模式运行中（目标「%s」），如需改为先计划，请让用户关闭目标模式后再试", t.sess.GoalText)
 	}
@@ -806,7 +811,7 @@ func runEnterPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 
 func exitPlanModeTool() Tool {
 	return Tool{
-		Spec: toolSpec("exit_plan_mode", "把执行计划提交给用户审批。不传 background＝同步等待（默认）：计划模式下用它，批准后会话退出计划模式、你随即执行，拒绝则带着反馈留在计划模式修订。传 background=true＝后台计划：**不要求会话处于计划模式**，提交后立刻返回、你继续干别的，用户批准或提出意见后结果作为该工具的回执回给你（批准只表示「照这份计划做」，不会因为你不在计划模式就把会话切进计划模式；被拒绝同样不改变会话模式）。等待期间用户直接发话或停止对话＝这份计划作废（不是批准），工具结果/回执里会说明：先处理用户的新话，仍要按计划推进就修订后重新提交。计划要具体：目标、步骤、涉及文件、验收标准。",
+		Spec: toolSpec("exit_plan_mode", "把执行计划提交给用户审批。不传 background＝同步等待（默认）：计划模式或快速问答下用它——计划模式：批准后退出计划模式、你随即执行，拒绝则带着反馈留在计划模式修订；快速问答：批准后退出快速问答、直接按计划办事（不进计划模式），修改意见则退出快速问答、进入计划模式修订。传 background=true＝后台计划：**不要求会话处于计划模式**，提交后立刻返回、你继续干别的，用户批准或提出意见后结果作为该工具的回执回给你（批准只表示「照这份计划做」，不会因为你不在计划模式就把会话切进计划模式；被拒绝同样不改变会话模式）。等待期间用户直接发话或停止对话＝这份计划作废（不是批准），工具结果/回执里会说明：先处理用户的新话，仍要按计划推进就修订后重新提交。计划要具体：目标、步骤、涉及文件、验收标准。",
 			objSchema(map[string]any{
 				"plan":       strProp("完整计划（Markdown），交给用户审批的正是这段文字"),
 				"background": boolProp("true=后台计划（不必在计划模式、立刻返回、结果稍后作为该工具的回执回给你）；默认 false=同步等审批"),
@@ -840,10 +845,15 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 		if t.sess.PlanMode {
 			modeNote = "本会话在计划模式：批准后会自动退出计划模式，"
 		}
-		return fmt.Sprintf("计划已提交为后台审批 %s（%s）。现在**不要等**；%s未批准则保持原状。批准或提出意见后，结果会作为一次 exit_plan_mode 的工具回执回给你。想确认还有哪些在等，用 progress_write(action=\"list\")。",
+		if t.sess.QuickChat {
+			// 快速问答（2026-12-28 老板口述）：批准→退出快速问答、直接按计划办事
+			//（不进计划模式）；给修改意见→退出快速问答、进入计划模式修订。
+			modeNote = "本会话在快速问答：批准后自动退出快速问答、直接按计划办事（不进计划模式）；给修改意见则进入计划模式修订，"
+		}
+		return fmt.Sprintf("计划已提交为后台审批 %s（%s）。现在**不要等**；%s用户取消则保持原状。批准或提出意见后，结果会作为一次 exit_plan_mode 的工具回执回给你。想确认还有哪些在等，用 progress_write(action=\"list\")。",
 			item.ID, planFirstLine(plan), modeNote+"; "), nil
 	}
-	if !t.sess.PlanMode {
+	if !t.sess.PlanMode && !t.sess.QuickChat {
 		return "", fmt.Errorf("当前会话不在计划模式，无需提交计划；直接执行即可")
 	}
 	if t.emit != nil {
@@ -864,7 +874,9 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 	case "__approve__":
 		// 用户批了：撤掉库里那份待审批记录（内存等待者的收尾由 requestUserAnswer 做）
 		_ = t.app.Store.ClearPendingPlan(t.sess.ID)
+		wasQuick := t.sess.QuickChat
 		t.sess.PlanMode = false
+		t.sess.QuickChat = false // 快速问答里批准计划＝退出快速问答、直接按计划办事（不进计划模式；2026-12-28）
 		// 步数重算：计划获批是新工作段的起点，主循环检测到信号就把 step 从头计
 		// （探索阶段已消耗的步数不挤占执行阶段；planApproved 只在主循环构造的 tctx 里非 nil）
 		if t.planApproved != nil {
@@ -875,6 +887,9 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 		// 决定已落实：广播「已解决」让各窗口都收掉这张审批卡（requestUserAnswer 的
 		// 收尾只负责保留场景，不负责这里的收卡）
 		t.app.broadcast(Event{Type: "question_resolved", QuestionID: uq.ID, SessionID: t.sess.ID})
+		if wasQuick {
+			return "用户批准了计划，已退出快速问答。现在按计划开始执行；执行中写文件与执行命令仍受当前权限模式约束。", nil
+		}
 		return "用户批准了计划，会话已退出计划模式。现在按计划开始执行；执行中写文件与执行命令仍受当前权限模式约束。", nil
 	case "__ignore__":
 		// 「取消计划」按钮：用户明确不要这份计划了——记录清掉、卡收掉，本轮停下
@@ -889,13 +904,25 @@ func runExitPlanMode(t *toolContext, args json.RawMessage) (string, error) {
 		return "（用户取消了这份计划：计划审批已取消（作废，不是批准），本轮到此结束。计划正文仍留在对话记录里可查；如仍需要按计划推进，等用户发话后重新提交审批。）", nil
 	case ansUserSpoke:
 		// 用户没审批、直接发了话（voidPendingPlans 唤醒的）：计划作废——库里的记录
-		// 与卡已在那边收掉。本轮**不停**：会话仍在计划模式，用户的新话紧跟在本
-		// 结果之后到达，先处理它；仍要按计划推进就据新话修订后重新提交。
+		// 与卡已在那边收掉。本轮**不停**：会话仍在原状态（计划模式 / 快速问答），
+		// 用户的新话紧跟在本结果之后到达，先处理它；仍要按计划推进就据新话修订后重新提交。
+		if t.sess.QuickChat {
+			return "（用户没有审批这份计划，而是直接发来了新消息：这份计划审批已取消（作废，不是批准）。会话仍在快速问答——先处理用户的新消息；如仍需要按计划推进，据新消息修订计划后重新调用 exit_plan_mode 提交审批。）", nil
+		}
 		return "（用户没有审批这份计划，而是直接发来了新消息：这份计划审批已取消（作废，不是批准）。会话仍在计划模式——先处理用户的新消息；如仍需要按计划推进，据新消息修订计划后重新调用 exit_plan_mode 提交审批。）", nil
 	}
 	// 用户没批（带反馈）：这份待审批记录作废（模型带着反馈修订后会重新提交一份新的）
 	_ = t.app.Store.ClearPendingPlan(t.sess.ID)
 	t.app.broadcast(Event{Type: "question_resolved", QuestionID: uq.ID, SessionID: t.sess.ID})
+	if t.sess.QuickChat {
+		// 快速问答里用户给了修改意见（2026-12-28 老板口述：给了修改意见那就进入
+		// 计划模式）：退出快速问答、进入计划模式，在计划模式下按意见修订。
+		t.sess.QuickChat = false
+		t.sess.PlanMode = true
+		_ = t.app.Store.SaveMeta(t.sess)
+		t.app.broadcast(Event{Type: "session_updated", SessionID: t.sess.ID})
+		return "用户未批准计划，已退出快速问答并进入计划模式。用户反馈：" + ans + "\n请据此修订计划后用 exit_plan_mode 重新提交审批。", nil
+	}
 	return "用户未批准计划，会话仍处于计划模式。用户反馈：" + ans, nil
 }
 

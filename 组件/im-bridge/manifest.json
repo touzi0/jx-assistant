@@ -1,0 +1,21 @@
+{
+  "id": "im-bridge",
+  "name": "连接其他聊天软件",
+  "version": "1.0.0",
+  "description": "把数字助理接到 IM：飞书 / 微信（官方 iLink Bot）/ QQ 官方机器人 / 企业微信 / 钉钉。IM 里发消息 = 吩咐长期助理主对话，回复自动回到来源 IM。白名单+配对码防陌生人，回声防护防循环，各平台主动消息限制如实提示。设置 → 连接其他聊天软件 配置。",
+  "client": {
+    "js": "client.js",
+    "css": "client.css"
+  },
+  "workers": [
+    {
+      "name": "bridge",
+      "command": ["./im-bridge.exe"],
+      "hooks": ["run.end"],
+      "hooksTimeoutMs": 5000,
+      "endpoints": [
+        { "method": "POST", "path": "rpc", "type": "call" }
+      ]
+    }
+  ]
+}

@@ -87,7 +87,7 @@ type ComponentManifest struct {
 //   - Parameters：参数 JSON Schema（进环境快照的能力行说明与调用校验；缺省＝
 //     无参数。刻意保持原始 JSON——组件的参数长什么样由组件自己决定，宿主不建模）
 //   - Modes：可用模式白名单（空＝全部模式）。沿用原专用工具的门控口径：只读
-//     答疑（aux）与长期助理（assistant）通常不声明
+//     答疑（aux）与 AI 助理主管（assistant）通常不声明
 //   - Writes：是否会产生写入副作用（true 的能力在计划模式下暂停，与 write/edit
 //     同理；模型看得见、调用时被拦）
 type ComponentCapability struct {

@@ -37,8 +37,12 @@ function cxsRenderNav() {
   const card = cxsCard();
   if (card) card.classList.toggle('pane-open', cxsNav.level === 2);
   const cur = document.querySelector('#cxs-nav .set-nav-item[data-pane="' + cxsNav.pane + '"]');
-  $('cxs-back-title').textContent = cxsNav.level === 2 && cur ? cur.textContent.trim() : '本对话的组件与插件';
+  $('cxs-back-title').textContent = cxsNav.level === 2 && cur ? cur.textContent.trim() : '本对话设置';
   $('cxsession').classList.toggle('hidden', !cxsNav.open);
+  // 「对话分享」页（app-share.js）：进这一页就刷新列表（用量/撤销都实时）
+  if (cxsNav.open && cxsNav.level === 2 && cxsNav.pane === 'cxs-share' && window.JXShare) {
+    try { JXShare.renderPane(); } catch (e) { console.warn('[share] render', e); }
+  }
 }
 
 function cxsNavGoto(pane) {
@@ -48,7 +52,7 @@ function cxsNavGoto(pane) {
     cxsHistDepth = 2;
     cxsHistPush();
   }
-  cxsRenderNav();
+  cxsRenderNav(); // 内部会按当前页刷新（对话分享页 → JXShare.renderPane()）
 }
 
 // 当前会话id（浮窗的一切操作都归它；没有会话时入口本来就不显示）
@@ -56,13 +60,14 @@ function cxsSessionId() { return (state.cur && state.cur.id) || ''; }
 
 /* ---------- 开合 ---------- */
 
-function openCXSessionUI() {
+function openCXSessionUI(pane) {
   const sid = cxsSessionId();
   if (!sid) { toast('还没有打开的对话'); return; }
   cxsForSid = sid;
   cxsNav.open = true;
-  cxsNav.pane = 'cxs-components';
-  cxsNav.level = 2; // 只有几项，直接停在「组件」页
+  // 指定 pane（如加号菜单「对话分享…」→ 'cxs-share'）直达那一页，否则停在「组件」页
+  cxsNav.pane = (pane && document.querySelector('#cxs-nav .set-nav-item[data-pane="' + pane + '"]')) ? pane : 'cxs-components';
+  cxsNav.level = 2; // 只有几项，直接停在所选页
   narrowClosePanels(); // 手机端：进浮窗即收起侧栏浮层
   if (isNarrow() && cxsHistDepth === 0) {
     cxsHistDepth = 1;

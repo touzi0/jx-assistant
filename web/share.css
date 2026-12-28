@@ -1,0 +1,235 @@
+/* share.css —— 对话分享访客页（shares.go 的 shareShellHTML 内联进 <style>）。
+ * 自包含：不依赖站点的 style.css / CSS 变量（远程时页面挂在网关源上，外链必 404）。 */
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: #f5f6f8;
+  color: #1d2129;
+  font: 14px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+.sp-root {
+  height: 100%;
+  display: flex; flex-direction: column;
+  max-width: 900px; margin: 0 auto;
+  background: #fff;
+  min-height: 100vh; min-height: 100dvh;
+}
+.sp-boot { padding: 48px 20px; text-align: center; color: #86909c; }
+
+/* ---------- 头部 ---------- */
+.sp-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  border-bottom: 1px solid #e5e6eb;
+  background: #fff;
+  position: sticky; top: 0; z-index: 5;
+}
+.sp-head-main { flex: 1; min-width: 0; }
+.sp-title {
+  font-size: 15px; font-weight: 600; color: #1d2129;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sp-sub { font-size: 12px; color: #86909c; margin-top: 1px; }
+/* 权限牌：可看、可点开只读说明；没有任何可改的地方 */
+.sp-perm-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid #d9dce2; background: #f7f8fa; color: #4e5969;
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; line-height: 1.4;
+  cursor: pointer; white-space: nowrap;
+}
+.sp-perm-chip:hover { border-color: #94a3b8; color: #1d2129; }
+.sp-perm-chip.sp-perm-high { border-color: #f0b4a8; background: #fdf3f0; color: #b23c17; }
+.sp-perm-lock { font-size: 11px; opacity: .8; }
+
+/* ---------- 消息区 ---------- */
+.sp-msgs { flex: 1; overflow-y: auto; padding: 14px 14px 4px; -webkit-overflow-scrolling: touch; }
+.sp-msgs-inner { display: flex; flex-direction: column; gap: 10px; }
+.sp-older {
+  align-self: center; border: 1px solid #d9dce2; background: #fff; color: #4e5969;
+  border-radius: 999px; padding: 5px 14px; font-size: 12.5px; cursor: pointer;
+}
+.sp-older:hover { border-color: #94a3b8; color: #1d2129; }
+.sp-empty { text-align: center; color: #86909c; padding: 30px 10px; font-size: 13px; }
+
+.sp-row { display: flex; flex-direction: column; max-width: 100%; }
+.sp-row.sp-user { align-items: flex-end; }
+.sp-row.sp-bot { align-items: flex-start; }
+.sp-bubble {
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.sp-user .sp-bubble { background: #e8f2ff; color: #1d2129; border-bottom-right-radius: 4px; }
+.sp-bot .sp-bubble { background: #f4f5f7; color: #1d2129; border-bottom-left-radius: 4px; max-width: 100%; }
+.sp-aiuser .sp-bubble { background: #f0f7ee; }
+.sp-tag { font-size: 11px; color: #86909c; margin: 0 4px 3px 0; }
+.sp-note-row { align-items: center; }
+.sp-note-body {
+  font-size: 12px; color: #86909c; background: #f7f8fa; border: 1px dashed #e5e6eb;
+  border-radius: 8px; padding: 6px 10px; max-width: 92%; white-space: pre-wrap;
+}
+
+/* 思考 / 工具折叠 */
+.sp-think, .sp-tools {
+  max-width: 100%; margin-bottom: 5px; font-size: 12.5px; color: #4e5969;
+}
+.sp-think > summary, .sp-tools > summary {
+  cursor: pointer; color: #86909c; list-style: none; user-select: none;
+}
+.sp-think > summary::-webkit-details-marker, .sp-tools > summary::-webkit-details-marker { display: none; }
+.sp-think > summary::before { content: '▸ '; }
+.sp-think[open] > summary::before { content: '▾ '; }
+.sp-think-body {
+  white-space: pre-wrap; word-break: break-word; color: #6b7280;
+  border-left: 2px solid #e5e6eb; padding: 4px 0 4px 9px; margin-top: 4px;
+  max-height: 260px; overflow: auto;
+}
+.sp-tool-line { padding: 2px 0 2px 8px; color: #6b7280; word-break: break-all; }
+.sp-tool-line b { color: #4e5969; font-weight: 600; }
+.sp-tool-body {
+  white-space: pre-wrap; word-break: break-word; color: #6b7280;
+  border-left: 2px solid #e5e6eb; padding: 4px 0 4px 9px; margin-top: 4px;
+  max-height: 220px; overflow: auto; font-size: 12px;
+}
+
+/* 实时区 */
+.sp-live { display: flex; flex-direction: column; gap: 8px; }
+.sp-stream .sp-bubble { background: #f4f5f7; }
+.sp-tool-live {
+  font-size: 12px; color: #4e5969; background: #f7f8fa; border: 1px solid #eceef2;
+  border-radius: 8px; padding: 4px 9px; align-self: flex-start; max-width: 100%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sp-tool-dot { margin-right: 4px; color: #86909c; }
+.sp-tool-args { color: #86909c; }
+
+/* markdown 内容 */
+.sp-md p { margin: 0 0 8px; }
+.sp-md p:last-child { margin-bottom: 0; }
+.sp-md h1, .sp-md h2, .sp-md h3, .sp-md h4 { margin: 10px 0 6px; line-height: 1.4; }
+.sp-md h1 { font-size: 18px; } .sp-md h2 { font-size: 16px; } .sp-md h3 { font-size: 15px; }
+.sp-md ul, .sp-md ol { margin: 4px 0 8px; padding-left: 22px; }
+.sp-md code {
+  background: #ebedf0; border-radius: 4px; padding: 1px 4px; font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.sp-md pre {
+  background: #1f2429; color: #e6e8eb; padding: 10px 12px; border-radius: 8px;
+  overflow: auto; margin: 6px 0 8px;
+}
+.sp-md pre code { background: transparent; color: inherit; padding: 0; }
+.sp-md table { border-collapse: collapse; margin: 6px 0 8px; font-size: 13px; }
+.sp-md th, .sp-md td { border: 1px solid #dcdfe6; padding: 4px 8px; }
+.sp-md blockquote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid #d9dce2; color: #4e5969; }
+.sp-md a { color: #1664ff; }
+.sp-img { max-width: 100%; border-radius: 8px; margin: 6px 0; display: block; }
+.sp-img-broken { display: none; }
+
+/* ---------- 提问卡 ---------- */
+.sp-questions { display: flex; flex-direction: column; gap: 8px; padding: 0 0 8px; }
+.sp-qcard {
+  border: 1px solid #d6e4ff; background: #f5f9ff; border-radius: 10px; padding: 10px 12px;
+}
+.sp-approval-hint { border-color: #ffe0b5; background: #fff9f0; }
+.sp-qhead { font-size: 12.5px; font-weight: 600; color: #1664ff; margin-bottom: 4px; }
+.sp-approval-hint .sp-qhead { color: #b25e09; }
+.sp-qtext { font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
+.sp-qplan {
+  margin: 6px 0; padding: 8px 10px; background: #fff; border: 1px solid #e5e6eb; border-radius: 8px;
+  font-size: 12px; white-space: pre-wrap; max-height: 260px; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.sp-qacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sp-qbtn {
+  border: 1px solid #d9dce2; background: #fff; color: #1d2129;
+  border-radius: 8px; padding: 5px 12px; font-size: 13px; cursor: pointer;
+}
+.sp-qbtn:hover { border-color: #1664ff; color: #1664ff; }
+.sp-qbtn-ok { background: #1664ff; border-color: #1664ff; color: #fff; }
+.sp-qbtn-ok:hover { background: #0e54e0; color: #fff; }
+.sp-qfree { display: flex; gap: 6px; margin-top: 8px; }
+.sp-qinput {
+  flex: 1; min-width: 0; border: 1px solid #d9dce2; border-radius: 8px;
+  padding: 5px 9px; font-size: 13px; outline: none;
+}
+.sp-qinput:focus { border-color: #1664ff; }
+.sp-qhint { font-size: 12px; color: #86909c; margin-top: 6px; }
+
+/* ---------- 底部输入 ---------- */
+.sp-foot {
+  border-top: 1px solid #e5e6eb; padding: 10px 12px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  background: #fff;
+}
+.sp-input-row { display: flex; gap: 8px; align-items: flex-end; }
+.sp-input {
+  flex: 1; min-width: 0; resize: none; border: 1px solid #d9dce2; border-radius: 10px;
+  padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.5; outline: none;
+  max-height: 160px; background: #fff; color: #1d2129;
+}
+.sp-input:focus { border-color: #1664ff; }
+.sp-send, .sp-stop {
+  flex: none; border: 0; border-radius: 10px; padding: 9px 16px;
+  font-size: 14px; cursor: pointer;
+}
+.sp-send { background: #1664ff; color: #fff; }
+.sp-send:hover { background: #0e54e0; }
+.sp-send:disabled { opacity: .6; cursor: default; }
+.sp-stop { background: #f0f1f4; color: #1d2129; border: 1px solid #d9dce2; }
+.sp-stop:hover { color: #d43c3c; border-color: #d43c3c; }
+.sp-stop:disabled { opacity: .5; cursor: default; }
+.sp-note { font-size: 11.5px; color: #86909c; margin-top: 6px; line-height: 1.5; }
+.sp-foot-readonly { background: #fafbfc; }
+.sp-foot-readonly .sp-input-row { display: none; }
+.sp-foot-readonly .sp-note { margin-top: 0; text-align: center; }
+
+/* ---------- 权限说明弹窗（只读：可看，没有可点选的档位） ---------- */
+.sp-modal {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(19, 22, 26, .45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.sp-modal.hidden { display: none; }
+.sp-modal-card {
+  background: #fff; border-radius: 14px; padding: 18px 18px 14px;
+  max-width: 420px; width: 100%;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .22);
+}
+.sp-modal-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+.sp-modal-perm { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.sp-perm-name { font-size: 16px; font-weight: 600; }
+.sp-perm-risk { font-size: 11.5px; border-radius: 999px; padding: 1px 8px; }
+.sp-risk-hi { background: #fdecea; color: #b42318; }
+.sp-risk-mid { background: #fff5e6; color: #b25e09; }
+.sp-risk-lo { background: #eaf7ee; color: #18794e; }
+.sp-modal-desc { font-size: 13.5px; color: #4e5969; margin: 0 0 8px; white-space: pre-wrap; }
+.sp-modal-hint { font-size: 12.5px; color: #86909c; margin: 0 0 12px; }
+.sp-modal-ok {
+  display: block; width: 100%; border: 0; border-radius: 10px;
+  background: #1664ff; color: #fff; padding: 9px 0; font-size: 14px; cursor: pointer;
+}
+.sp-modal-ok:hover { background: #0e54e0; }
+
+/* ---------- 轻提示 / 失效页 ---------- */
+.sp-toast {
+  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%) translateY(8px);
+  background: rgba(31, 36, 41, .92); color: #fff; font-size: 13px;
+  padding: 7px 14px; border-radius: 8px; opacity: 0; pointer-events: none;
+  transition: opacity .18s, transform .18s; z-index: 60; max-width: 90vw;
+}
+.sp-toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+.sp-fatal { padding: 48px 20px; text-align: center; color: #4e5969; }
+.sp-fatal h3 { color: #1d2129; margin: 0 0 8px; }
+.sp-fatal-sub { font-size: 12px; color: #86909c; }
+
+@media (max-width: 520px) {
+  .sp-bubble { max-width: 94%; }
+  .sp-msgs { padding: 10px 10px 2px; }
+  .sp-head { padding-left: 10px; padding-right: 10px; }
+}

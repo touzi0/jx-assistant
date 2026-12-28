@@ -108,9 +108,12 @@ if ($ExeSource -ne "") {
   Copy-Item $ExeSource $exe -Force
 } else {
   Write-Host "== 编译主程序（注入桌面模式默认值与版本号——engine 块进程重启后要靠 appVersion 认出自己已是新版，漏注入会让待重启横幅永远不消）"
-  # 先把组件里的独立语音输入法编出来（独立 Go 模块，主程序 build 不带它）
+  # 先把组件里的独立 Go worker 编出来（独立模块，主程序 build 不带它们）：
+  # 语音输入法 + im-bridge（连接其他聊天软件）——照「编译产物不入库、出包现场编译」惯例
   & (Join-Path $PSScriptRoot "编译语音输入法.ps1")
   if ($LASTEXITCODE -ne 0) { throw "语音输入法编译失败" }
+  & (Join-Path $PSScriptRoot "编译im-bridge.ps1")
+  if ($LASTEXITCODE -ne 0) { throw "im-bridge 编译失败" }
   go build -trimpath -ldflags "-s -w -H=windowsgui -X main.desktopDefault=1 -X main.appVersion=$Version" -o $exe $root
   if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
 }

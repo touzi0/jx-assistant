@@ -11,7 +11,7 @@ package main
 // attachmentMaxEdge，必要时降质、再降分辨率。设计动机（2026-11-27 真 bug）：
 // 一张 5MB+ 的高分辨率图原样 base64 后请求体近 10MB，视觉模型的网关直接拒收
 // （400/413），而这张图只要留在上下文里，**之后每一步**都带着它、步步失败；
-// 长期助理读那段历史时信封又被原样内联，连别的会话也跟着崩。预算与缩放是
+// AI 助理主管读那段历史时信封又被原样内联，连别的会话也跟着崩。预算与缩放是
 // 这条链上唯一的闸门，放在入库处一次做对，内联处再做一道兜底（老版本入库的
 // 大图现场缩一次并缓存）。历史查询工具读回的文本不含信封（historytools.go），
 // 读历史永远不会把原图带进上下文。
@@ -461,9 +461,19 @@ func (a *App) inlineSized(rel string) (data []byte, mt string, ok bool) {
 
 // imageEnvelope 生成写进工具结果文本的图片信封；path 为源文件（供模型与用户对照）。
 func imageEnvelope(att *Attachment, srcPath string) string {
+	return imageEnvelopeWith(att, srcPath, "")
+}
+
+// imageEnvelopeWith 是 imageEnvelope 的可附加属性版：extra 是一段额外的属性
+// （如 userimage.go 的 shrunkFrom，把原图规模带给拆分后的自动工具结果）。
+func imageEnvelopeWith(att *Attachment, srcPath, extra string) string {
 	src := strings.ReplaceAll(filepath.ToSlash(srcPath), `"`, `'`)
-	return fmt.Sprintf(`<image attachment="%s" mediaType="%s" width="%d" height="%d" bytes="%d" path="%s" />`,
+	attrs := fmt.Sprintf(`attachment="%s" mediaType="%s" width="%d" height="%d" bytes="%d" path="%s"`,
 		att.File, att.MediaType, att.Width, att.Height, att.Bytes, src)
+	if extra != "" {
+		attrs += " " + extra
+	}
+	return "<image " + attrs + " />"
 }
 
 // inlineNote read_image 结果里向模型交代图片的处理情况。缩过的只报缩放
@@ -686,13 +696,16 @@ func mcpImagesEnvelope(app *App, images []mcpImage) string {
 // inlineImagesForRequest 是发给模型前的最后一步变换：当前模型支持视觉时，
 // 把历史里工具结果携带的图片信封内联为 user 角色的 base64 内容块
 // （紧跟该步全部工具结果之后；部分兼容端不接受 tool 角色直接携带图片）；
-// **用户消息文本里的信封（上传图片的注记）就地升级为多模态消息**——图片
-// 随这条消息直接发给模型，跟文字消息同权，模型不必再调 read_image 看图；
-// 消息 content 里直接躺着的多模态 image_url 块（历史消息形态）也在这里过
-// 预算闸门（gateMultipartImages）——进请求体的视觉内容没有例外。
-// 纯文本模型把用户消息里的信封换成「路径 + 看不了图」说明（noteUserImages）：
-// 模型仍知道图在哪、可自己调 read_image/OCR，或提示用户换模型。超过单次张数
-// 上限的图片留在信封里不内联（最老的先被卸载）；超预算又缩不动的也不内联。
+// 用户发来的图片以「自动注入的 read_image 工具结果」（origin=userimage，见
+// userimage.go）形态走的就是这条工具信封路径；老会话里用户消息文本中残留的
+// 信封（12-19 版落库形态）仍由 inlineUserImages 就地升级兜底；消息 content 里
+// 直接躺着的多模态 image_url 块（历史消息形态）也在这里过预算闸门
+// （gateMultipartImages）——进请求体的视觉内容没有例外。
+// 纯文本模型把信封换成「路径 + 看不了图」说明（noteUserImages）：模型仍知道
+// 图在哪、可自己调 read_image/OCR，或提示用户换模型。超过单次张数上限的图片
+// 留在信封里不内联（最老的先被卸载）；超预算又缩不动的也不内联——自动注入的
+// 用户图片（call id 前缀 autoImageCallPrefix）进不了请求时信封换成标注，不让
+// 模型以为它「看过」。
 func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Message {
 	if app == nil {
 		return msgs
@@ -723,28 +736,54 @@ func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Messag
 			out = append(out, m)
 			continue
 		}
-		out = append(out, m)
 		s, ok := m.Content.(string)
-		if !ok {
-			continue
+		if ok {
+			autoImg := strings.HasPrefix(m.ToolCallID, autoImageCallPrefix)
+			type envRepl struct {
+				start, end int
+				text       string
+			}
+			var repls []envRepl
+			for _, loc := range imageEnvelopeRe.FindAllStringSubmatchIndex(s, -1) {
+				tag, rel := s[loc[0]:loc[1]], s[loc[2]:loc[3]]
+				if inlined >= attachmentMaxPerRequest {
+					// 张数上限已满：模型自己调的工具信封保持占位（旧口径）；用户
+					// 发来的图换上限标注，不让模型以为看到了第 N 张
+					if autoImg {
+						repls = append(repls, envRepl{loc[0], loc[1],
+							fmt.Sprintf("（第 %d 张图超出单次内联张数上限（%d），本次没有发给你；需要看内容请让用户分批发送）", inlined+1, attachmentMaxPerRequest)})
+					}
+					continue
+				}
+				data, mt, ok := app.inlineSized(rel)
+				if !ok {
+					if autoImg {
+						repls = append(repls, envRepl{loc[0], loc[1], userImageFailNote(tag)})
+					}
+					continue
+				}
+				if len(pending) == 0 {
+					pending = append(pending, ContentPart{Type: "text", Text: "（上面工具结果里引用的图片，供你查看）"})
+				}
+				pending = append(pending, ContentPart{
+					Type:     "image_url",
+					ImageURL: &ImageURL{URL: "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(data)},
+				})
+				inlined++
+			}
+			if len(repls) > 0 {
+				var b strings.Builder
+				last := 0
+				for _, r := range repls {
+					b.WriteString(s[last:r.start])
+					b.WriteString(r.text)
+					last = r.end
+				}
+				b.WriteString(s[last:])
+				m.Content = b.String()
+			}
 		}
-		for _, match := range imageEnvelopeRe.FindAllStringSubmatch(s, -1) {
-			if inlined >= attachmentMaxPerRequest {
-				break // 张数上限已满，本条及后续信封保持占位
-			}
-			data, mt, ok := app.inlineSized(match[1])
-			if !ok {
-				continue
-			}
-			if len(pending) == 0 {
-				pending = append(pending, ContentPart{Type: "text", Text: "（上面工具结果里引用的图片，供你查看）"})
-			}
-			pending = append(pending, ContentPart{
-				Type:     "image_url",
-				ImageURL: &ImageURL{URL: "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(data)},
-			})
-			inlined++
-		}
+		out = append(out, m)
 	}
 	flush()
 	return out
@@ -752,10 +791,12 @@ func inlineImagesForRequest(app *App, msgs []Message, target LLMTarget) []Messag
 
 // inlineUserImages 把 user 消息（含 aiuser/派发附件）文本里的图片信封就地升级
 // 为多模态内容块：文本块在前（信封行换成一交代行），图片块随后——图片随这条
-// 消息直接发给模型。进不了请求的图（超单次张数上限、缩不动/读不到）信封行换
-// 成失败标注，不能让模型以为它「看过」。张数与工具信封内联共用同一个计数
-// （attachmentMaxPerRequest）。落库形态不变（含信封的文本），每次请求组装时
-// 动态升级——压缩、历史回看、判重等落库链路全部走既有文本口径。
+// 消息直接发给模型。**只服务 12-19 版落库的老会话**（当时图片挂在用户消息里；
+// 2026-12-22 起新消息的信封在落库时就被拆成自动注入的 read_image 工具结果，
+// 走工具信封链路，进不到这里）。进不了请求的图（超单次张数上限、缩不动/
+// 读不到）信封行换成失败标注，不能让模型以为它「看过」。张数与工具信封内联
+// 共用同一个计数（attachmentMaxPerRequest）。落库形态不变（含信封的文本），
+// 每次请求组装时动态升级——压缩、历史回看、判重等落库链路全部走既有文本口径。
 func inlineUserImages(app *App, m Message, inlined *int) (Message, bool) {
 	s, ok := m.Content.(string)
 	if !ok || !strings.Contains(s, "<image attachment=") {
@@ -812,19 +853,25 @@ func looksLikeFilePath(p string) bool {
 	return p != "" && (strings.ContainsAny(p, `/\`) || strings.Contains(p, "."))
 }
 
-// noteUserImages 纯文本模型的用户消息信封处理：图片本体发不了（模型不认
+// noteUserImages 纯文本模型的用户图片信封处理：图片本体发不了（模型不认
 // image_url 块），信封换成「文件地址 + 看不了图」说明行——模型知道有图、
 // 在哪，需要看内容时自己调 read_image/OCR，或提示用户换用支持视觉的模型。
-// 其余消息原样不动（工具结果信封保持原样，read_image 的 inlineNote 已交代
-// 「当前模型不支持图片」）。
+// 两种载体都处理：老会话用户消息文本里的信封（12-19 版落库形态），与自动
+// 注入的图片工具结果（origin=userimage，见 userimage.go）；其余消息原样不动
+// （模型自己调的 read_image 等工具信封保持原样，inlineNote 已交代「当前模型
+// 不支持图片」）。
 func noteUserImages(msgs []Message) []Message {
 	out := msgs
 	touched := false
 	for i, m := range msgs {
-		if m.Role != "user" {
-			continue
+		var m2 Message
+		var changed bool
+		switch {
+		case m.Role == "user":
+			m2, changed = noteUserEnvelopes(m)
+		case m.Role == "tool" && strings.HasPrefix(m.ToolCallID, autoImageCallPrefix):
+			m2, changed = noteAutoImageTool(m)
 		}
-		m2, changed := noteUserEnvelopes(m)
 		if !changed {
 			continue
 		}
@@ -844,13 +891,23 @@ func noteUserEnvelopes(m Message) (Message, bool) {
 	if !ok || !strings.Contains(s, "<image attachment=") {
 		return m, false
 	}
-	replaced := imageEnvelopeRe.ReplaceAllStringFunc(s, func(tag string) string {
-		ref := "data/attachments/" + firstSegment(imgEnvAttRe, tag)
-		if p := firstSegment(imgEnvPathRe, tag); looksLikeFilePath(p) {
-			ref = p
-		}
-		return fmt.Sprintf("（收到用户发来的图片，文件位于 %s；当前模型不支持直接看图——需要看内容时用 read_image 读取该文件或改用 OCR，或让用户换用支持视觉的模型）", ref)
-	})
+	replaced := imageEnvelopeRe.ReplaceAllStringFunc(s, userImagePathHint)
+	if replaced == s {
+		return m, false
+	}
+	m.Content = replaced
+	return m, true
+}
+
+// noteAutoImageTool 纯文本模型对自动注入的图片工具结果（origin=userimage）的
+// 信封处理：换成与用户消息信封同一句的说明行（userImagePathHint）——给文件
+// 地址、说明看不了图、指路 read_image/OCR。
+func noteAutoImageTool(m Message) (Message, bool) {
+	s, ok := m.Content.(string)
+	if !ok || !strings.Contains(s, "<image attachment=") {
+		return m, false
+	}
+	replaced := imageEnvelopeRe.ReplaceAllStringFunc(s, userImagePathHint)
 	if replaced == s {
 		return m, false
 	}

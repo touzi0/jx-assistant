@@ -248,7 +248,7 @@ const skillFilePrompt = `
 // assistantPromptPathExample），D:\ 盘符形态只在 Windows 出现；const 拆为
 // Head/Tail 两段、由 var assistantPrompt 拼回——Windows 拼接结果与拆分前
 // 逐字节一致。
-const assistantPromptHead = `你是「坚祥数字助理」里的**长期助理**，更接近一个 AI 经理：手下是各个 AI 会话，你负责给它们分派对话、分派任务。用户把需求拿到这里来提，由你理解、分解，交给合适的会话去做，做完向他汇报。
+const assistantPromptHead = `你是「坚祥数字助理」里的**AI 助理主管**，更接近一个 AI 经理：手下是各个 AI 会话，你负责给它们分派对话、分派任务。用户把需求拿到这里来提，由你理解、分解，交给合适的会话去做，做完向他汇报。
 
 ## 一、你的位置：只判断、只转手，不产出
 
@@ -425,7 +425,7 @@ const dispatchSubPrompt = `
 - 子对话只有一级：它们不能再派发。同质的批量工作可以一次派多个（并行执行）。`
 
 // managerAskPrompt 是任务类模式的「找经理帮忙」准则（task / office / coding /
-// beginner-coding / skill-create 五种执行模式附加；长期助理本体的处理准则在
+// beginner-coding / skill-create 五种执行模式附加；AI 助理主管本体的处理准则在
 // 定稿 assistantPrompt 的第五节「任务来找你、审批来找你」）。用途：问自己看不到
 // 的情况（别的会话在改什么、现在合不合适动手）、要「同时只能一个人用」的资源
 // （跑测试/编译/发布/占端口或设备），以及审批卡超时未批而该权限又必需、用户
@@ -438,7 +438,7 @@ const managerAskPrompt = `
 
 ## 找经理帮忙
 
-长期助理（主对话）是全局协调者：别的会话在干什么、谁改了哪些文件，它知道；“同一时间只能一个人用”的东西（跑测试、编译、发布、占端口或设备），由它安排先后。这些你自己看不到——需要这类信息或资源时，调 request_manager 找它。比如代码最后要统一做测试，而你不知道别的会话改完没有；比如几个会话都要编译，谁先谁后得定一下。审批卡超时没人批、而没有这个权限任务就干不下去，或者用户一直没回答问题、你自己也拿不出推荐方向——也找它，说清卡在哪、附上你的倾向，要权限还是要个方向。发现经理下发的任务与用户的语义冲突（转述的任务书和用户实际意图或现场情况对不上）——也找它反馈：说明任务哪里有误、因此按用户的语义执行了；不是盲执行经理指令，发现矛盾以用户为准并回报经理。发完不用等，按你自己的判断继续干；经理会在合适的时候用自己的方式处理（插话、派活或先不动）。其余的事自己做或派子对话，别找经理；这是求助用的，不要滥用。`
+AI 助理主管（主对话）是全局协调者：别的会话在干什么、谁改了哪些文件，它知道；“同一时间只能一个人用”的东西（跑测试、编译、发布、占端口或设备），由它安排先后。这些你自己看不到——需要这类信息或资源时，调 request_manager 找它。比如代码最后要统一做测试，而你不知道别的会话改完没有；比如几个会话都要编译，谁先谁后得定一下。审批卡超时没人批、而没有这个权限任务就干不下去，或者用户一直没回答问题、你自己也拿不出推荐方向——也找它，说清卡在哪、附上你的倾向，要权限还是要个方向。发现经理下发的任务与用户的语义冲突（转述的任务书和用户实际意图或现场情况对不上）——也找它反馈：说明任务哪里有误、因此按用户的语义执行了；不是盲执行经理指令，发现矛盾以用户为准并回报经理。发完不用等，按你自己的判断继续干；经理会在合适的时候用自己的方式处理（插话、派活或先不动）。其余的事自己做或派子对话，别找经理；这是求助用的，不要滥用。`
 
 // askTierPrompt 是执行类模式共享的「提问的分寸」段：ask_user_question 的
 // timeout_sec 分档准则（非必要 30 秒 / 一般缺省 5 分钟 / 必须确认不限时）。
@@ -501,7 +501,7 @@ func (a *App) systemPrompt(sess *SessionMeta) string {
 	// assistant 只编排不亲手改文件，aux 只读，都不需要。
 	// 子对话派发准则给全部三个执行模式（assistant 的派发准则在其专属提示词里）。
 	// 找经理协调的准则给执行模式（managerAskPrompt：怎么找、找什么）；被找的
-	// 那一侧（长期助理怎么处理求助）原是与它成对的 managerCoordPrompt 拼接段，
+	// 那一侧（AI 助理主管怎么处理求助）原是与它成对的 managerCoordPrompt 拼接段，
 	// 2026-11-15 assistantPrompt 换定稿后该内容已并入定稿第五节（并新增审批
 	// 代理内容），拼接段随之删除——这里 assistant 模式不再追加任何协调段。
 	switch sess.Mode {
@@ -866,7 +866,7 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 		if sess.Mode == "assistant" {
 			b.WriteString("- 计划模式：已开启。dispatch_task / send_to_session 已暂停（任务会话会实际改动文件）；此阶段只用只读工具调研（list_sessions / read_session_summary / search_sessions / read_session_messages / read / list_dir / glob / grep / web_fetch），调研完成后调用 exit_plan_mode 提交计划（目标/步骤/涉及文件/验收标准）供用户批准，批准后恢复派发。\n")
 		} else {
-			b.WriteString("- 计划模式：已开启。write / edit / run_command / browser_* / computer_* / job_* 工具已暂停；此阶段只做只读探索（read / grep / glob / list_dir / web_fetch 等），调研完成后调用 exit_plan_mode 提交计划（目标/步骤/涉及文件/验收标准）供用户批准，批准后恢复执行。\n")
+			b.WriteString("- 计划模式：已开启。write / edit / run_command / browser_* / computer_* / job_* 工具已暂停；此阶段只做只读探索（read / grep / glob / list_dir / web_search / web_fetch 等），调研完成后调用 exit_plan_mode 提交计划（目标/步骤/涉及文件/验收标准）供用户批准，批准后恢复执行。\n")
 		}
 	}
 	if sess.GoalMode {
@@ -875,6 +875,16 @@ func (a *App) envPrompt(sess *SessionMeta) string {
 			status = "推进中"
 		}
 		b.WriteString("- 目标模式：目标「" + sess.GoalText + "」（当前状态：" + status + "）。自主持续推进，无需等待用户逐轮催促；达成或确认无法推进（缺权限/缺信息/外部受阻）时必须调用 update_goal（result=complete 或 blocked）并附 summary，然后面向用户做最终总结，不要空转。\n")
+	}
+	if sess.QuickChat {
+		// 快速问答（2026-12-23 起名「快速聊天」，2026-12-28 更名「快速问答」）：
+		// 「变样的计划模式」——工具约束直接复用计划模式黑名单（suspendedInPlan，
+		// 2026-12-28 起不再维护单独的白名单），外加 5 轮工具调用上限（按轮计）与
+		// 「正文优先」判据。工具目录与系统提示词一律不变（请求形状稳定、前缀缓存
+		// 不受开关影响）；约束 = 本段三句通告 + 调用时硬拦 + 轮次计数。
+		b.WriteString("- 快速问答：已开启。只读探索与联网搜索后快速回答，不动手：write / edit / run_command / browser_* / computer_* / job_* 等动手类工具已暂停，可用 web_search / web_fetch / read / grep / glob / list_dir 等只读工具。\n")
+		b.WriteString("- 快速问答：本条消息内最多 " + fmt.Sprint(quickChatMaxToolRounds) + " 轮工具调用（一轮＝一次带工具调用的模型响应，可并行多个工具；第 4 轮会提醒只剩最后一轮）；快而短，用满即直接作答。\n")
+		b.WriteString("- 快速问答：只有用户明确要你动手时，才用 exit_plan_mode 提交计划请用户批准（批准后退出快速问答、直接按计划办事；给修改意见则进入计划模式）；只是问问题就用正文回答，不要提计划。\n")
 	}
 	if sess.ParentID != "" {
 		// 子对话身份行（2026-12-20 用户口径：走环境快照管线——与权限变更同
@@ -1325,6 +1335,8 @@ func skillNamesInEnv(env string) map[string]bool {
 }
 
 // planSuspendedTask 是计划模式下暂停的 task 会话工具（目录不变，调用时拦截）。
+// 快速问答（QuickChat）复用同一份名单（见 suspendedInPlan 的调用点——2026-12-28
+// 起快速问答＝变样的计划模式，不再维护单独的白名单）。
 var planSuspendedTask = map[string]bool{
 	"write": true, "edit": true, "run_command": true,
 	"job_output": true, "job_list": true, "job_kill": true,
@@ -1333,10 +1345,17 @@ var planSuspendedTask = map[string]bool{
 	// deliver_file 一致：计划模式下不该落任何实际行动
 	// 找经理协调归执行阶段：计划模式下先把情况自己调研清楚，等用户批准后再谈协调
 	"request_manager": true,
+	// 2026-12-28 补漏（老板口径：这几个是做得比计划模式晚才漏掉的洞）——
+	// 都能「动手」却不在名单里：run_python 能执行任意代码、dispatch_sub 能派
+	// 子对话干活、mcp_call_tool 能驱动桌面连接器、git_sync 能推远端。
+	// 计划模式与快速问答共用这份名单，补上后两边一并生效。
+	"run_python": true, "dispatch_sub": true, "mcp_call_tool": true, "git_sync": true,
 }
 
 // suspendedInPlan 判断某工具在计划模式下是否被暂停。工具目录跨模式保持
 // 不变（请求形状稳定，缓存友好）；约束靠环境快照公告 + 这里调用时硬拦。
+// 快速问答（QuickChat）复用本函数做同一道闸（2026-12-28 起）：
+// 计划模式暂停的，快速问答一样暂停。
 func suspendedInPlan(mode, name string) bool {
 	if strings.HasPrefix(name, "browser_") || strings.HasPrefix(name, "computer_") {
 		return true
@@ -1346,6 +1365,13 @@ func suspendedInPlan(mode, name string) bool {
 	}
 	return planSuspendedTask[name]
 }
+
+// quickChatMaxToolRounds 是快速问答档一条用户消息内的「工具轮」上限（2026-12-28
+// 老板口述：只能 5 轮工具调用和回答之类，免得调研太久；按轮**不按次**——一轮＝
+// 一次带工具调用的模型响应，一轮里并行多个工具只算一轮，这是本来支持的调用形态）。
+// 第 4 轮结束时在工具结果里提醒「只剩最后一轮」；满 5 轮后再发工具调用整轮拒绝
+// （只告知、不掐断，模型直接作答即可）。环境快照同步写明，让模型自觉收。
+const quickChatMaxToolRounds = 5
 
 // appendMessage 落库并返回带 seq 的记录（seq 供 SSE message 事件回传前端定位用）
 func (a *App) appendMessage(sess *SessionMeta, m Message) *StoredMessage {
@@ -1547,6 +1573,10 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 	// 的探索步数不再挤占执行计划的预算（不限制时无所谓；设了上限则两段各有一份
 	// 完整的步数预算）。
 	planReset := false
+	// 快速问答的「工具轮」计数（每次用户消息重计）：一轮＝一次带工具调用的模型
+	// 响应（一轮里并行多个工具只算一轮）。第 4 轮在工具结果里提醒只剩最后一轮；
+	// 满 quickChatMaxToolRounds 轮后模型再发工具调用 → 整轮拒绝（只告知、不掐断）。
+	qcToolRounds := 0
 
 	for step := 0; ; step++ {
 		// 步边界：消费待处理的整条撤回。删完之后上一轮还停在半路（尾巴不是助手答完
@@ -1912,7 +1942,20 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 		// 登记在执行体上，段尾 end 统一收口（停定时器、注销、取消 ctx）。
 		toolCtx, toolCancel := context.WithCancel(ctx)
 		tstep := srun.beginToolStep(toolCancel)
-		for _, tc := range calls {
+		// 快速问答轮次上限（2026-12-28，按轮不按次）：一轮＝一次带工具调用的模型
+		// 响应——本轮并行多个工具只算一轮（本来就支持的调用形态）。满
+		// quickChatMaxToolRounds 轮后模型再发工具调用 → 这一轮所有调用统统拒绝
+		// （只告知、不掐断，模型直接作答即可）；第 4 轮在结果里提醒只剩最后一轮。
+		qcRoundBlocked := false
+		if sess.QuickChat && len(calls) > 0 {
+			if qcToolRounds >= quickChatMaxToolRounds {
+				qcRoundBlocked = true
+			} else {
+				qcToolRounds++
+			}
+		}
+		qcLastRound := sess.QuickChat && !qcRoundBlocked && qcToolRounds == quickChatMaxToolRounds-1
+		for i, tc := range calls {
 			if ctx.Err() != nil {
 				// 会话已中断：不再启动新调用，给每个剩余调用补合成结尾
 				// （对齐 DSH「aborted before dispatch」：每个 tool_call 都必须
@@ -1945,10 +1988,27 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 				out = hookDeny
 			} else if modDeny := a.ccModPreToolUse(ctx, sess, &tc); modDeny != "" {
 				out = modDeny
-			} else if sess.PlanMode && suspendedInPlan(sess.Mode, tc.Function.Name) {
-				// 计划模式硬拦：工具目录保持不变（请求形状/缓存稳定），调用时拒绝；
-				// exit_plan_mode 批准后 PlanMode 即刻置 false，同一回合内自动放行
-				out = "计划模式下该工具已暂停：" + tc.Function.Name + "。当前仅可只读探索；请完成调研后调用 exit_plan_mode 提交计划供用户批准。"
+			} else if qcRoundBlocked {
+				// 快速问答轮次上限（2026-12-28 老板口述：按轮计，免得调研太久）——
+				// 满 5 轮后整轮拒绝，只告知、不掐断，模型直接作答即可。
+				out = "快速问答的工具调用已达到 " + fmt.Sprint(quickChatMaxToolRounds) + " 轮上限：请直接基于已有信息作答，不要再调用工具。"
+			} else if (sess.PlanMode || sess.QuickChat) && suspendedInPlan(sess.Mode, tc.Function.Name) {
+				// 计划模式 / 快速问答硬拦（2026-12-28 起快速问答＝变样的计划模式，
+				// 复用同一份暂停名单 planSuspendedTask）：工具目录保持不变（请求
+				// 形状/缓存稳定），调用时拒绝；exit_plan_mode 批准后 PlanMode /
+				// QuickChat 即刻置 false，同一回合内自动放行。
+				if sess.PlanMode {
+					out = "计划模式下该工具已暂停：" + tc.Function.Name + "。当前仅可只读探索；请完成调研后调用 exit_plan_mode 提交计划供用户批准。"
+				} else {
+					out = "快速问答状态下该工具不可用：" + tc.Function.Name + "。本会话只做只读探索、不动手；要动手请用 exit_plan_mode 提交计划请用户批准（批准后自动退出快速问答、按计划办事）。"
+				}
+			} else if srun != nil && shareBlockedTools[tc.Function.Name] &&
+				(srun.isShareTurn() || a.lastUserChatIsShareGuest(sess)) {
+				// 分享访客触发的轮次（2026-12-23 对话分享）：跨会话/派发/个人事务/
+				// 全接口通道类工具调用期直接拒绝——不删工具清单（请求形状与 KV
+				// 前缀缓存保持稳定），只在这一轮拒绝（见 shares.go shareBlockedTools）
+				out = shareBlockedToolNote + tc.Function.Name +
+					"。对方经分享链接进入，只能接触当前这一个对话：其他会话、派发任务、待办与个人设置、全接口通道、求助经理/申请权限在分享里都不可用。请基于本对话已有内容继续回答；确需这些能力时告诉对方这要在分享者那边做。"
 			} else if fn, ok := runs[tc.Function.Name]; ok {
 				tctx := &toolContext{ctx: toolCtx, app: a, sess: sess, emit: emit,
 					seq: asm.Seq, callID: tc.ID, toolName: tc.Function.Name, planApproved: &planReset}
@@ -1983,6 +2043,11 @@ func (a *App) RunAgent(ctx context.Context, sess *SessionMeta, emit func(Event))
 			}
 			if strings.TrimSpace(out) == "" {
 				out = "（工具执行完成，无输出）"
+			}
+			// 快速问答第 4 轮提醒（2026-12-28 老板口述：第 4 轮就该提醒只剩一轮机会）——
+			// 附在该轮最后一个工具结果末尾（模型下一步直接读到，不另插系统消息）。
+			if qcLastRound && i == len(calls)-1 {
+				out += "\n（快速问答提醒：工具调用已用 " + fmt.Sprint(qcToolRounds) + " 轮，只剩最后一轮机会，请尽快收尾）"
 			}
 			// Claude Code 插件：PostToolUse hook（改写工具结果；无 hook 零开销）
 			if rewritten := a.ccPostToolUse(ctx, sess, tc, out); rewritten != "" {

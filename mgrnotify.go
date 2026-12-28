@@ -1,6 +1,6 @@
 package main
 
-// 「审批/提问的经理代理」：经理（长期助理主对话）投递开启的那一轮执行里，
+// 「审批/提问的经理代理」：经理（AI 助理主管主对话）投递开启的那一轮执行里，
 // 审批卡/提问卡（含计划审批）挂出 mgrNotifyAfterSec 秒（默认 30，设置
 // mgrNotify）仍无人处理时，自动给经理投一条通知——会话标题/id、卡片 id、
 // 问题或申请摘要、可选项与 call_api 代批路径齐全；之后无论谁给出决议（用户
@@ -173,7 +173,7 @@ func (a *App) deliverManagerNotice(sessionID, text string) {
 	}
 	mgr, err := a.assistantSession()
 	if err != nil {
-		log.Printf("[经理代理] 找不到/建不出长期助理主对话，通知未发出: %v", err)
+		log.Printf("[经理代理] 找不到/建不出 AI 助理主管主对话，通知未发出: %v", err)
 		return
 	}
 	d := a.deliverToSession(mgr, text, kindAiUser, mgrNotifyOrigin)
@@ -187,7 +187,7 @@ func (a *App) deliverManagerNotice(sessionID, text string) {
 func (a *App) deliverManagerReport(text string) {
 	mgr, err := a.assistantSession()
 	if err != nil {
-		log.Printf("[经理代理] 找不到/建不出长期助理主对话，决议回告未发出: %v", err)
+		log.Printf("[经理代理] 找不到/建不出 AI 助理主管主对话，决议回告未发出: %v", err)
 		return
 	}
 	a.deliverToSessionNoKick(mgr, text, kindAiUser, mgrNotifyOrigin)
@@ -195,7 +195,7 @@ func (a *App) deliverManagerReport(text string) {
 
 // ---------- 决议来源标注（谁点的，回告里说清） ----------
 
-// managerResolveCaller 判断这条决定请求是否长期助理自己经 call_api 代批的：
+// managerResolveCaller 判断这条决定请求是否 AI 助理主管自己经 call_api 代批的：
 // 直调请求带调用者会话头（runCallAPI 注入），与当前经理主对话相符才算。
 // 前端按钮与远程转发都不带这个头，一律算用户。这只是回告的来源标注，不是
 // 鉴权——call_api 自己已过目录/权限/危险三道闸。
@@ -269,14 +269,14 @@ func (a *App) reportQuestionOutcome(q *UserQuestion, ans string, timedOut bool) 
 		"）的提问卡（" + q.ID + "）已有结果：" + outcome + "。" + mgrOutcomeSourceLine(byMgr, timedOut))
 }
 
-// mgrOutcomeSourceLine 决议来源的回告口径：经理自己选的标「长期助理代选」；
+// mgrOutcomeSourceLine 决议来源的回告口径：经理自己选的标「AI 助理主管代选」；
 // 超时是没人处理，不算谁的决议，不落来源。
 func mgrOutcomeSourceLine(byManager, timedOut bool) string {
 	if timedOut {
 		return ""
 	}
 	if byManager {
-		return "来源：长期助理代选。"
+		return "来源：AI 助理主管代选。"
 	}
 	return "来源：用户在界面处理。"
 }

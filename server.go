@@ -232,7 +232,7 @@ func NewApp(cfg *Config, cfgPath, webDir string) (*App, error) {
 	// 是已知会话模式——前端下拉与 dispatch_task 的 mode 取值都照这份清单，
 	// 出现建不出来的模式即拒绝启动（见 chatmodes.go 的 assertChatModes）
 	assertChatModes()
-	// 求助通道自检：request_manager 只挂执行模式，长期助理/aux 不得有（见
+	// 求助通道自检：request_manager 只挂执行模式，AI 助理主管/aux 不得有（见
 	// requestmgr.go 的 assertManagerChannel）
 	a.assertManagerChannel()
 	// 迁移任务（Flyway 式账本）：一次性清理/搬家在这里跑，执行过记账不再跑
@@ -304,7 +304,7 @@ func modeKnown(m string) bool {
 }
 
 // sessLock 保证同一会话同一时刻只有一轮主循环在运行；
-// 不同会话（含长期助理派发的子会话）互不阻塞。
+// 不同会话（含 AI 助理主管派发的子会话）互不阻塞。
 func (a *App) sessLock(id string) *sync.Mutex {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -356,7 +356,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	a.apiRoute(mux, "GET /api/voicetype/history/wav", a.handleVoicetypeHistoryWav, apiMeta{Summary: "第 i 条记录的原始语音（wav，试听）", Params: "i=序号", Perm: permReadOnly})
 	a.apiRoute(mux, "POST /api/voicetype/history/reidentify", a.handleVoicetypeHistoryReidentify, apiMeta{Summary: "重新识别第 i 条记录", Params: "i=序号；输入法在跑则交它做（走完整分发）", Perm: permReadOnly})
 	a.apiRoute(mux, "GET /api/models", a.handleModels, apiMeta{Summary: "模型清单（全部渠道）", Perm: permReadOnly})
-	// 用户记忆（组件 user-memory，usermemory.go）：设置页与长期助理（call_api
+	// 用户记忆（组件 user-memory，usermemory.go）：设置页与 AI 助理主管（call_api
 	// 整文件通道）共用；未启用时 404。
 	a.apiRoute(mux, "GET /api/user-memory", a.handleUserMemoryGet, apiMeta{Summary: "读用户记忆（用户称呼/身份与喜好/AI 名字/AI 身份/对话气泡颜色）", Perm: permReadOnly})
 	a.apiRoute(mux, "POST /api/user-memory", a.handleUserMemorySet, apiMeta{Summary: "按字段保存用户记忆（未给出的字段保持不变，各字段上限 1000 字自动截断）", Params: "userName、userMemory、aiName、aiIdentity、bubbleColor 均可选", Perm: permWorkspace})
@@ -369,7 +369,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/providers/test", a.handleTestProvider)
 	mux.HandleFunc("POST /api/providers/fetch", a.handleFetchModels)
 	a.apiRoute(mux, "GET /api/sessions", a.handleListSessions, apiMeta{Summary: "会话列表", Params: "parent=按父会话查子对话", Perm: permReadOnly})
-	a.apiRoute(mux, "POST /api/sessions", a.handleCreateSession, apiMeta{Summary: "新建会话", Params: "mode/workspace/title/provider/model/permission/planMode/parent/inheritContext 等", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/sessions", a.handleCreateSession, apiMeta{Summary: "新建会话", Params: "mode/workspace/title/provider/model/permission/planMode/quickChat/parent/inheritContext 等", Perm: permWorkspace})
 	a.apiRoute(mux, "GET /api/sessions/{id}", a.handleGetSession, apiMeta{Summary: "会话详情（meta/消息/运行态/排队/最近错误）", Params: "tail=N 最近 N 条（缺省 1000，不再全量）；before_seq=S&limit=N 取更早一批；after_seq=S 只取增量", Perm: permReadOnly})
 	a.apiRoute(mux, "GET /api/sessions/{id}/run", a.handleSessionRun, apiMeta{Summary: "会话运行态（轻量，不带消息）：是否在执行/排队/最近错误/最后一条用户发言", Perm: permReadOnly})
 	a.apiRoute(mux, "GET /api/sessions/{id}/inherit", a.handleSessionInherit, apiMeta{Summary: "子对话承接段的更早历史（懒加载，只读）", Params: "before_seq=父会话游标、limit≤500（缺省 200）", Perm: permReadOnly})
@@ -388,14 +388,14 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	//（autoCompactKick，按设置的压缩方式选路），与上面的手动全量压缩是
 	// 并存的两条线路。
 	a.apiRoute(mux, "POST /api/sessions/{id}/autocompact", a.handleAutoCompact, apiMeta{Summary: "提前自动压缩：不等阈值到点，按设置的压缩方式与保留字数手动点火一次自动压缩线路", Perm: permWorkspace})
-	// 设置 · 对话历史与压缩：长期助理主对话按「版本」管理（见 assistant_versions.go）。
+	// 设置 · 对话历史与压缩：AI 助理主管主对话按「版本」管理（见 assistant_versions.go）。
 	// 当前是哪一版由库里的指针决定，前端只照版本清单显示与切换；压缩固定走
 	// 模型摘要；清空只作用于当前这一版（设置页已换成「新建一版」，接口留着）。
-	a.apiRoute(mux, "GET /api/assistant/versions", a.handleAssistantVersions, apiMeta{Summary: "长期助理主对话的版本清单（当前版本/消息数/最后更新）", Perm: permReadOnly})
-	a.apiRoute(mux, "POST /api/assistant/versions/new", a.handleAssistantVersionNew, apiMeta{Summary: "新建一版长期助理主对话（从零开始，老版本保留）", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/versions/switch", a.handleAssistantVersionSwitch, apiMeta{Summary: "切换长期助理主对话的当前版本", Params: "sessionId", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/compact", a.handleAssistantCompact, apiMeta{Summary: "压缩长期助理主对话当前版本的历史", Perm: permWorkspace})
-	a.apiRoute(mux, "POST /api/assistant/clear", a.handleAssistantClear, apiMeta{Summary: "清空长期助理主对话当前版本的历史", Perm: permFull, Danger: "清空当前版本总控主对话的全部历史，不可恢复"})
+	a.apiRoute(mux, "GET /api/assistant/versions", a.handleAssistantVersions, apiMeta{Summary: "AI 助理主管主对话的版本清单（当前版本/消息数/最后更新）", Perm: permReadOnly})
+	a.apiRoute(mux, "POST /api/assistant/versions/new", a.handleAssistantVersionNew, apiMeta{Summary: "新建一版 AI 助理主管主对话（从零开始，老版本保留）", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/versions/switch", a.handleAssistantVersionSwitch, apiMeta{Summary: "切换 AI 助理主管主对话的当前版本", Params: "sessionId", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/compact", a.handleAssistantCompact, apiMeta{Summary: "压缩 AI 助理主管主对话当前版本的历史", Perm: permWorkspace})
+	a.apiRoute(mux, "POST /api/assistant/clear", a.handleAssistantClear, apiMeta{Summary: "清空 AI 助理主管主对话当前版本的历史", Perm: permFull, Danger: "清空当前版本总控主对话的全部历史，不可恢复"})
 	a.apiRoute(mux, "GET /api/sessions/{id}/progress", a.handleGetProgress, apiMeta{Summary: "会话进度清单", Perm: permReadOnly})
 	a.apiRoute(mux, "POST /api/sessions/{id}/stop-child", a.handleStopChild, apiMeta{Summary: "停止会话的一个运行中程序（进度面板停止按钮）", Params: "id=程序 id（job-*/child-*）", Perm: permWorkspace})
 	a.apiRoute(mux, "GET /api/sessions/{id}/plans", a.handleListPlans, apiMeta{Summary: "会话提交过的计划清单", Perm: permReadOnly})
@@ -405,6 +405,24 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/upload", a.handleUpload)
 	mux.HandleFunc("GET /api/events", a.handleEvents)
 	mux.HandleFunc("GET /api/p2p-shell", a.handleP2PShell)
+	// 对话分享（shares.go）：/share/<对话号>/<短密钥> 访客页 + /api/share/<对话号>/<短密钥>/…
+	// 访客作用域（只有这一撮路由存在——别的接口在分享作用域里根本不存在，404）。
+	// 不进 apiRoute 目录（AI 的 call_api 调不到）；主人侧的分享管理接口同样不进。
+	mux.HandleFunc("GET /share/{sid}/{secret}", a.handleSharePage)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}", a.handleShareInfo)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/session", a.handleShareSession)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/run", a.handleShareRun)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/stream", a.handleShareStream)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/events", a.handleShareEvents)
+	mux.HandleFunc("POST /api/share/{sid}/{secret}/chat", a.handleShareChat)
+	mux.HandleFunc("POST /api/share/{sid}/{secret}/interject", a.handleShareInterject)
+	mux.HandleFunc("POST /api/share/{sid}/{secret}/stop", a.handleShareStop)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/question", a.handleShareListQuestions)
+	mux.HandleFunc("POST /api/share/{sid}/{secret}/question", a.handleShareResolveQuestion)
+	mux.HandleFunc("GET /api/share/{sid}/{secret}/attachment", a.handleShareAttachment)
+	mux.HandleFunc("GET /api/sessions/{id}/shares", a.handleListShares)
+	mux.HandleFunc("POST /api/sessions/{id}/shares", a.handleCreateShare)
+	mux.HandleFunc("POST /api/shares/revoke", a.handleRevokeShare)
 	mux.HandleFunc("GET /api/shell-hash", a.handleShellHash)
 	mux.HandleFunc("POST /api/shell-bump", a.handleShellBump)     // 远程端缓存兜底清零：外壳代数 +1（原「关于」页按钮已撤，接口留着给 call_api/排障用）
 	mux.HandleFunc("POST /api/webrtc-offer", a.handleWebRTCOffer) // P2P 直连信令：SDP 换 answer（p2pdirect.go，DataChannel 鉴权另过 auth 帧）
@@ -491,7 +509,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/test", a.handleTestMCPServer)
 	mux.HandleFunc("POST /api/mcp/upload", a.handleUploadMCPServers)
 	// 组件两档（内置 组件/ 与用户 组件/user/）同一套接口：清单、开关（含会话级
-	// 覆盖 ?s= / session）、用户组件卸载。开放给 call_api 让长期助理能查能开关。
+	// 覆盖 ?s= / session）、用户组件卸载。开放给 call_api 让 AI 助理主管能查能开关。
 	a.apiRoute(mux, "GET /api/components", a.handleListComponents, apiMeta{
 		Summary: "组件清单（内置组件 + 用户组件，builtin 标记归属）；带 s=会话id 返回该会话的生效视图",
 		Params:  "s 可选（会话id＝会话级生效视图）；rescan=1 可选（先重扫组件目录：平时清单是纯读，重扫只挂在打开设置页）",
@@ -791,9 +809,35 @@ func (a *App) handlePluginAsset(w http.ResponseWriter, r *http.Request) {
 // Origin 与 Host 不符一律 403——堵死本机恶意网页跨域调用 /api/approvals（替用户
 // 点「允许」）与 PATCH 会话权限（切 full 绕过整个沙箱体系）的 CSRF 面。
 // 浏览器同源请求（本地 GUI）与无 Origin 的非浏览器客户端（curl/测试）不受影响。
+// maskSharePath 日志掩码：分享路径里的短密钥只留前 3 位（免得日志外发时把链接的
+// 钥匙完整带出去）。覆盖 /share/<sid>/<secret> 与 /api/share/<sid>/<secret>/…。
+func maskSharePath(p string) string {
+	for _, pfx := range []string{"/api/share/", "/share/"} {
+		if !strings.HasPrefix(p, pfx) {
+			continue
+		}
+		rest := p[len(pfx):]
+		i := strings.IndexByte(rest, '/')
+		if i < 0 {
+			return p
+		}
+		sid, tail := rest[:i], rest[i+1:]
+		j := strings.IndexByte(tail, '/')
+		sec, after := tail, ""
+		if j >= 0 {
+			sec, after = tail[:j], tail[j:]
+		}
+		if len(sec) > 3 {
+			sec = sec[:3] + "…"
+		}
+		return pfx + sid + "/" + sec + after
+	}
+	return p
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("%s %s from %s (%s)", r.Method, r.URL.Path, r.RemoteAddr, r.Header.Get("User-Agent"))
+		log.Printf("%s %s from %s (%s)", r.Method, maskSharePath(r.URL.Path), r.RemoteAddr, r.Header.Get("User-Agent"))
 		origin := r.Header.Get("Origin")
 		if origin != "" && !sameOrigin(origin, r.Host) {
 			writeErr(w, 403, "跨域请求被拒绝（同源策略）")
@@ -885,9 +929,9 @@ func likePattern(q string) string {
 	return "%" + r.Replace(q) + "%"
 }
 
-// searchableBaseSQL 生成「可搜索的会话范围」基座：只排除**长期助理主对话本体**
+// searchableBaseSQL 生成「可搜索的会话范围」基座：只排除**AI 助理主管主对话本体**
 // （mode=assistant 且没有父）。不能按 mode 一刀切——子对话会继承父会话的 mode，
-// 从长期助理克隆出来的子对话 mode 也是 assistant，那样它们归档后连回收站都搜
+// 从 AI 助理主管克隆出来的子对话 mode 也是 assistant，那样它们归档后连回收站都搜
 // 不到（2026-11-16 事故：4 条归档子对话既不在下拉、也不在回收站、还搜不到）。
 // 「子会话只在回收站出现」这件事由 searchScopeWhere 按 bin 装配（正常视图追加
 // parent_id = ''）。pfx 为列名前缀（内容搜索是 join 查询，要 "s."）。
@@ -2045,6 +2089,7 @@ func (a *App) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Thinking       string           `json:"thinking"`
 		PlanMode       bool             `json:"planMode"`
 		GoalMode       bool             `json:"goalMode"`
+		QuickChat      bool             `json:"quickChat"`
 		GoalText       string           `json:"goalText"`
 		Tools          []string         `json:"tools"`
 		Remote         *RemoteWorkspace `json:"remote"`
@@ -2060,7 +2105,8 @@ func (a *App) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		ParentID: body.ParentID, Provider: body.Provider, Model: body.Model,
 		Permission: body.Permission, Thinking: body.Thinking,
 		PlanMode: body.PlanMode, GoalMode: body.GoalMode, GoalText: body.GoalText,
-		Tools: body.Tools, Remote: body.Remote,
+		QuickChat: body.QuickChat,
+		Tools:     body.Tools, Remote: body.Remote,
 		CloneFromParent: body.InheritContext, CopyHistory: body.InheritContext,
 	})
 	if err != nil {
@@ -2512,7 +2558,7 @@ func (a *App) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		if role != "" && sm.Role != role {
 			continue
 		}
-		if sm.Origin == "interject" {
+		if sm.Origin == "interject" || sm.Origin == "share-interject" {
 			continue // 插话不计入轮次类场景（AI 自动标题的口径）
 		}
 		text := messageTextOf(sm.Message)
@@ -2541,6 +2587,7 @@ func (a *App) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		Thinking   *string   `json:"thinking"`
 		PlanMode   *bool     `json:"planMode"`
 		GoalMode   *bool     `json:"goalMode"`
+		QuickChat  *bool     `json:"quickChat"`
 		GoalText   *string   `json:"goalText"`
 		Tools      *[]string `json:"tools"`
 		Archived   *bool     `json:"archived"`
@@ -2637,6 +2684,16 @@ func (a *App) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		m.PlanMode = *body.PlanMode
 		if old != m.PlanMode {
 			notes = append(notes, ctxNote{ctxMode, "计划模式：" + boolZh(old) + " → " + boolZh(m.PlanMode)})
+		}
+	}
+	if body.QuickChat != nil {
+		// 快速问答（2026-12-23 起名「快速聊天」，2026-12-28 更名）：轻量问答档
+		// 开关。不改权限、不改工具目录；注记走 ctxMode → 触发环境快照即时重发
+		// （快照里增删「快速问答」两行）。
+		old := m.QuickChat
+		m.QuickChat = *body.QuickChat
+		if old != m.QuickChat {
+			notes = append(notes, ctxNote{ctxMode, "快速问答：" + boolZh(old) + " → " + boolZh(m.QuickChat)})
 		}
 	}
 	if body.GoalText != nil {
@@ -2937,7 +2994,7 @@ func (a *App) summarizeAsync(sess *SessionMeta, origin string, keepTail int, upT
 // **自动压缩线路**（autoCompactKick）——按设置的保留字数从最新一轮往前数、
 // 装得下的整轮保留，更早的压缩；规则折叠还是模型摘要按当前配置选路。与
 // 消息操作条上的「压缩」（handleCompact 手动全量：从指定轮往上全压）和设置页
-// 「压缩长期助理主对话」（固定模型摘要）是三个并存、各自明确的入口。
+// 「压缩 AI 助理主管主对话」（固定模型摘要）是三个并存、各自明确的入口。
 // 执行中拒绝（409）；PreCompact 插件 hook 与其他压缩入口同一口径（可被阻断）。
 func (a *App) handleAutoCompact(w http.ResponseWriter, r *http.Request) {
 	m := a.sessionFromPath(w, r)
@@ -3004,8 +3061,8 @@ func (a *App) autoCompactKick(m *SessionMeta) (folded int, async bool, err error
 	return 0, true, nil
 }
 
-// 长期助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
-// 长期助理主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
+// AI 助理主管主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
+// AI 助理主管主对话现在有多个「版本」（设置 · 对话历史与压缩），当前是哪一版
 // 由库里的指针说了算——a.currentAssistant()，见 assistant_versions.go。
 // 以前这里是「会话列表按更新时间倒序取第一个」，多版本下会错位（切回老版本
 // 聊一句，它就成了「最近更新的那个」），已彻底收敛到那个唯一口径。
@@ -3027,7 +3084,7 @@ func (a *App) lastManualSummaryCover(sessionID string) int64 {
 	return cover
 }
 
-// handleAssistantClear 清空长期助理主对话**当前这一版**的历史（接口保留，
+// handleAssistantClear 清空 AI 助理主管主对话**当前这一版**的历史（接口保留，
 // 设置页已不再提供按钮——那里换成了「新建一版」，见 assistant_versions.go）。
 // 服务端只做真活：消息与随消息产生的工件（文件快照登记与正文文件、交付登记、
 // 上传登记、待执行交付作业）全部清掉、会话运行态归零（status=idle/未读/用量），
@@ -3038,11 +3095,11 @@ func (a *App) lastManualSummaryCover(sessionID string) int64 {
 func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 	m := a.currentAssistant()
 	if m == nil {
-		writeErr(w, 404, "还没有长期助理主对话，无需清空")
+		writeErr(w, 404, "还没有 AI 助理主管主对话，无需清空")
 		return
 	}
 	if a.IsRunning(m.ID) {
-		writeErr(w, 409, "长期助理主对话正在执行，等这一轮跑完再清空")
+		writeErr(w, 409, "AI 助理主管主对话正在执行，等这一轮跑完再清空")
 		return
 	}
 	// 快照正文文件要按 id 删（行删掉后就查不到 id 了），先取清单
@@ -3063,16 +3120,16 @@ func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 	a.dropPending(m.ID)   // 待生效的插话/排队一并丢弃（界面上的排队坞随之清空）
 	a.clearRunError(m.ID) // 输入框上方的报错条也随历史一起消失
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 已清空长期助理主对话 %s（%d 条消息）", m.ID, n)
+	log.Printf("[设置] 已清空 AI 助理主管主对话 %s（%d 条消息）", m.ID, n)
 	writeJSON(w, 200, map[string]any{"ok": 1, "sessionId": m.ID, "cleared": n})
 }
 
-// handleAssistantCompact 立即压缩长期助理主对话**当前这一版**（设置 · 对话历史
+// handleAssistantCompact 立即压缩 AI 助理主管主对话**当前这一版**（设置 · 对话历史
 // 与压缩 · 压缩按钮）。固定走上下文压缩里「AI 模型压缩」那条路（doSummarize）：无视
 // Cfg.CompactMode（规则/关闭都不看），保留窗口与区间划分原样沿用现有实现
 // （keepRoundsByBudget：从最近一轮往上数，保留「保留字数」预算内装得下的
 // 完整轮；最近一轮自身超预算时摘要覆盖全部历史，不硬保这一轮）。
-// 设计目的：长期助理主对话平时也会自动压缩，默认走规则引擎（规则折叠）；等
+// 设计目的：AI 助理主管主对话平时也会自动压缩，默认走规则引擎（规则折叠）；等
 // 规则引擎也压不动、上下文仍然过长时，用户才会来点这个按钮——所以这里到点
 // 一定是模型压缩。origin=manual 与对话里消息级「压缩」按钮的 llm 分支同款
 // （独立叠加、永不重压）；没东西可压时透传现有错误文案，不另造话术。
@@ -3083,11 +3140,11 @@ func (a *App) handleAssistantClear(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleAssistantCompact(w http.ResponseWriter, r *http.Request) {
 	m := a.currentAssistant()
 	if m == nil {
-		writeErr(w, 404, "还没有长期助理主对话，没有可压缩的历史")
+		writeErr(w, 404, "还没有 AI 助理主管主对话，没有可压缩的历史")
 		return
 	}
 	if a.IsRunning(m.ID) {
-		writeErr(w, 409, "长期助理主对话正在执行，等这一轮跑完再压缩")
+		writeErr(w, 409, "AI 助理主管主对话正在执行，等这一轮跑完再压缩")
 		return
 	}
 	if a.CCPlugins != nil && a.CCPlugins.hasAnyHooks() {
@@ -3102,11 +3159,11 @@ func (a *App) handleAssistantCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.landUserSide(m, fmt.Sprintf(
-		"【已压缩】长期助理主对话已用模型摘要压缩：覆盖至第 %d 条历史，摘要 %d 字。摘要开头：%s",
+		"【已压缩】AI 助理主管主对话已用模型摘要压缩：覆盖至第 %d 条历史，摘要 %d 字。摘要开头：%s",
 		a.lastManualSummaryCover(m.ID), len([]rune(summary)), clipText(summary, 200)),
 		kindReport, "compact", nil)
 	a.broadcast(Event{Type: "session_updated", SessionID: m.ID})
-	log.Printf("[设置] 已压缩长期助理主对话 %s（模型摘要 %d 字）", m.ID, len([]rune(summary)))
+	log.Printf("[设置] 已压缩 AI 助理主管主对话 %s（模型摘要 %d 字）", m.ID, len([]rune(summary)))
 	writeJSON(w, 200, map[string]any{"ok": 1, "sessionId": m.ID, "strategy": "llm",
 		"summary": truncateRunes(summary, 300)})
 }
@@ -3239,14 +3296,15 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	note := lead +
 		"这次上传没有登记原件路径（浏览器、手机、远程、粘贴只送文件内容，拿不到本机路径），交付工具（deliver_file）无法把成品送回原处；" +
 		"确实要交回原位置时，请让用户在桌面端把原文件直接拖进输入框、或用「＋→文件上传」选一次（那条路会登记原件位置）。"
-	// 图片附件：入附件库（入库即体检——闸门铁律），注记追加信封行。支持视觉的
-	// 模型在请求组装时随这条用户消息直接看到图片（不必再调 read_image）；纯
-	// 文本模型由 inlineImagesForRequest 把信封换成「路径 + 看不了图」说明。
-	// 入库失败（格式不受支持/超上限）静默降级为普通文件注记，read_image 仍是
-	// 兜底路径——上传本身不能因图片体检失败而失败。
+	// 图片附件：入附件库（入库即体检——闸门铁律），注记追加信封行。用户消息
+	// 落库时信封被拆成一对自动注入的 read_image 工具调用（见 userimage.go）：
+	// 图片走工具结果链路进上下文，支持视觉的模型直接看到图（不必再调
+	// read_image）；纯文本模型由 inlineImagesForRequest 把信封换成「路径 +
+	// 看不了图」说明。入库失败（格式不受支持/超上限）静默降级为普通文件注记，
+	// read_image 仍是兜底路径——上传本身不能因图片体检失败而失败。
 	if mt := sniffImageMediaType(data); mt != "" {
 		if att, err := a.storeAttachment(data, mt); err == nil {
-			note += "\n" + imageEnvelope(att, filepath.ToSlash(dst))
+			note += "\n" + userUploadImageEnvelope(att, filepath.ToSlash(dst))
 		}
 	}
 	// 注记不独立落库：随响应交回，由前端拼进用户消息的「用户附件：」块
@@ -3257,7 +3315,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 // 路径后送到这里。与 multipart 不同的是原件路径被登记进 uploads 表——
 // 它是 deliver_file 的交付目标来源，注记里会向模型说明这一点。
 // 原件就在工作区内时不做复制（避免自己覆盖自己），只登记。
-// 具体动作在 registerUploadPath（uploadpath.go）：长期助理派发的附件
+// 具体动作在 registerUploadPath（uploadpath.go）：AI 助理主管派发的附件
 // （dispatch_task 的 attachments）复用同一份实现，人工上传与派发附件效果
 // 完全一致。
 func (a *App) handleUploadByPath(w http.ResponseWriter, r *http.Request, m *SessionMeta) {
@@ -3392,8 +3450,19 @@ func (a *App) handleInterject(w http.ResponseWriter, r *http.Request) {
 		mode = "steer"
 	}
 	origin := ""
+	shareGuest := r.Header.Get("X-JX-Share-Origin") == "1"
 	if mode == "steer" {
-		origin = "interject" // 插话来源标记：随消息落库，AI 自动标题等场景据此把插话与正常轮次区分开
+		// 插话来源标记：随消息落库，AI 自动标题等场景据此把插话与正常轮次区分开。
+		// 分享访客插话用 share-interject（保留插话语义，同时让主人端认出是访客发的）
+		if shareGuest {
+			origin = "share-interject"
+		} else {
+			origin = "interject"
+		}
+	} else if shareGuest {
+		// 访客消息落进排队队列（收尾竞态）：仍按访客消息记 origin=share，
+		// 下一轮由排队续发落地时据它认出「访客轮次」
+		origin = "share"
 	}
 	userMsg := &PendingMsg{Content: strings.TrimSpace(body.Content), Kind: kindChat, Origin: origin}
 	// 用户亲发消息＝接管：插话注入的正是经理正在跑的那一轮，经理代批资格立即
@@ -3570,6 +3639,9 @@ func (a *App) handleFork(w http.ResponseWriter, r *http.Request) {
 		ID: newID(), Title: m.Title + "（分支）", Mode: m.Mode, Workspace: m.Workspace,
 		ParentID: m.ParentID, Provider: m.Provider, Model: m.Model, Permission: m.Permission,
 		PlanMode: m.PlanMode, GoalMode: m.GoalMode, Tools: m.Tools,
+		// 分支（fork）继承父会话的快速问答档：它是「同一路的副本」，
+		// 与子对话的刻意重置不同（子对话是并行的另一路活）
+		QuickChat: m.QuickChat,
 		CreatedAt: now(), UpdatedAt: now(),
 	}
 	if permModeOf(fork) == permFull {
@@ -3682,6 +3754,9 @@ func (a *App) handleEdit(w http.ResponseWriter, r *http.Request) {
 		restored = safe
 	}
 	content := strings.TrimSpace(body.Content)
+	// 图片信封：新内容里的拆出来走自动工具调用；新内容没有信封时，把被删
+	// 区间里紧跟本条消息的自动图片调用对带回（用户改文字后图片不丢）
+	content, imgEnvs := editUserContentEnvelopes(rows, body.Seq, content)
 	doomed, _ := a.Store.CheckpointsAfter(m.ID, body.Seq) // 截断将删掉的快照（拿 id 删正文文件）
 	if _, err := a.Store.EditUserMessage(m.ID, body.Seq, content); err != nil {
 		lock.Unlock()
@@ -3704,6 +3779,9 @@ func (a *App) handleEdit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 图片的自动 read_image 工具调用对随编辑重发补回（消息行被删后重新落库）
+	var imgEvents []Event
+	a.landUserImageCalls(m, imgEnvs, func(ev Event) { imgEvents = append(imgEvents, ev) })
 	run, ok := a.beginRun(m.ID)
 	if !ok {
 		lock.Unlock()
@@ -3713,6 +3791,7 @@ func (a *App) handleEdit(w http.ResponseWriter, r *http.Request) {
 	lock.Unlock()
 	// opening 先发 edited 确认帧：前端据此把本地记录截断对齐，再跟随续跑输出
 	opening := []Event{{Type: "edited", Seq: body.Seq, Delta: content}}
+	opening = append(opening, imgEvents...)
 	a.serveRun(w, r, m, run, opening)
 }
 
@@ -4631,9 +4710,24 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	// 用户亲发消息＝接管：经理代批资格撤销（mgrnotify.go，轮次级授权——用户
 	// 发起的这一轮不属于经理，即使它由经理轮排队/插话衔接而来）
 	a.revokeManagerTurn(m.ID)
-	um := TextMessage("user", body.Content)
-	sm := a.appendMessage(m, um)
+	// 用户消息里带的图片信封拆出来（用户消息只留文字），落库后紧跟一对自动
+	// 注入的 read_image 工具调用（见 userimage.go）——图片走工具结果链路，
+	// 压缩/内联/卸载都跟工具走，模型仍不必自己调 read_image
+	content, imgEnvs := splitUserImageEnvelopes(body.Content)
+	um := TextMessage("user", content)
+	// 分享访客发的消息（shares.go 的分享通道带了 X-JX-Share-Origin 头）：落库
+	// 带 origin=share（主人端气泡多一枚「访客」标），本轮 run 标为「访客触发」
+	//（跨会话工具硬拦 + 上下文提示，见 shareBlockedTools / timeAfter）
+	shareOrigin := r.Header.Get("X-JX-Share-Origin") == "1"
+	var sm *StoredMessage
+	if shareOrigin {
+		run.setShareTurn(true)
+		sm = a.appendRow(m, StoredMessage{Message: um, Kind: kindChat, Origin: "share", CreatedAt: now()})
+	} else {
+		sm = a.appendMessage(m, um)
+	}
 	opening := []Event{{Type: "message", Message: &sm.Message, Seq: sm.Seq, Kind: kindChat}}
+	a.landUserImageCalls(m, imgEnvs, func(ev Event) { opening = append(opening, ev) })
 	// 用户亲口发话＝挂着的待审批计划一律作废（interact.go 的 voidPendingPlans）：
 	// 空闲时会话上挂着的只会是后台计划与重启遗留的那份（普通计划的等待者意味着
 	// 本轮在跑、走不到这里）。回执对紧跟在用户消息后面落库，模型这一轮就看到
@@ -4796,7 +4890,7 @@ func (a *App) handleRetract(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "本轮执行中只能撤回最新一条消息；要撤更早的请先停止")
 		return
 	}
-	consumed := run.setRetract(body.Seq, row.Origin == "interject")
+	consumed := run.setRetract(body.Seq, row.Origin == "interject" || row.Origin == "share-interject")
 	lock.Unlock()
 	a.revokeManagerTurn(m.ID) // 撤回＝用户接管：经理代批资格撤销（轮次级授权）
 	a.kickModelStream(m.ID)   // 模型调用中：掐断当前流，主循环到步边界处理
