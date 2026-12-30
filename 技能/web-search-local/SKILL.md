@@ -47,12 +47,13 @@ python3 "<技能库根>/web-search-local/scripts/search.py" --query "搜索词" 
 |---|---|---|
 | 智谱联网搜索 | 配了 key | 中文质量好，按次计费（约 0.01 元/次） |
 | 博查搜索 | 配了 key | 中文质量好、覆盖国内生态内容，按次计费（约 0.036 元/次） |
+| Keenable | 配了 key | 可选引擎，仅在配置 `keenable_key` 或 `JX_SEARCH_KEENABLE_KEY` 后使用 |
 | Firecrawl（默认） | 免 key 免配置 | 官方免注册通道，每月约 1000 次（按出口 IP 计），中文覆盖一般 |
 
 key 配置（可选，二选一）：
 
-- 在本技能目录写 `config.json`：`{"zhipu_key":"…"}` 或 `{"bocha_key":"…"}`（注意：技能更新会覆盖整个技能目录，重要 key 别只放这里）
-- 环境变量（推荐，不怕覆盖）：`JX_SEARCH_ZHIPU_KEY` / `JX_SEARCH_BOCHA_KEY`
+- 在本技能目录写 `config.json`：`{"zhipu_key":"…"}`、`{"bocha_key":"…"}` 或 `{"keenable_key":"…"}`（注意：技能更新会覆盖整个技能目录，重要 key 别只放这里）
+- 环境变量（推荐，不怕覆盖）：`JX_SEARCH_ZHIPU_KEY` / `JX_SEARCH_BOCHA_KEY` / `JX_SEARCH_KEENABLE_KEY`
 
 一个引擎失败（超时/额度耗尽/网络不通）会自动试下一个；全部失败时脚本输出各引擎的失败原因并以非零码退出，如实把原因转告用户。
 
