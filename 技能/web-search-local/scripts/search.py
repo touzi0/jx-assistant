@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """本机网络搜索：web_search（服务端网关）不可用时的本机兜底。
 
-引擎顺序：智谱（配了 key）→ 博查（配了 key）→ Firecrawl 免 key 通道（默认）。
+引擎顺序：智谱（配了 key）→ 博查（配了 key）→ Keenable（配了 key）→ Firecrawl 免 key 通道（默认）。
 纯标准库实现——Windows 便携 Python 与安卓 Termux python3 通用，无需 pip。
 输出与服务端 web_search 同构的结果列表（供模型直接引用）。
 """
@@ -19,6 +19,7 @@ TIMEOUT = 20
 ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/web_search"
 BOCHA_URL = "https://open.bochaai.com/v1/web-search"
 FIRECRAWL_URL = "https://api.firecrawl.dev/v2/search"
+KEENABLE_URL = "https://api.keenable.ai/v1/search"
 
 
 def load_keys():
@@ -29,7 +30,7 @@ def load_keys():
         with open(cfg, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            for name in ("zhipu_key", "bocha_key"):
+            for name in ("zhipu_key", "bocha_key", "keenable_key"):
                 v = data.get(name)
                 if isinstance(v, str) and v.strip():
                     keys[name] = v.strip()
@@ -40,6 +41,7 @@ def load_keys():
     for env_name, key_name in (
         ("JX_SEARCH_ZHIPU_KEY", "zhipu_key"),
         ("JX_SEARCH_BOCHA_KEY", "bocha_key"),
+        ("JX_SEARCH_KEENABLE_KEY", "keenable_key"),
     ):
         v = os.environ.get(env_name, "").strip()
         if v:
@@ -108,6 +110,17 @@ def search_bocha(query, count, key):
                 ("dateLastCrawled", "publish_date"))
 
 
+def search_keenable(query, count, key):
+    # 仅在配置了 keenable_key / JX_SEARCH_KEENABLE_KEY 时使用。
+    data = post_json(
+        KEENABLE_URL,
+        {"query": query, "max_results": max(1, min(count, 50))},
+        {"X-API-Key": key},
+    )
+    return norm(data.get("results") or [],
+                ("title",), ("url",), ("snippet",), ("published_at",))
+
+
 def search_firecrawl(query, count):
     # 免 key 免注册：Firecrawl 官方 keyless 通道（每月约 1000 credits，按出口 IP）。
     data = post_json(FIRECRAWL_URL, {"query": query, "limit": count, "sources": ["web"]})
@@ -141,6 +154,8 @@ def main():
         engines.append(("zhipu", lambda: search_zhipu(query, count, keys["zhipu_key"])))
     if keys.get("bocha_key"):
         engines.append(("bocha", lambda: search_bocha(query, count, keys["bocha_key"])))
+    if keys.get("keenable_key"):
+        engines.append(("keenable", lambda: search_keenable(query, count, keys["keenable_key"])))
     engines.append(("firecrawl", lambda: search_firecrawl(query, count)))
 
     failures = []
